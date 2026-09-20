@@ -58,7 +58,8 @@ __device__ void EmitPipelineTrace(
 // not the emit-site clock, so the record lines up with StampComplete and
 // ParkPublish in the same IssueTraceRing globaltimer domain.
 __device__ void EmitEpochWorkerTrace(
-    const CoreScoreboardProfile& scoreboard, uint32_t pc, uint32_t batch_id)
+    const CoreScoreboardProfile& scoreboard, uint32_t pc, uint32_t batch_id,
+    uint32_t output_dblock)
 {
     IssueTraceRing* tr = d_config.trace;
     if (tr == nullptr) return;
@@ -74,7 +75,7 @@ __device__ void EmitEpochWorkerTrace(
         rec.sink_pool = 0xFFu;
         rec.reserved_n = 0u;
         rec.source_dblock = 0xFFFFFFFFu;
-        rec.sink_dblock = 0xFFFFFFFFu;
+        rec.sink_dblock = output_dblock;
         rec.pc = 0xFFFFFFFFu;
         rec.pc_out = pc;
         rec.batch_id = batch_id;
@@ -3668,7 +3669,8 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     if (epoch_idx != UINT16_MAX && epoch_idx < N_TOKEN_BUFFER) {
                         EmitEpochWorkerTrace(
                             d_config.core_profile->scoreboards[epoch_idx],
-                            sb->output->pc, (uint32_t)sb->output->request_id);
+                            sb->output->pc, (uint32_t)sb->output->request_id,
+                            sb->output->dblock_id);
                     }
                 }
 #endif

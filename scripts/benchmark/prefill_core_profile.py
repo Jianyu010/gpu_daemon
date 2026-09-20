@@ -132,7 +132,7 @@ def run(args) -> list[dict]:
     from tapid.bench.abi import Abi, DTYPE_F32, N_WORK_SLABS
     from tapid.bench.core_profile import (
         CoreProfileLayout, format_profile_summary, profile_to_dict,
-        write_profile_json,
+        correlate_critical_path, write_profile_json,
     )
     from tapid.bench.session import Session
 
@@ -275,6 +275,7 @@ def run(args) -> list[dict]:
                     **metrics,
                 },
                 "pipeline_trace": _trace_dict(trace),
+                "critical_path": correlate_critical_path(trace, token_count=tokens),
                 })
                 path = args.output_dir / output_filename(tokens, mode, repeat)
                 write_profile_json(path, report)

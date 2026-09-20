@@ -8,6 +8,7 @@ from tapid.bench.core_profile import (
     CORE_PROFILE_SCHEMA_VERSION,
     CoreProfileLayout,
     compare_scaling,
+    correlate_critical_path,
     decode_core_profile,
     dropped_events,
     duration_summary,
@@ -174,3 +175,65 @@ def test_ctypes_layout_roundtrip_and_schema_rejection():
     snapshot.schema_version += 1
     with pytest.raises(ValueError, match="schema"):
         decode_core_profile(bytes(snapshot), layout)
+
+
+def test_critical_path_correlates_interleaved_batches_by_lineage():
+    def row(event, clock, batch, source=0xffffffff, sink=0xffffffff,
+            pc=0xffffffff, pc_out=0xffffffff, node=7):
+        return {
+            "event": event, "clock_ns": clock, "batch_id": batch,
+            "source_dblock": source, "sink_dblock": sink,
+            "pc": pc, "pc_out": pc_out, "node_kind": node, "layer_idx": 2,
+        }
+
+    records = [
+        row("Issue", 100, 1, 10, 11, 1, 2),
+        row("Issue", 110, 2, 20, 21, 5, 6, node=9),
+        row("StampStart", 115, 2, 20, 21, 5, 6, node=9),
+        row("StampComplete", 125, 2, 20, 21, 5, 6, node=9),
+        row("StampStart", 120, 1, 10, 11, 1, 2),
+        row("StampComplete", 130, 1, 10, 11, 1, 2),
+        row("FirstJobStart", 140, 1, pc_out=2),
+        row("FirstJobStart", 145, 2, pc_out=6),
+        row("LastJobEnd", 150, 2, pc_out=6),
+        row("LastJobEnd", 160, 1, pc_out=2),
+        row("ParkPublish", 170, 1, sink=11, pc_out=2),
+        row("ParkPublish", 175, 2, sink=21, pc_out=6),
+        row("Issue", 180, 1, source=11, sink=12, pc=2, pc_out=3),
+        row("Issue", 190, 2, source=21, sink=22, pc=6, pc_out=7, node=9),
+    ]
+
+    report = correlate_critical_path(records, token_count=32)
+    assert report["completeness"] == {
+        "total": 2, "complete": 2, "incomplete": 0,
+        "missing": {
+            "issue_to_stamp_start_ns": 0, "stamp_ns": 0,
+            "stamp_complete_to_first_job_ns": 0, "worker_span_ns": 0,
+            "last_job_to_park_publish_ns": 0, "ready_to_next_issue_ns": 0,
+            "last_job_to_next_issue_ns": 0,
+        },
+    }
+    by_batch = {row["batch_id"]: row for row in report["rows"]}
+    assert by_batch[1]["issue_to_stamp_start_ns"] == 20
+    assert by_batch[1]["stamp_ns"] == 10
+    assert by_batch[1]["stamp_complete_to_first_job_ns"] == 10
+    assert by_batch[1]["worker_span_ns"] == 20
+    assert by_batch[1]["last_job_to_park_publish_ns"] == 10
+    assert by_batch[1]["ready_to_next_issue_ns"] == 10
+    assert by_batch[1]["last_job_to_next_issue_ns"] == 20
+    assert report["summary"]["by_node_kind"]["9"]["count"] == 1
+    assert report["summary"]["by_token_count"]["32"]["stamp_ns"]["median_ns"] == 10
+
+
+def test_critical_path_keeps_missing_events_explicit_and_rejects_negative():
+    base = {
+        "event": "Issue", "clock_ns": 100, "batch_id": 1,
+        "source_dblock": 1, "sink_dblock": 2, "pc": 3, "pc_out": 4,
+        "node_kind": 5, "layer_idx": 0,
+    }
+    report = correlate_critical_path([base], token_count=4)
+    assert report["completeness"]["incomplete"] == 1
+    assert report["rows"][0]["stamp_ns"] is None
+    bad = [dict(base), {**base, "event": "StampStart", "clock_ns": 90}]
+    with pytest.raises(ValueError, match="negative"):
+        correlate_critical_path(bad)
