@@ -71,6 +71,33 @@ def test_gdn_sop_has_two_scratch_slabs_real_dependencies_and_test_fixture():
     assert source.count("StageDependency::RowStripe") >= 3
 
 
+def test_pr2_non_gemm_tiling_keeps_scan_sequence_and_declares_reduction_units():
+    tiling = (ROOT / "models/sop/qwen3_6_27b_dense/qwen_tiling.cuh").read_text(
+        encoding="utf-8"
+    )
+    gdn = (ROOT / "models/sop/qwen3_6_27b_dense/gdn_sop.cu").read_text(
+        encoding="utf-8"
+    )
+    fa = (ROOT / "models/sop/qwen3_6_27b_dense/fa_sop.cu").read_text(
+        encoding="utf-8"
+    )
+    spec = (ROOT / "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh").read_text(
+        encoding="utf-8"
+    )
+
+    for symbol in (
+        "PointwiseRows", "GdnConvTiling", "GdnScanPrepTiling",
+        "GdnGateNormTiling", "QkNormTiling",
+    ):
+        assert symbol in tiling
+    assert "GdnConvTiling" in gdn and "GdnScanPrepTiling" in gdn
+    assert "GdnGateNormTiling" in gdn
+    assert "QkNormTiling" in fa
+    assert "StageShape::Sequence" in spec and "GdnScan" in spec
+    assert "StageShape::RowReduce, 0u, 128u, 0u, 0u, 0u, 128u" in spec
+    assert "StageShape::RowReduce, tapid::capacity::kWorkerSmemBytes" in spec
+
+
 def test_sdev_links_workerops_and_gdn_runners_have_four_work_slabs():
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
 

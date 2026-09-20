@@ -279,6 +279,9 @@ struct KernelDescriptor {
     // existing positional aggregate initializer of KernelDescriptor relies on
     // trailing fields it omits being zero-initialized.
     uint8_t expert_matrix_base;
+    // RowReduce may be split only on an integer number of these units. Zero
+    // preserves the legacy full-width reduction contract.
+    uint32_t reduction_width;
 };
 
 __host__ __device__ constexpr bool WorkerDescriptorFitsModel(
@@ -287,7 +290,10 @@ __host__ __device__ constexpr bool WorkerDescriptorFitsModel(
     return desc.n_inputs <= MAX_JOB_INPUTS &&
            desc.n_weights <= MAX_JOB_WEIGHTS &&
            (uint8_t)desc.shape <= (uint8_t)StageShape::Sequence &&
-           desc.smem_bytes <= capacity::kWorkerSmemBytes;
+           desc.smem_bytes <= capacity::kWorkerSmemBytes &&
+           desc.reduction_width <= (uint32_t)TOKEN_COL_CAP &&
+           (desc.reduction_width == 0u ||
+            desc.shape == StageShape::RowReduce);
 }
 
 __host__ __device__ inline bool TileChoiceFitsWorker(
@@ -301,6 +307,17 @@ __host__ __device__ inline bool TileChoiceFitsWorker(
         return false;
     if (desc.max_job_cols != 0u && choice.tile_cols > desc.max_job_cols)
         return false;
+    if (desc.shape == StageShape::RowReduce) {
+        if (desc.reduction_width == 0u) {
+            if (choice.tile_cols != cols) return false;
+        } else if (desc.reduction_width > cols) {
+            // Reduced-size test fixtures may have a whole row narrower than
+            // the production reduction unit; a full-width tile is still legal.
+            if (choice.tile_cols != cols) return false;
+        } else if (choice.tile_cols % desc.reduction_width != 0u) {
+            return false;
+        }
+    }
     const uint64_t elems =
         (uint64_t)choice.tile_rows * (uint64_t)choice.tile_cols;
     if (desc.max_job_elems != 0u && elems > desc.max_job_elems)

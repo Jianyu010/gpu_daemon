@@ -5,6 +5,7 @@
 #include "models/workerop/common/expert_ffn.cuh"
 #include "models/workerop/qwen3_6_27b_dense/fa_prefill_e2e.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
+#include "models/sop/qwen3_6_27b_dense/qwen_tiling.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/stage_tiling.cuh"
 #include "tapid/worker_op.cuh"
@@ -87,6 +88,54 @@ int main()
           reduced.valid && reduced.tile_cols == 17408u &&
               reduced.jobs_per_row_tile == 1u &&
               reduced.total_jobs == 6u && reduced.lists_used == 6u);
+
+    tapid::KernelDescriptor head_reduction{};
+    head_reduction.shape = StageShape::RowReduce;
+    head_reduction.reduction_width = 128u;
+    const tapid::RuntimeStageShape split_reduce = tapid::ResolveStageShape(
+        StageShape::RowReduce, StageDependency::RowStripe, 8u, 6144u,
+        tapid::TileChoice{4u, 256u}, 128u);
+    Check("descriptor reduction width admits aligned partial RowReduce tiles",
+          split_reduce.valid && split_reduce.jobs_per_row_tile == 24u &&
+              tapid::TileChoiceFitsWorker(
+                  head_reduction, tapid::TileChoice{4u, 256u}, 8u, 6144u));
+    Check("descriptor reduction width rejects a partial reduction unit",
+          !tapid::TileChoiceFitsWorker(
+              head_reduction, tapid::TileChoice{4u, 192u}, 8u, 6144u));
+    tapid::KernelDescriptor full_reduction{};
+    full_reduction.shape = StageShape::RowReduce;
+    Check("legacy RowReduce descriptors remain full width",
+          !tapid::TileChoiceFitsWorker(
+              full_reduction, tapid::TileChoice{4u, 256u}, 8u, 6144u));
+
+    for (uint32_t rows : {4u, 32u, 64u}) {
+        tapid::TileChoice conv{};
+        tapid::TileChoice prep{};
+        tapid::TileChoice gate{};
+        tapid::TileChoice qk{};
+        const bool choices_ok =
+            qwen27b_sopdev::GdnConvTiling(
+                tapid::TileQuery{StageShape::Uniform,
+                                 StageDependency::FullBarrier,
+                                 rows, 16480u, 16480u, 80u}, &conv) &&
+            qwen27b_sopdev::GdnScanPrepTiling(
+                tapid::TileQuery{StageShape::Uniform,
+                                 StageDependency::FullBarrier,
+                                 rows, 16484u, 16480u, 80u}, &prep) &&
+            qwen27b_sopdev::GdnGateNormTiling(
+                tapid::TileQuery{StageShape::RowReduce,
+                                 StageDependency::RowStripe,
+                                 rows, 6144u, 12288u, 80u}, &gate) &&
+            qwen27b_sopdev::QkNormTiling(
+                tapid::TileQuery{StageShape::RowReduce,
+                                 StageDependency::FullBarrier,
+                                 rows, 14336u, 14336u, 80u}, &qk);
+        Check("Qwen non-GEMM policies return legal choices",
+              choices_ok && conv.tile_cols == 256u && prep.tile_cols == 256u &&
+                  conv.tile_rows <= 8u && prep.tile_rows <= 8u &&
+                  gate.tile_cols == 6144u && qk.tile_cols == 14336u &&
+                  gate.tile_rows <= 8u && qk.tile_rows <= 8u);
+    }
 
     const tapid::RuntimeStageShape sequence = tapid::ResolveStageShape(
         StageShape::Sequence, StageDependency::RowStripe, 81u, 17408u,

@@ -216,7 +216,7 @@ static_assert((uint16_t)node::Embed > 32u,
 // 4. KernelDescriptors
 //
 // KernelDescriptor{ n_inputs, n_weights, produces_dep, dim_rule,
-//                   weight_layout, weight_extent }.
+//                   weight_layout, weight_extent, ..., reduction_width }.
 //
 // produces_dep — the synchronization the NEXT stage must observe before it may
 //   start. It is a LOAD-TIME input now: the graph builder turns it into the
@@ -287,7 +287,7 @@ inline constexpr tapid::KernelDescriptor QkNormRope{
     1u, 2u, StageDependency::RowStripe, tapid::KernelDimRule::Identity,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
     StageShape::RowReduce, tapid::capacity::kWorkerSmemBytes,
-    128u, 0u, 0u};
+    128u, 0u, 0u, 0u, 256u};
 
 // Fused QKV projection: hidden_states → [q+gate | k | v] = [rows, 14336].
 // Three weights: Wq [5120,12288], Wk [5120,1024], Wv [5120,1024].
@@ -382,7 +382,7 @@ inline constexpr tapid::KernelDescriptor GdnScan{
 inline constexpr tapid::KernelDescriptor GdnGateNorm{
     1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
-    StageShape::RowReduce, 0u, 128u, 0u, 0u};
+    StageShape::RowReduce, 0u, 128u, 0u, 0u, 0u, 128u};
 
 }  // namespace desc
 
