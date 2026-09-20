@@ -15,8 +15,8 @@
 **Files:**
 - Modify: `tests/ut/python/test_core_profile_source.py`
 
-- [ ] Replace queue/promoter/SBW assertions with current issuer phase, graph acquisition, worker lifecycle, and retired-symbol absence assertions.
-- [ ] Run the three profile tests and verify they pass.
+- [x] Replace queue/promoter/SBW assertions with current issuer phase, graph acquisition, worker lifecycle, and retired-symbol absence assertions.
+- [x] Run the three profile tests and verify they pass.
 
 ### Task 2: Repair model and build source contracts
 
@@ -25,10 +25,10 @@
 - Modify: `tests/ut/python/test_gdn_sop_source.py`
 - Modify: `tests/ut/python/real_weights/test_qwen36_prefill.py`
 
-- [ ] Verify DenseWeight metadata and role words by ABI position and decoder behavior.
-- [ ] Parse Makefile flag sets and assert required tokens independently.
-- [ ] Match the attention gate operation semantically and retain its numerical oracle.
-- [ ] Run the focused tests and verify they pass.
+- [x] Verify DenseWeight metadata and role words by ABI position and decoder behavior.
+- [x] Parse Makefile flag sets and assert required tokens independently.
+- [x] Match the attention gate operation semantically and retain its numerical oracle.
+- [x] Run the focused tests and verify they pass.
 
 ### Task 3: Repair golden and capacity expectations
 
@@ -36,16 +36,15 @@
 - Modify: `tests/ut/python/test_phase5b_golden.py`
 - Modify: `tests/ut/python/real_weights/test_qwen36_pp_benchmark.py`
 
-- [ ] Reframe GDN scan reproducibility around the shipped analytic artifact and its current shape.
-- [ ] Delete the test requiring the rejected 60/15 build configuration.
-- [ ] Run the focused tests and verify they pass.
+- [x] Reframe GDN scan reproducibility around the shipped analytic artifact and its current shape.
+- [x] Delete the test requiring the rejected 60/15 build configuration.
+- [x] Run the focused tests and verify they pass.
 
 ### Task 4: Remove deselections and verify the suite
 
 **Files:**
 - Modify: `Makefile`
 
-- [ ] Remove `PYTEST_PYTHON_UNIT_DESELECT` and run the repaired targets.
-- [ ] Run `make test-python-unit` and require zero failures and zero deselections.
-- [ ] Run `git diff --check`, inspect the diff, and commit the completed repair.
-
+- [x] Remove `PYTEST_PYTHON_UNIT_DESELECT` and run the repaired targets.
+- [x] Run `make test-python-unit` and require zero failures and zero deselections.
+- [x] Run `git diff --check`, inspect the diff, and commit the completed repair.

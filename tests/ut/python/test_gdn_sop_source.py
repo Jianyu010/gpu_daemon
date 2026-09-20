@@ -74,15 +74,30 @@ def test_gdn_sop_has_two_scratch_slabs_real_dependencies_and_test_fixture():
 def test_sdev_links_workerops_and_gdn_runners_have_four_work_slabs():
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
 
-    assert "SETS := coord trace wheel full sopdev pyshim profilepy" in makefile
-    assert (
-        "SETFLAGS_sopdev := -DTAPID_TEST_PIPELINE_TRACE "
-        "-DTAPID_TEST_WORK_SLABS=4"
-    ) in makefile
-    assert (
-        "SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE "
-        "-DTAPID_TEST_WORK_SLABS=4 -Xcompiler -fPIC"
-    ) in makefile
+    def words(variable):
+        line = next(
+            item for item in makefile.splitlines()
+            if item.startswith(f"{variable} :=")
+        )
+        return set(line.split(":=", 1)[1].split())
+
+    assert {"sopdev", "pyshim", "profilepy"} <= words("SETS")
+    assert {
+        "-DTAPID_TEST_PIPELINE_TRACE",
+        "-DTAPID_TEST_WORK_SLABS=4",
+    } <= words("SETFLAGS_sopdev")
+    assert {
+        "-DTAPID_TEST_PIPELINE_TRACE",
+        "-DTAPID_TEST_WORK_SLABS=4",
+        "-DTAPID_TEST_TOKEN_BUFFERS=2",
+        "-Xcompiler",
+        "-fPIC",
+    } <= words("SETFLAGS_pyshim")
+    assert {
+        "-DTAPID_TEST_CORE_PROFILE",
+        "-DTAPID_TEST_WORK_SLABS=4",
+        "-DTAPID_TEST_TOKEN_BUFFERS=2",
+    } <= words("SETFLAGS_profilepy")
     link_start = makefile.index("# Registered-SOP acceptance runner. Same")
     link = makefile[link_start:makefile.index("# Python pipeline scaffold", link_start)]
     assert "MODEL_WORKEROP_SRCS" in link

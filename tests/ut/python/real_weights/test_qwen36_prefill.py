@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -284,8 +285,13 @@ def test_final_norm_source_uses_f32_rmsnorm_and_alias_role():
 
 def test_full_attention_uses_transformers_sigmoid_output_gate():
     source = FULL_ATTN_SOURCE.read_text(encoding="utf-8")
-    assert "SigmoidGate" in source
-    assert "attn_out *= SigmoidGate(gate_val)" in source
+    gate_application = re.search(
+        r"const float (?P<gate>\w+)\s*=\s*input\[.*?;\s*"
+        r"(?P<value>\w+)\s*\*=\s*SigmoidGate\((?P=gate)\);",
+        source,
+        re.DOTALL,
+    )
+    assert gate_application, "attention output must be multiplied by its loaded sigmoid gate"
 
     torch = pytest.importorskip("torch")
     golden = importlib.import_module("tapid.phase5b.golden_cases")
