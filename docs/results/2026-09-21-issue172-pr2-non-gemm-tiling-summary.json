@@ -1,0 +1,37 @@
+{
+  "issue": 172,
+  "pr": 2,
+  "branch": "codex/issue-172-non-gemm-tiling",
+  "commit": "3ca256f",
+  "base_pr": 179,
+  "gpu": "gpu_node:sm_89",
+  "profile_library_sha256": "07b985fc23c1253f69d8a416a4620c763c062a28cbfc2368b52e71cf3c6a41a0",
+  "e2e": {
+    "runs": 24,
+    "tokens": [4, 32, 64],
+    "repeats": 4,
+    "correctness_all_ok": true,
+    "pipeline_trace_records": 781,
+    "pipeline_trace_dropped": 0,
+    "pipeline_trace_wrapped": false,
+    "critical_path_complete": 128,
+    "critical_path_total": 129
+  },
+  "job_counts": {
+    "4": {
+      "gdn_scan_prep": {"pr1": 12480, "pr2": 3120},
+      "gdn_gate_norm": {"pr1": 192, "pr2": 48},
+      "qk_norm_rope": {"pr1": 64, "pr2": 16}
+    },
+    "32": {
+      "gdn_scan_prep": {"pr1": 99840, "pr2": 12480},
+      "gdn_gate_norm": {"pr1": 1536, "pr2": 192},
+      "qk_norm_rope": {"pr1": 512, "pr2": 64}
+    },
+    "64": {
+      "gdn_scan_prep": {"pr1": 199680, "pr2": 24960},
+      "gdn_gate_norm": {"pr1": 3072, "pr2": 384},
+      "qk_norm_rope": {"pr1": 1024, "pr2": 128}
+    }
+  }
+}
