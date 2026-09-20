@@ -2671,7 +2671,9 @@ __device__ void JobIssuer()
                             tapid::ResolveStageShape(
                                 StageDirectiveShape(pipeline_snapshot.stages[s]),
                                 pipeline_snapshot.stages[s].dep,
-                                ext.rows, ext.cols, tile_choice);
+                                ext.rows, ext.cols, tile_choice,
+                                worker_lookup.available
+                                    ? worker_lookup.desc->reduction_width : 0u);
                         if (!worker_lookup.available ||
                             !choice_ok ||
                             !tapid::StageExtentFits(
@@ -3013,6 +3015,10 @@ __device__ void JobIssuer()
                     sr.rows = stage_rows_logical[sgi];
                     sr.cols = stage_cols_logical[sgi];
                     sr.choice = stage_tile_choice[sgi];
+                    WorkerDescLookup sr_lookup = WorkerDescFor(
+                        pipeline_snapshot.stages[sgi].func);
+                    sr.reduction_width = sr_lookup.available
+                        ? sr_lookup.desc->reduction_width : 0u;
                 }
             }
         }

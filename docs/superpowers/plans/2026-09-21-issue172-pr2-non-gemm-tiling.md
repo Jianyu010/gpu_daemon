@@ -77,7 +77,8 @@
   Run:
 
   ```text
-  python3 -m pytest -q -p no:cacheprovider tests/ut/python/test_gdn_sop_source.py tests/ut/python/test_core_model_boundary.py
+  python3 -m pytest -q -p no:cacheprovider tests/ut/python/test_gdn_sop_source.py
+  bash tests/ut/source_contracts/core_model_boundary.sh
   ```
 
   Then rebuild and run `runtime-shape-test` on `gpu_node`; expected result is zero failures.
@@ -198,4 +199,3 @@
 - [ ] **Step 3: Create ready PR2 targeting `codex/issue-172-profile-non-gemm`**
 - [ ] **Step 4: Attach PR2 and update issue #172 with tile counts and evidence**
 - [ ] **Step 5: Create local branch `codex/issue-172-issuer-handoff` from PR2 HEAD**
-

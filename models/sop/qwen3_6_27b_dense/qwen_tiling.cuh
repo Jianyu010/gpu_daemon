@@ -3,6 +3,7 @@
 
 #include "tapid/tiling.cuh"
 #include "tapid/stage_tiling.cuh"
+#include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 
 namespace qwen27b_sopdev {
 
@@ -19,6 +20,63 @@ __host__ __device__ inline bool D1Tiling(
     if (q.shape == StageShape::Sequence) tile_rows = q.rows;
     *out = tapid::TileChoice{tile_rows, tile_cols};
     return true;
+}
+
+// PR2: the measured non-GEMM bodies are overhead-bound when every token is a
+// separate job. Eight rows keep the pointwise working set small while making
+// the body work dominate the fixed acquire/decode/retire path.
+__host__ __device__ inline uint32_t PointwiseRows(uint32_t rows)
+{
+    if (rows == 0u) return 1u;
+    const uint32_t preferred = rows < 8u ? rows : 8u;
+    const uint32_t capacity_floor =
+        tapid::CeilDivU32(rows, tapid::capacity::kListGroupCap);
+    return preferred < capacity_floor ? capacity_floor : preferred;
+}
+
+__host__ __device__ inline bool PointwiseTiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    if (out == nullptr || q.cols == 0u || q.shape != StageShape::Uniform)
+        return false;
+    *out = tapid::TileChoice{PointwiseRows(q.rows), 256u};
+    return true;
+}
+
+__host__ __device__ inline bool ReductionTiling(
+    const tapid::TileQuery& q, uint32_t reduction_unit,
+    tapid::TileChoice* out)
+{
+    if (out == nullptr || q.cols == 0u || reduction_unit == 0u ||
+        q.shape != StageShape::RowReduce ||
+        (q.cols > reduction_unit && q.cols % reduction_unit != 0u))
+        return false;
+    *out = tapid::TileChoice{PointwiseRows(q.rows), q.cols};
+    return true;
+}
+
+__host__ __device__ inline bool GdnConvTiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    return PointwiseTiling(q, out);
+}
+
+__host__ __device__ inline bool GdnScanPrepTiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    return PointwiseTiling(q, out);
+}
+
+__host__ __device__ inline bool GdnGateNormTiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    return ReductionTiling(q, qwen27b::kLinValueHeadDim, out);
+}
+
+__host__ __device__ inline bool QkNormTiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    return ReductionTiling(q, qwen27b::kHeadDim, out);
 }
 
 struct GemmTimesUs10 {
