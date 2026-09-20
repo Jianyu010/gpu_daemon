@@ -127,8 +127,8 @@ rt.set_pipeline(...) → SET_PIPELINE frame → IpcServer → HostScheduler::set
    → ack → socket → Python
 ```
 
-See [`doc/phase4p5_ipc_socket/`](doc/phase4p5_ipc_socket/OVERVIEW.md) for the wire protocol
-and design, and [`doc/grand_roadmap.html`](doc/grand_roadmap.html) for the phase roadmap.
+See [`docs/architecture/phase4p5_ipc_socket/`](docs/architecture/phase4p5_ipc_socket/OVERVIEW.md) for the wire protocol
+and design, and [`docs/grand_roadmap.html`](docs/grand_roadmap.html) for the phase roadmap.
 
 ---
 
