@@ -55,9 +55,31 @@ The baseline shows TAPID winning at four tokens but falling behind the eager
 FP32 Transformers reference from 32 tokens onward. That is context for PR1,
 not a causal claim about any individual non-GEMM body.
 
-## Follow-up
+## Paired E2E profile
 
-The next measurement should use the new `critical_path` section in
-`prefill_core_profile.py` at 4, 32, and 64 tokens, retain the raw trace ring,
-and report completeness before interpreting any handoff interval. Tiling or
-issuer changes belong to the subsequent PRs.
+The new `critical_path` analyzer was exercised at 4, 32, and 64 tokens with
+one warmup and one paired `off`/`aggregate` repeat per token count. All six
+reports passed the finite-output correctness check and had zero dropped trace
+records. The raw reports, including full trace records, remain on `gpu_node`
+under `/data/ljy/issue172-profile/e2e/`; the checked-in compact summary is
+`2026-09-20-issue172-e2e-profile-summary.json` (SHA-256
+`0232c4f3ba777c0d7037b4dad3051280dbca9e669020506ce34e86b7dc87e5e3`).
+
+| tokens | off wall (s) | aggregate wall (s) | aggregate/off | complete rows | total rows |
+|---:|---:|---:|---:|---:|---:|
+| 4 | 0.1147 | 0.1190 | 1.037× | 128 | 129 |
+| 32 | 0.4251 | 0.4380 | 1.030× | 128 | 129 |
+| 64 | 0.8146 | 0.8386 | 1.029× | 128 | 129 |
+
+Aggregate-mode critical-path medians are in nanoseconds:
+
+| tokens | issue→stamp start | stamp | stamp complete→first job | worker span | last job→park | ready→next issue | last job→next issue |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 25,728 | 31,360 | 4,256 | 709,344 | 24,256 | 74,128 | 98,608 |
+| 32 | 58,368 | 31,168 | 4,640 | 2,610,560 | 24,480 | 79,952 | 104,304 |
+| 64 | 177,664 | 31,296 | 4,672 | 5,248,992 | 24,448 | 86,432 | 110,544 |
+
+Each capture has one incomplete terminal row because there is no subsequent
+issue after the final publication; the completeness counter makes that visible
+instead of treating the missing interval as zero. These observations are
+measurement evidence only. Tiling or issuer changes belong to subsequent PRs.
