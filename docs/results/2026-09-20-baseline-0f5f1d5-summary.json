@@ -1,0 +1,52 @@
+{
+  "date": "2026-09-20",
+  "commit": "0f5f1d54eba6ced0b5654204c69b2c22e1dfd964",
+  "branch": "vllm_qwen3-6-27B_dev",
+  "model": "Qwen/Qwen3.6-27B",
+  "revision": "6a9e13bd6fc8f0983b9b99948120bc37f49c13e9",
+  "hardware": "NVIDIA L20X (sm_89), CUDA 13.0",
+  "torch": "2.13.0+cu130",
+  "transformers": "5.14.1",
+  "metric": "prefill_wall_seconds_median",
+  "tapid": {
+    "gpus": 1,
+    "lib_sha256": "5b6978d550243b6d7d4e9b1cf632e7d4b0639ac6a767c94fa757d8697dbde7eb",
+    "tokens": {
+      "4":    {"median": 0.111436, "min": 0.111280, "max": 0.111768, "n": 3, "rel_rms": 0.003905663, "correct": true},
+      "32":   {"median": 0.419576, "min": 0.418485, "max": 0.420876, "n": 3, "rel_rms": 0.003859058, "correct": true},
+      "64":   {"median": 0.805192, "min": 0.802323, "max": 0.808124, "n": 3, "rel_rms": 0.004228761, "correct": true},
+      "1024": {"median": 6.731170, "min": 6.716859, "max": 6.745480, "n": 2, "rel_rms": 0.019233005, "correct": true},
+      "10000":{"median": 74.551902,"min": 74.283842, "max": 74.819962, "n": 2, "rel_rms": 0.008811115, "correct": true}
+    }
+  },
+  "transformers": {
+    "gpus": 1,
+    "dtype": "float32",
+    "tf32": false,
+    "attn": "eager",
+    "tokens": {
+      "4":    {"median": 0.224876, "min": 0.223682, "max": 0.227592, "n": 3},
+      "32":   {"median": 0.227641, "min": 0.227462, "max": 0.229986, "n": 3},
+      "64":   {"median": 0.230316, "min": 0.223112, "max": 0.235802, "n": 3},
+      "1024": {"median": 1.329143, "min": 1.328685, "max": 1.329600, "n": 2},
+      "10000":{"median": 12.243612,"min": 12.241085, "max": 12.246138, "n": 2}
+    }
+  },
+  "mpmd_throughput": {
+    "build": {"work_slabs": 16, "token_buffers": 15, "max_in_flight": 4},
+    "lib_sha256": "a981a98adfb30f9193cc681fac8e3443508ea40a43b164564e05f401c4647af9",
+    "units": "prefill_input_tokens_per_second",
+    "tokens": {
+      "4":     {"serial": 35.5,  "k2": 45.0,  "k3": 50.6,  "k4": 52.0},
+      "32":    {"serial": 76.5,  "k2": 92.6,  "k3": 96.4,  "k4": 98.0},
+      "64":    {"serial": 80.0,  "k2": 91.6,  "k3": 94.1,  "k4": 94.8},
+      "1024":  {"serial": 153.0, "k2": 167.1, "k3": 170.1, "k4": 171.4},
+      "10000": {"serial": 135.2, "k2": 142.1, "k3": 144.0, "k4": 144.5}
+    }
+  },
+  "prior_baseline_b1de121": {
+    "4": 5.814, "32": 4.734, "64": 5.958, "1024": 15.332
+  },
+  "vllm": "public_data_not_self_measured — no same-model numbers; see report",
+  "deferred": {"100000": "beyond kMaxTokens=10240; requires config change + flash reference"}
+}
