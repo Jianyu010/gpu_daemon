@@ -83,3 +83,14 @@ Each capture has one incomplete terminal row because there is no subsequent
 issue after the final publication; the completeness counter makes that visible
 instead of treating the missing interval as zero. These observations are
 measurement evidence only. Tiling or issuer changes belong to subsequent PRs.
+
+## Verification record
+
+The focused GPU gate sweep passed `datablock` (18/0), `workerop` (5/0),
+`expert_ffn`, `model_format` (4/0), all four SDK drop-in gates (14/0, 6/0,
+10/0, 9/0), and `denseweight` (19/0). All source-contract gates and the full
+Python unit suite passed in the same sweep. The gate log is retained on
+`gpu_node` at `/data/ljy/issue172-profile/gates.log`; the node reported a high
+shared load average, so this record is a correctness gate result, not a timing
+comparison. `core-profile-test` and the `tapid-profile-pyshim` build also passed
+separately under `gpu run`.
