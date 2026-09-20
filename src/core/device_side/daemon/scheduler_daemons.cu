@@ -1005,6 +1005,10 @@ __device__ bool ReservedSetContains(ScoreBoard* sb, DataBlock* blk)
 }
 
 __device__ uint32_t g_fetch_reconcile_round = 0u;   // #164 Fix 2b cadence
+// Host-fed terminal arrivals and peer reception blocks do not share the local
+// worker publish seam, so the source doorbell has a bounded fallback. The
+// fallback is a liveness path only; it never changes the highest-PC policy.
+static constexpr uint32_t kSourceEpochFallbackPolls = 64u;
 
 __device__ DataBlock* FetchHighestPcReady(
     DataBlock** pool_a, size_t n_a,
@@ -1027,7 +1031,28 @@ __device__ DataBlock* FetchHighestPcReady(
         return false;
     };
 
+    uint64_t observed_source_epoch = 0u;
+    uint32_t fallback_polls = 0u;
+    bool scan_pending = true;
+
     while (ShouldRun()) {
+        const uint64_t source_epoch = (d_config.ds != nullptr)
+            ? d_config.ds->source_epoch.load(cuda::memory_order_acquire) : 0u;
+        const bool epoch_changed = source_epoch != observed_source_epoch;
+        if (epoch_changed) {
+            observed_source_epoch = source_epoch;
+            fallback_polls = 0u;
+            scan_pending = true;
+        } else if (!scan_pending) {
+            if (fallback_polls++ < kSourceEpochFallbackPolls) {
+                if (CombineWindowHasWork()) return nullptr;
+                continue;
+            }
+            fallback_polls = 0u;
+            scan_pending = true;
+        }
+
+        scan_pending = false;
         // Fix 2b: periodic authoritative reconciliation of the terminal mirror.
         // The poll-gating below never re-examines authoritative for a slot whose
         // mirror reads not-READY, so a stale-negative mirror (lost host->device
@@ -1108,6 +1133,7 @@ __device__ DataBlock* FetchHighestPcReady(
         }
         if (best != nullptr) {
             try_mark_failed(best);   // Fix 6: stale-positive that failed the claim
+            scan_pending = true;
         }
         // #34: a ready cohort / drained window outranks waiting for a new frontier —
         // return to the JobIssuer loop so its window pre-scan can fire.
@@ -3865,6 +3891,13 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                                             0xFFFFFFFFu, 0xFFFFFFFFu);
                                 ready_blocks[r]->status.store(B_READY, cuda::memory_order_release);
                             }
+                        }
+                        if (ready_n > 0u && d_config.ds != nullptr) {
+                            // Publish the wake doorbell only after every local
+                            // continuation is authoritative B_READY. The issuer
+                            // still validates the pool and claims the winner.
+                            d_config.ds->source_epoch.fetch_add(
+                                1u, cuda::memory_order_release);
                         }
                     }
                     // Step 4.5 (#30/#31/#41): remote publication is the FINAL cleanup

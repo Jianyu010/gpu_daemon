@@ -1,0 +1,45 @@
+{
+  "issue": 172,
+  "pr": 3,
+  "branch": "codex/issue-172-issuer-handoff",
+  "base_pr": 180,
+  "gpu": "gpu_node:sm_89",
+  "profile_library_sha256": "7f3de6efb3dacf04d0bc1976e79105df61faff3f2d3f877566d3a1ec23ac77a4",
+  "policy": {
+    "doorbell": "DaemonStatus.source_epoch",
+    "fallback_polls": 64,
+    "selection": "unchanged highest-pc authoritative scan"
+  },
+  "e2e": {
+    "runs": 24,
+    "tokens": [4, 32, 64],
+    "repeats": 4,
+    "correctness_all_ok": true,
+    "pipeline_trace_records": 781,
+    "pipeline_trace_dropped": 0,
+    "pipeline_trace_wrapped": false,
+    "critical_path_complete": 128,
+    "critical_path_total": 129
+  },
+  "handoff_medians_ns": {
+    "4": {
+      "pr2_ready_to_next_issue": 76368,
+      "pr3_ready_to_next_issue": 78272,
+      "pr2_last_job_to_next_issue": 100448,
+      "pr3_last_job_to_next_issue": 101856
+    },
+    "32": {
+      "pr2_ready_to_next_issue": 81456,
+      "pr3_ready_to_next_issue": 80896,
+      "pr2_last_job_to_next_issue": 105840,
+      "pr3_last_job_to_next_issue": 105552
+    },
+    "64": {
+      "pr2_ready_to_next_issue": 87664,
+      "pr3_ready_to_next_issue": 87368,
+      "pr2_last_job_to_next_issue": 111816,
+      "pr3_last_job_to_next_issue": 112128
+    }
+  },
+  "causal_speedup_claim": false
+}

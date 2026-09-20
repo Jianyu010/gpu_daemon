@@ -152,6 +152,10 @@ struct DaemonStatus {
     cuda::atomic<DaemonStatusFlags, cuda::thread_scope_device> status{D_NOT_INITIATED};
     cuda::atomic<DaemonReturnCode, cuda::thread_scope_device> return_code{D_NULL};
     cuda::atomic<uint64_t, cuda::thread_scope_device> heartbeat{0};
+    // HBM-only source handoff doorbell. CleanupTail increments this after
+    // publishing a local continuation B_READY; JobIssuer uses it as a wake hint
+    // and still performs the authoritative pool scan and claim.
+    cuda::atomic<uint64_t, cuda::thread_scope_device> source_epoch{0};
 };
 
 // S6: ScoreBoardWatcherStatus is gone with the daemon. The device-local
