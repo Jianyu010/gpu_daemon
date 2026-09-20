@@ -1,10 +1,23 @@
 #ifndef TAPID_TOOLS_TILE_STAGING_CUH
 #define TAPID_TOOLS_TILE_STAGING_CUH
 
+#include <cassert>
 #include <cstdint>
 #include <cuda_pipeline_primitives.h>
 
 #include "tools/thread_layout.cuh"
+
+// The 16 B vector path below trusts two caller-side contracts it cannot check
+// for itself: that every valid group's kVec elements are CONTIGUOUS in global
+// memory (cp.async copies a run, it cannot gather) and that both ends are
+// 16 B aligned. Breaking either silently reads the wrong bytes — no crash.
+// Define TAPID_STAGING_DEBUG (e.g. DEBUG=1 builds) to turn those contracts
+// into live device asserts on every staged group.
+#if defined(TAPID_STAGING_DEBUG)
+#define TAPID_STAGING_ASSERT(cond) assert(cond)
+#else
+#define TAPID_STAGING_ASSERT(cond) ((void)0)
+#endif
 
 // ---------------------------------------------------------------------------
 // Shared-tile staging (issue #139).
@@ -123,6 +136,13 @@ __device__ __forceinline__ void AsyncStageBTile(
             (reinterpret_cast<uintptr_t>(destination + i) & 15u) == 0u) {
             const T* src = source(i);
             if ((reinterpret_cast<uintptr_t>(src) & 15u) == 0u) {
+                // Group-contiguity contract: cp.async will copy the kVec
+                // elements FOLLOWING src verbatim, so the caller's source(i)
+                // must be a run, not kVec strided elements. Asserted (debug
+                // builds only) rather than checked: the failure mode of a
+                // broken call site is silent wrong weights, exactly what the
+                // [row][k] / [k][n] source-order rule exists to prevent.
+                TAPID_STAGING_ASSERT(source(i + kVec - 1u) == src + (kVec - 1u));
                 __pipeline_memcpy_async(destination + i, src, 16u, 0u);
                 continue;
             }
@@ -181,14 +201,18 @@ __device__ __forceinline__ void AsyncStageBTile(
 // and the 16 B alignment of every group at both ends (source stride a
 // multiple of kVec, tensor base 16 B aligned; the shared destination is
 // aligned by construction: smem base plus stage offsets that are multiples
-// of 16 B). AsyncStageBTile instead evaluates valid() kVec times per 16 B
-// group — with the divides and address math of the caller's lambdas, roughly
-// 16 evaluations per thread per K-block of pure issue overhead; the
-// microbenchmark priced that predication at ~0.5 us/K-block (MODE 3 - MODE
-// 4). The copy layout is identical to AsyncStageBTile's 16 B path and the
-// commit count matches (one per call), so staged bytes and pipeline
-// semantics are unchanged. `source(i)` receives the group's first element
-// index, exactly like AsyncStageBTile's fast path.
+// of 16 B). REQUIRES total % kVec == 0: there is no remainder loop, elements
+// past vec_groups * kVec are silently NOT staged. Every current call site
+// stages BK * 128 = 2048 elements, a multiple of both kVec values (4 and 8);
+// a call site that cannot prove the divisibility at compile time must call
+// AsyncStageBTile instead. AsyncStageBTile instead evaluates valid() kVec
+// times per 16 B group — with the divides and address math of the caller's
+// lambdas, roughly 16 evaluations per thread per K-block of pure issue
+// overhead; the microbenchmark priced that predication at ~0.5 us/K-block
+// (MODE 3 - MODE 4). The copy layout is identical to AsyncStageBTile's 16 B
+// path and the commit count matches (one per call), so staged bytes and
+// pipeline semantics are unchanged. `source(i)` receives the group's first
+// element index, exactly like AsyncStageBTile's fast path.
 template <typename T, typename Source>
 __device__ __forceinline__ void AsyncStageFullBTile(
     uint32_t total, const ThreadLayout& t, T* destination, Source source)
