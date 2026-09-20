@@ -494,50 +494,6 @@ __device__ void SampleHealth(
     out->heartbeat += 1ull;
 }
 
-__device__ bool DeriveJob(
-    ScoreBoard* sb, const GraphProgram* graph, const NodeRuntime* rt,
-    uint32_t list_idx, uint32_t tile, Job* out)
-{
-    if (sb == nullptr || graph == nullptr || rt == nullptr || out == nullptr)
-        return false;
-    const GraphInstance& inst = sb->graph;
-    if (list_idx >= inst.n_lists) return false;
-    const uint16_t tmpl_id = inst.lists[list_idx].tmpl_id;
-    if (tmpl_id >= graph->n_lists) return false;
-    const ListTemplate& T = graph->lists[tmpl_id];
-    const uint32_t stage = T.stage_idx;
-    if (stage >= rt->n_stages || stage >= (uint32_t)MAX_PIPELINE_STAGES) return false;
-
-    const StageRuntime& sr = rt->stage[stage];
-    if (sr.strategy.decode == nullptr) return false;
-
-    // The list owns one row group; the stage-global tile index is what the
-    // strategy, the completion bitmaps and the dependency keys all speak.
-    const uint32_t col_groups = ActiveColGroups(T, inst.input_cols);
-    if (col_groups == 0u || tile >= col_groups) return false;
-    const uint32_t global_tile = (uint32_t)T.row_group * col_groups + tile;
-
-    const tapid::TileStrategyInput in{
-        sr.batch_ctx, &sr.stage, sr.rows, sr.cols,
-        sr.has_prev != 0u ? &sr.prev_plan : nullptr,
-        sr.has_prev != 0u ? &sr.prev_stage : nullptr};
-    tapid::DecodedTile decoded{};
-    if (!sr.strategy.decode(in, sr.plan, global_tile, decoded)) return false;
-
-    *out = rt->proto[stage];
-    out->job_id = global_tile;
-    out->output_row_beg = decoded.row_beg;
-    out->output_row_end = decoded.row_end;
-    out->output_col_beg = decoded.col_beg;
-    out->output_col_end = decoded.col_end;
-    out->completion_row = decoded.completion_row;
-    out->completion_col = decoded.completion_col;
-    out->dependency_tile = decoded.dependency_tile;
-    out->dependency_row = decoded.dependency_row;
-    out->dependency_col = decoded.dependency_col;
-    return true;
-}
-
 namespace {
 
 // Two-level scan from a worker-rotated word so 88 CTAs do not all probe the

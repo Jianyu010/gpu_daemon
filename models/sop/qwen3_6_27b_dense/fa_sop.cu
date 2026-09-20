@@ -24,65 +24,6 @@ constexpr KernelParams GemmParamsFor(uint32_t k, uint32_t n, qwen27b::fa_e2e::Di
         qwen27b::fa_e2e::EncodeParams(dims), n, k, 0u}};
 }
 
-// QkNormRope needs the whole row (per-head RMSNorm over full head_dim).
-__host__ __device__ bool FullRowPlan(
-    const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
-{
-    out = tapid::PlanRect2D(input.rows, input.cols, (uint32_t)ROW_DIM_PER_BLOCK, input.cols);
-    return out.job_count != 0u;
-}
-
-__host__ __device__ bool FullRowDecode(
-    const tapid::TileStrategyInput& input,
-    const tapid::StageTilePlan& plan,
-    uint32_t tile_idx,
-    tapid::DecodedTile& out)
-{
-    return tapid::DecodeRect2D(
-               input.rows, input.cols, (uint32_t)ROW_DIM_PER_BLOCK,
-               input.cols, plan, tile_idx, &out) &&
-           tapid::ResolveRectDependencies(
-               input.previous_plan, input.previous_stage, &out);
-}
-
-__host__ __device__ qwen27b::fa_e2e::Dims FullAttnDims(
-    const tapid::TileStrategyInput& input)
-{
-    qwen27b::fa_e2e::Dims dims{
-        qwen27b::kNumQHeads, qwen27b::kNumKVHeads, qwen27b::kHeadDim};
-    if (input.stage != nullptr) {
-        qwen27b::fa_e2e::Dims encoded{};
-        if (qwen27b::fa_e2e::DecodeParams(
-                input.stage->params.extended.metadata, &encoded)) {
-            dims = encoded;
-        }
-    }
-    return dims;
-}
-
-__host__ __device__ bool FullHeadPlan(
-    const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
-{
-    const qwen27b::fa_e2e::Dims dims = FullAttnDims(input);
-    if (input.cols != dims.nq * dims.hd) return false;
-    out = qwen27b::fa_e2e::PlanFullHeadAttention(input.rows, dims);
-    return out.job_count != 0u;
-}
-
-__host__ __device__ bool FullHeadDecode(
-    const tapid::TileStrategyInput& input,
-    const tapid::StageTilePlan& plan,
-    uint32_t tile_idx,
-    tapid::DecodedTile& out)
-{
-    const qwen27b::fa_e2e::Dims dims = FullAttnDims(input);
-    return input.cols == dims.nq * dims.hd &&
-           qwen27b::fa_e2e::DecodeFullHeadAttention(
-               input.rows, dims, plan, tile_idx, &out) &&
-           tapid::ResolveRectDependencies(
-               input.previous_plan, input.previous_stage, &out);
-}
-
 constexpr SOP MakeFaSop(uint32_t hidden, qwen27b::fa_e2e::Dims dims, DType dtype)
 {
     const uint32_t q_dim  = dims.nq * dims.hd;
@@ -165,14 +106,6 @@ static_assert(FA_SOP.n_stages <= tapid::capacity::kMaxStagesPerNode,
 
 }  // namespace
 
-REGISTER_TILE_STRATEGY(qwen27b_fa_full_row,
-                       qwen27b::fa_e2e::kFullRowDirective,
-                       FullRowPlan,
-                       FullRowDecode);
-REGISTER_TILE_STRATEGY(qwen27b_fa_full_head,
-                       qwen27b::fa_e2e::kFullHeadDirective,
-                       FullHeadPlan,
-                       FullHeadDecode);
 REGISTER_SOP(qwen27b_fa, qwen27b::node::FullMixer, FA_SOP);
 REGISTER_SOP(qwen27b_fa_bf16, qwen27b_sopdev::kFaBf16NodeKind, FA_BF16_SOP);
 REGISTER_SOP(qwen27b_fa_e2e, qwen27b::fa_e2e::kNodeKind, FA_E2E_SOP);

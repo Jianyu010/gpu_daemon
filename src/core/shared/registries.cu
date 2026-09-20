@@ -25,8 +25,6 @@ __device__ uint8_t g_sop_available[MAX_BLOCK_CLASS];
 __device__ tapid::KernelDescriptor g_worker_desc_table[MAX_WORKER_OP];
 __device__ uint8_t                 g_worker_desc_available[MAX_WORKER_OP];
 __device__ tapid::WorkerBodyFn     g_worker_fn_table[MAX_WORKER_OP];
-__device__ tapid::TileStrategy     g_tile_strategy_table[MAX_TILE_STRATEGY];
-__device__ uint8_t                 g_tile_strategy_available[MAX_TILE_STRATEGY];
 __device__ tapid::SopTiling        g_sop_tiling_table[MAX_BLOCK_CLASS];
 __device__ uint8_t                 g_sop_tiling_available[MAX_BLOCK_CLASS];
 __device__ tapid::StageTilingFn    g_default_stage_tiling_fn =
@@ -46,66 +44,6 @@ __device__ CoordTriggerControl g_coord_trigger_control;
 // can reject an unregistered signal id explicitly instead of publishing a cell nobody handles).
 __device__ uint8_t       g_host_signal_available[MAX_HOST_SIGNAL];
 
-namespace {
-
-__host__ __device__ bool UniformPlan(const tapid::TileStrategyInput& input,
-                                     tapid::StageTilePlan& out)
-{
-    const tapid::KernelDescriptor* desc = nullptr;
-    if (input.stage != nullptr) {
-#if defined(__CUDA_ARCH__)
-        const WorkerDescLookup lookup = WorkerDescFor(input.stage->func);
-        if (lookup.available) desc = lookup.desc;
-#else
-        desc = tapid::HostWorkerDescriptorFor(input.stage->func);
-#endif
-    }
-    const uint32_t tile_cols =
-        (desc != nullptr && desc->shape == StageShape::RowReduce)
-            ? input.cols : (uint32_t)COL_DIM_PER_BLOCK;
-    out = tapid::PlanRect2D(input.rows, input.cols,
-                            (uint32_t)ROW_DIM_PER_BLOCK,
-                            tile_cols);
-    return out.job_count != 0u;
-}
-
-__host__ __device__ bool UniformDecode(const tapid::TileStrategyInput& input,
-                                          const tapid::StageTilePlan& plan,
-                                          uint32_t tile_idx,
-                                          tapid::DecodedTile& out)
-{
-    return tapid::DecodeRect2D(input.rows, input.cols,
-                               plan.tile_rows, plan.tile_cols,
-                               plan, tile_idx, &out) &&
-           tapid::ResolveRectDependencies(input.previous_plan,
-                                           input.previous_stage, &out);
-}
-
-__host__ __device__ bool RowReducePlan(const tapid::TileStrategyInput& input,
-                                       tapid::StageTilePlan& out)
-{
-    out = tapid::PlanRect2D(input.rows, input.cols,
-                            (uint32_t)ROW_DIM_PER_BLOCK, input.cols);
-    return out.job_count != 0u;
-}
-
-__host__ __device__ bool SequencePlan(const tapid::TileStrategyInput& input,
-                                      tapid::StageTilePlan& out)
-{
-    out = tapid::PlanRect2D(input.rows, input.cols, input.rows,
-                            (uint32_t)COL_DIM_PER_BLOCK);
-    return out.job_count != 0u;
-}
-
-}  // namespace
-
-REGISTER_TILE_STRATEGY(standard_2d, StageShape::Uniform,
-                       UniformPlan, UniformDecode);
-REGISTER_TILE_STRATEGY(row_reduce, StageShape::RowReduce,
-                       RowReducePlan, UniformDecode);
-REGISTER_TILE_STRATEGY(sequence, StageShape::Sequence,
-                       SequencePlan, UniformDecode);
-
 namespace tapid {
 
 // ---- process-wide host registration list + SOP mirror ----
@@ -120,17 +58,6 @@ namespace {
 struct HostSopMirror {
     const SOP* sop[MAX_BLOCK_CLASS];
 };
-
-struct HostTileStrategyMirror {
-    TileStrategy strategy[MAX_TILE_STRATEGY];
-    uint8_t available[MAX_TILE_STRATEGY];
-    uint8_t duplicate[MAX_TILE_STRATEGY];
-};
-HostTileStrategyMirror& TileStrategyMirror()
-{
-    static HostTileStrategyMirror m{};
-    return m;
-}
 
 struct HostWorkerDescriptorMirror {
     KernelDescriptor descriptor[MAX_WORKER_OP];
@@ -179,15 +106,6 @@ const SOP* HostSopFor(uint16_t node_kind)
     return SopMirror().sop[node_kind];
 }
 
-const TileStrategy* HostTileStrategyFor(StageShape directive)
-{
-    const uint16_t id = (uint16_t)directive;
-    if (id >= (uint16_t)MAX_TILE_STRATEGY) return nullptr;
-    const HostTileStrategyMirror& m = TileStrategyMirror();
-    if (m.available[id] == 0u || m.duplicate[id] != 0u) return nullptr;
-    return &m.strategy[id];
-}
-
 const KernelDescriptor* HostWorkerDescriptorFor(FuncType func)
 {
     const uint16_t id = (uint16_t)func;
@@ -226,16 +144,6 @@ Registrar::Registrar(Plane plane, uint16_t id, const void* payload, size_t paylo
     if (plane == Plane::Sop && id < (uint16_t)MAX_BLOCK_CLASS &&
         SopMirror().sop[id] == nullptr) {
         SopMirror().sop[id] = (const SOP*)payload;
-    }
-    if (plane == Plane::TileStrategy && id < (uint16_t)MAX_TILE_STRATEGY &&
-        payload_bytes == sizeof(TileStrategy)) {
-        HostTileStrategyMirror& m = TileStrategyMirror();
-        if (m.available[id] != 0u) {
-            m.duplicate[id] = 1u;
-        } else {
-            m.strategy[id] = *(const TileStrategy*)payload;
-            m.available[id] = 1u;
-        }
     }
     if (plane == Plane::WorkerOp && id < (uint16_t)MAX_WORKER_OP &&
         payload_bytes == sizeof(KernelDescriptor)) {
@@ -402,7 +310,6 @@ bool InitRegistries()
     static bool seen_wop[MAX_WORKER_OP];
     static KernelDescriptor host_wop[MAX_WORKER_OP];
     static uint8_t host_wop_available[MAX_WORKER_OP];
-    static bool seen_tile[MAX_TILE_STRATEGY];
     static bool seen_sop_tiling[MAX_BLOCK_CLASS];
     static SopTiling device_sop_tiling[MAX_BLOCK_CLASS];
     static bool seen_ctrigger[MAX_CONDITION_TYPE];
@@ -417,7 +324,6 @@ bool InitRegistries()
     memset(seen_wop, 0, sizeof(seen_wop));
     memset(host_wop, 0, sizeof(host_wop));
     memset(host_wop_available, 0, sizeof(host_wop_available));
-    memset(seen_tile, 0, sizeof(seen_tile));
     memset(seen_sop_tiling, 0, sizeof(seen_sop_tiling));
     memset(device_sop_tiling, 0, sizeof(device_sop_tiling));
     memset(seen_ctrigger, 0, sizeof(seen_ctrigger));
@@ -533,34 +439,6 @@ bool InitRegistries()
             }
             seen_sop_tiling[r.id] = true;
             device_sop_tiling[r.id] = device_entry;
-        } else if (r.plane == Plane::TileStrategy) {
-            if (r.id >= (uint16_t)MAX_TILE_STRATEGY || seen_tile[r.id] ||
-                r.payload_bytes != sizeof(TileStrategy) ||
-                r.fetch_dev_fn == nullptr) {
-                printf("[tapid] REGISTER_TILE_STRATEGY %s: invalid id/duplicate/payload\n",
-                       r.name);
-                return false;
-            }
-            TileStrategy entry{};
-            if (!r.fetch_dev_fn(&entry, sizeof(entry)) ||
-                entry.plan == nullptr || entry.decode == nullptr) {
-                printf("[tapid] REGISTER_TILE_STRATEGY %s: device hooks unavailable\n",
-                       r.name);
-                return false;
-            }
-            uint8_t one = 1u;
-            cudaError_t e = cudaMemcpyToSymbol(
-                g_tile_strategy_table, &entry, sizeof(entry),
-                (size_t)r.id * sizeof(entry));
-            cudaError_t e2 = cudaMemcpyToSymbol(
-                g_tile_strategy_available, &one, sizeof(one),
-                (size_t)r.id * sizeof(one));
-            if (e != cudaSuccess || e2 != cudaSuccess) {
-                printf("[tapid] REGISTER_TILE_STRATEGY %s: device upload failed\n",
-                       r.name);
-                return false;
-            }
-            seen_tile[r.id] = true;
         } else if (r.plane == Plane::CoordTrigger) {
             if (r.id >= (uint16_t)MAX_CONDITION_TYPE || seen_ctrigger[r.id] ||
                 r.payload_bytes != sizeof(CoordTrigger)) {

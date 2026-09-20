@@ -19,11 +19,6 @@ inline constexpr BlockClass kMlpBf16NodeKind = (BlockClass)46;
 inline constexpr BlockClass kMlpGdnE2eBf16NodeKind = (BlockClass)49;
 inline constexpr BlockClass kMlpGateTestNodeKind = (BlockClass)51;
 
-// GDN owns 202 and 203. The MLP registers 204 as a private full-row strategy
-// so RMSNorm never observes a partial column tile. Keeping this id with the
-// SOP makes the two-file drop-in independent of core directive enums.
-inline constexpr StageShape kMlpFullRowDirective = (StageShape)204;
-
 }  // namespace qwen27b_sopdev
 
 #endif  // QWEN27B_SOPS_MLP_SOP_CUH

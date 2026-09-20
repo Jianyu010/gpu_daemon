@@ -21,7 +21,7 @@ enum class GraphBuildStatus : uint8_t {
     MissingSop,
     MissingWorkerDescriptor,
     InvalidStageExtent,
-    MissingTileStrategy,
+    MissingStageGeometry,
     InvalidTilePlan,
     InvalidTopology,
     ShapeNotStatic,
@@ -122,15 +122,15 @@ inline GraphBuildStatus ResolveStageExtent(
 }
 
 inline bool ValidateStageTopology(
-    const TileStrategy& strategy,
-    const TileStrategyInput& input,
+    const LegacyStageGeometry& geometry,
+    const LegacyStageTileInput& input,
     const StageTilePlan& plan)
 {
     RectTopologyValidator validator{};
     if (!BeginRectTopologyValidation(validator, plan)) return false;
     for (uint32_t tile_idx = 0u; tile_idx < plan.job_count; ++tile_idx) {
         DecodedTile tile{};
-        if (!strategy.decode(input, plan, tile_idx, tile) ||
+        if (!geometry.decode(input, plan, tile_idx, tile) ||
             tile.row_beg >= tile.row_end || tile.col_beg >= tile.col_end ||
             tile.row_end > input.rows || tile.col_end > input.cols ||
             !AddRectTopologyTile(validator, plan, tile)) {
@@ -144,6 +144,42 @@ inline bool ValidateStageTopology(
     }
     return FinishRectTopologyValidation(
         validator, plan, input.rows, input.cols);
+}
+
+// The static graph ABI is retained only for compatibility tests and old graph
+// readers. Its geometry is now derived directly from the stage shape; active
+// graph construction uses SopTiling below and has no second registry plane.
+inline bool DefaultLegacyPlan(
+    const LegacyStageTileInput& input, StageTilePlan& out)
+{
+    if (input.stage == nullptr) return false;
+    uint32_t tile_rows = (uint32_t)ROW_DIM_PER_BLOCK;
+    uint32_t tile_cols = (uint32_t)COL_DIM_PER_BLOCK;
+    if (input.stage->shape == StageShape::RowReduce) {
+        tile_cols = input.cols;
+    } else if (input.stage->shape == StageShape::Sequence) {
+        tile_rows = input.rows;
+    } else if (input.stage->shape != StageShape::Uniform) {
+        return false;
+    }
+    out = PlanRect2D(input.rows, input.cols, tile_rows, tile_cols);
+    return out.job_count != 0u;
+}
+
+inline bool DefaultLegacyDecode(
+    const LegacyStageTileInput& input, const StageTilePlan& plan,
+    uint32_t tile_idx, DecodedTile& out)
+{
+    return DecodeRect2D(input.rows, input.cols, plan.tile_rows, plan.tile_cols,
+                        plan, tile_idx, &out) &&
+           ResolveRectDependencies(input.previous_plan, input.previous_stage,
+                                   &out);
+}
+
+inline LegacyStageGeometry LegacyGeometryFor(const StageDirective& stage)
+{
+    (void)stage;
+    return LegacyStageGeometry{DefaultLegacyPlan, DefaultLegacyDecode};
 }
 
 inline GraphBuildStatus BuildNodeGraph(
@@ -201,16 +237,13 @@ inline GraphBuildStatus BuildNodeGraph(
         if (extent_status != GraphBuildStatus::Ok) return extent_status;
         stage_cols_from_input[stage_idx] = !cols_static;
         logical_cols = extent.cols;
-        const TileStrategy* strategy = HostTileStrategyFor(stage.shape);
-        if (strategy == nullptr || strategy->plan == nullptr ||
-            strategy->decode == nullptr) {
-            return GraphBuildStatus::MissingTileStrategy;
-        }
-        const TileStrategyInput input{
+        const LegacyStageGeometry geometry = LegacyGeometryFor(stage);
+        const LegacyStageTileInput input{
             nullptr, &stage, rows, logical_cols,
             stage_idx == 0u ? nullptr : &plans[stage_idx - 1u],
             stage_idx == 0u ? nullptr : &sop.stage[stage_idx - 1u]};
-        if (!strategy->plan(input, plans[stage_idx]) ||
+        if (geometry.plan == nullptr || geometry.decode == nullptr ||
+            !geometry.plan(input, plans[stage_idx]) ||
             plans[stage_idx].job_count == 0u ||
             plans[stage_idx].completion_rows == 0u ||
             plans[stage_idx].completion_cols == 0u) {
@@ -224,7 +257,7 @@ inline GraphBuildStatus BuildNodeGraph(
         if (plans[stage_idx].completion_rows > tapid::capacity::kListGroupCap) {
             return GraphBuildStatus::RowCapacityExceeded;
         }
-        if (!ValidateStageTopology(*strategy, input, plans[stage_idx]))
+        if (!ValidateStageTopology(geometry, input, plans[stage_idx]))
             return GraphBuildStatus::InvalidTopology;
         // An inherited width is resolved at issue time as
         // ceil(actual_cols / tile_cols), which is only right when tile_cols is

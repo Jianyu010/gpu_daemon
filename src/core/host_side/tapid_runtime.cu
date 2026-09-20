@@ -37,7 +37,7 @@ const char* PlaneName(Plane p)
         case Plane::GrantOp:       return "GrantOp";
         case Plane::CoordProtocol: return "CoordProtocol";
         case Plane::HostSignal:    return "HostSignal";
-        case Plane::TileStrategy:  return "TileStrategy";
+        case Plane::SopTiling:     return "SopTiling";
     }
     return "?";
 }

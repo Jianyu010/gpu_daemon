@@ -27,53 +27,6 @@ constexpr KernelParams GemmParamsFor(
         qwen27b::gdn_e2e::EncodeParams(dims), n, k, 0u}};
 }
 
-__host__ __device__ bool FullRowPlan(
-    const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
-{
-    out = tapid::PlanRect2D(
-        input.rows, input.cols, (uint32_t)ROW_DIM_PER_BLOCK, input.cols);
-    return out.job_count != 0u;
-}
-
-__host__ __device__ bool FullRowDecode(
-    const tapid::TileStrategyInput& input,
-    const tapid::StageTilePlan& plan,
-    uint32_t tile_idx,
-    tapid::DecodedTile& out)
-{
-    return tapid::DecodeRect2D(
-               input.rows, input.cols, (uint32_t)ROW_DIM_PER_BLOCK,
-               input.cols, plan, tile_idx, &out) &&
-           tapid::ResolveRectDependencies(
-               input.previous_plan, input.previous_stage, &out);
-}
-
-__host__ __device__ bool SequenceScanPlan(
-    const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
-{
-    qwen27b::gdn_e2e::Dims dims{};
-    if (!qwen27b::gdn_e2e::DecodeParams(
-            input.stage->params.extended.metadata, &dims)) return false;
-    out = tapid::PlanRect2D(input.rows, input.cols, input.rows, dims.dv);
-    return out.job_count != 0u;
-}
-
-__host__ __device__ bool SequenceScanDecode(
-    const tapid::TileStrategyInput& input,
-    const tapid::StageTilePlan& plan,
-    uint32_t tile_idx,
-    tapid::DecodedTile& out)
-{
-    qwen27b::gdn_e2e::Dims dims{};
-    if (!qwen27b::gdn_e2e::DecodeParams(
-            input.stage->params.extended.metadata, &dims)) return false;
-    return tapid::DecodeRect2D(
-               input.rows, input.cols, input.rows, dims.dv,
-               plan, tile_idx, &out) &&
-           tapid::ResolveRectDependencies(
-               input.previous_plan, input.previous_stage, &out);
-}
-
 constexpr SOP MakeGdnSop(
     uint32_t hidden, qwen27b::gdn_e2e::Dims dims, DType dtype)
 {
@@ -167,14 +120,6 @@ static_assert(GDN_SOP.n_stages <= tapid::capacity::kMaxStagesPerNode,
 
 }  // namespace
 
-REGISTER_TILE_STRATEGY(qwen27b_gdn_full_row,
-                       qwen27b::gdn_e2e::kFullRowDirective,
-                       FullRowPlan,
-                       FullRowDecode);
-REGISTER_TILE_STRATEGY(qwen27b_gdn_sequence_scan,
-                       qwen27b::gdn_e2e::kSequenceScanDirective,
-                       SequenceScanPlan,
-                       SequenceScanDecode);
 REGISTER_SOP(qwen27b_gdn, qwen27b::node::LinearMixer, GDN_SOP);
 REGISTER_SOP(qwen27b_gdn_bf16, qwen27b_sopdev::kGdnBf16NodeKind, GDN_BF16_SOP);
 REGISTER_SOP(qwen27b_gdn_e2e, qwen27b::gdn_e2e::kNodeKind, GDN_E2E_SOP);

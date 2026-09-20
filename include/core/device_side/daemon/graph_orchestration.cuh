@@ -452,14 +452,9 @@ __device__ void SampleHealth(
 // This keeps the address-decode / mechanical-execute split intact: the issuer
 // still resolves every pointer, the worker still only consumes.
 struct StageRuntime {
-    tapid::StageTilePlan plan;
-    tapid::StageTilePlan prev_plan;
-    tapid::TileStrategy strategy;
     StageDirective stage;
-    StageDirective prev_stage;
     uint32_t rows;
     uint32_t cols;
-    uint32_t has_prev;
     // The SOP tiling strategy's answer for this batch. The issuer calls the
     // strategy once; InitDynamicBatch derives the stage shape from this copy.
     tapid::TileChoice choice;
@@ -467,10 +462,6 @@ struct StageRuntime {
     // graph realization can revalidate partial RowReduce tiles without
     // changing StageDirective's fixed ABI.
     uint32_t reduction_width;
-    // The strategy's own input, captured rather than read from d_config: it
-    // keeps this TU free of the daemon surface, which is what lets the runtime
-    // gate drive DeriveJob without a live daemon.
-    BatchContext* batch_ctx;
 };
 
 struct NodeRuntime {
@@ -479,13 +470,6 @@ struct NodeRuntime {
     uint32_t n_stages;
     uint32_t _pad[3];
 };
-
-// Rebuild the Job for (list, tile). `tile` is LOCAL to the list; the strategy
-// decodes against the stage-global index, which is what the completion bitmaps
-// and dependency keys are expressed in.
-__device__ bool DeriveJob(
-    ScoreBoard* sb, const GraphProgram* graph, const NodeRuntime* rt,
-    uint32_t list_idx, uint32_t tile, Job* out);
 
 // ---- S5: acquisition from the ready frontier ------------------------------
 //

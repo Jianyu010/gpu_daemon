@@ -227,7 +227,8 @@ int tapid_registry_list(char* buf, size_t cap)
 {
     try {
         static const char* kPlane[] = {"Sop", "WorkerOp", "CoordTrigger", "RequestOp",
-                                       "GrantOp", "CoordProtocol", "HostSignal"};
+                                       "GrantOp", "CoordProtocol", "HostSignal",
+                                       "SopTiling"};
         const tapid::RegistrationList& list = tapid::RegistryList();
         std::string s;
         for (uint32_t i = 0; i < list.n; i++) {

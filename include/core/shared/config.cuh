@@ -162,11 +162,8 @@ static const size_t MAX_BLOCK_CLASS       = 64;
 // changes JobQueue slot layout → full rebuild.
 static const size_t MAX_JOB_INPUTS  = 2;
 static const size_t MAX_JOB_WEIGHTS = 3;
-// StageShape is uint8_t; tiling strategies cover that entire compiled
-// vocabulary. Availability is runtime-initialized from linked registrations.
-static const size_t MAX_TILE_STRATEGY = 256;
 // Scoreboard storage caps are independent ABI capacities. Active completion
-// groups come from each strategy's StageTilePlan and are validated before use.
+// groups come from each stage's tiling choice and are validated before use.
 static const size_t MAX_JOBS_PER_STAGE =
     tapid::capacity::kMaxJobsPerStage;
 static const size_t MAX_COMPLETION_ROW_GROUPS = tapid::capacity::kListGroupCap;

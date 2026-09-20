@@ -15,27 +15,6 @@ constexpr uint32_t kGdnE2eM = 257u;
 constexpr uint32_t kGdnE2eDModel = 128u;
 constexpr uint32_t kGdnE2eDFfn = 256u;
 
-__host__ __device__ bool MlpFullRowPlan(
-    const tapid::TileStrategyInput& input, tapid::StageTilePlan& out)
-{
-    out = tapid::PlanRect2D(
-        input.rows, input.cols, (uint32_t)ROW_DIM_PER_BLOCK, input.cols);
-    return out.job_count != 0u;
-}
-
-__host__ __device__ bool MlpFullRowDecode(
-    const tapid::TileStrategyInput& input,
-    const tapid::StageTilePlan& plan,
-    uint32_t tile_idx,
-    tapid::DecodedTile& out)
-{
-    return tapid::DecodeRect2D(
-               input.rows, input.cols, (uint32_t)ROW_DIM_PER_BLOCK,
-               input.cols, plan, tile_idx, &out) &&
-           tapid::ResolveRectDependencies(
-               input.previous_plan, input.previous_stage, &out);
-}
-
 constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType dtype)
 {
     SOP s{};
@@ -101,10 +80,6 @@ static_assert(QWEN27B_MLP_SOP.n_stages <= tapid::capacity::kMaxStagesPerNode,
 
 }  // namespace
 
-REGISTER_TILE_STRATEGY(qwen27b_mlp_full_row,
-                       qwen27b_sopdev::kMlpFullRowDirective,
-                       MlpFullRowPlan,
-                       MlpFullRowDecode);
 REGISTER_SOP(qwen27b_mlp, qwen27b_sopdev::kMlpNodeKind, QWEN27B_MLP_SOP);
 REGISTER_SOP(qwen27b_mlp_bf16,
              qwen27b_sopdev::kMlpBf16NodeKind,

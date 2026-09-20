@@ -386,10 +386,10 @@ bool ReadyBit(const InstanceSnapshot& snap, uint32_t idx)
     return (snap.ready[idx >> 5u] & (1u << (idx & 31u))) != 0u;
 }
 
-// Independent reimplementation of JobIssuer's issue-time planning: the tile
-// strategies are asked for the ACTUAL batch shape, exactly as the legacy path
-// does. Comparing the graph against this (not against the template it was
-// built from) is what makes the shadow assertion meaningful.
+// Independent reimplementation of JobIssuer's issue-time planning: the
+// compatibility geometry helper is asked for the ACTUAL batch shape, exactly
+// as the legacy path does. Comparing the graph against this (not against the
+// template it was built from) is what makes the shadow assertion meaningful.
 uint32_t LegacyJobsForSop(const SOP& sop, uint32_t rows, uint32_t input_cols)
 {
     uint32_t total = 0u;
@@ -404,14 +404,13 @@ uint32_t LegacyJobsForSop(const SOP& sop, uint32_t rows, uint32_t input_cols)
         const tapid::KernelExtent ext =
             tapid::ApplyDimRule(*desc, sop.stage[s].params, rows, inner_k);
         cols = ext.cols;
-        const tapid::TileStrategy* strategy =
-            tapid::HostTileStrategyFor(sop.stage[s].shape);
-        assert(strategy != nullptr && strategy->plan != nullptr);
-        const tapid::TileStrategyInput in{
+        const tapid::LegacyStageTileInput in{
             nullptr, &sop.stage[s], ext.rows, ext.cols,
             s == 0u ? nullptr : &plans[s - 1u],
             s == 0u ? nullptr : &sop.stage[s - 1u]};
-        if (!strategy->plan(in, plans[s])) { plans[s] = tapid::StageTilePlan{}; }
+        if (!tapid::graph::DefaultLegacyPlan(in, plans[s])) {
+            plans[s] = tapid::StageTilePlan{};
+        }
         total += plans[s].job_count;
     }
     return total;

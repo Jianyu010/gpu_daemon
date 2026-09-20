@@ -6,7 +6,7 @@
 // on a GPU without editing JobIssuer; this drop-in test proves the narrower
 // Step-6 boundary contract: a fresh TU compiles public-header-only and the
 // descriptor lands in the host SOP mirror (HostSopFor) so load-time budget
-// derivation sees it, and its REGISTER_SOP_TILING strategy lands next to it.
+// derivation sees it, and its REGISTER_SOP_TILING policy lands next to it.
 // No GPU launch — registration smoke only.
 //
 // Build: single-shot nvcc with src/core/shared/registries.cu (Registrar ctor + HostSopFor).
@@ -22,22 +22,7 @@ namespace {
 // A test node kind outside the canonical Legacy/TestA/TestB range but inside
 // MAX_BLOCK_CLASS (64). Distinct from the wheel_e2e/sop_test kinds so this
 // drop-in TU's SOP never collides with a built-in in the same binary.
-enum : uint16_t { SDK_DROPIN_NODE_KIND = 40, SDK_WIDE_TILE_STRATEGY = 200 };
-
-__host__ __device__ bool WidePlan(const tapid::TileStrategyInput& input,
-                         tapid::StageTilePlan& out)
-{
-    out = tapid::PlanRect2D(input.rows, input.cols, 64u, 256u);
-    return out.job_count != 0u;
-}
-
-__host__ __device__ bool WideDecode(const tapid::TileStrategyInput& input,
-                           const tapid::StageTilePlan& plan,
-                           uint32_t tile_idx, tapid::DecodedTile& out)
-{
-    return tapid::DecodeRect2D(input.rows, input.cols, 64u, 256u,
-                               plan, tile_idx, &out);
-}
+enum : uint16_t { SDK_DROPIN_NODE_KIND = 40 };
 
 SOP MakeSdkDropinSop()
 {
@@ -54,7 +39,7 @@ SOP MakeSdkDropinSop()
     s.combine_rule = CombineRule{CombineKeyRule::SeqKey, CombineOp::Sum,
                                   EmitRule::EmitForwardBlock, 0, 0, 0};
     s.stage[0].func = common_op::MatrixSum;
-    s.stage[0].shape = (StageShape)SDK_WIDE_TILE_STRATEGY;
+    s.stage[0].shape = StageShape::Uniform;
     s.stage[0].dep = StageDependency::FullBarrier;
     return s;
 }
@@ -70,8 +55,6 @@ __host__ __device__ bool DropinTiling(const tapid::TileQuery& query,
 }
 }  // namespace
 
-REGISTER_TILE_STRATEGY(sdk_wide_64x256, SDK_WIDE_TILE_STRATEGY,
-                       WidePlan, WideDecode);
 REGISTER_SOP(sdk_dropin_sop, (BlockClass)SDK_DROPIN_NODE_KIND, SDK_DROPIN_SOP);
 REGISTER_SOP_TILING(sdk_dropin_sop_tiling, (BlockClass)SDK_DROPIN_NODE_KIND,
                     DropinTiling);
@@ -114,25 +97,12 @@ int main()
     report("S3 HostSopFor(unregistered kind) is null",
            tapid::HostSopFor(63u) == nullptr);
 
-    bool strategy_registered = false;
-    const tapid::RegistrationList& registrations = tapid::RegistryList();
-    for (uint32_t i = 0; i < registrations.n; ++i) {
-        if (registrations.items[i].plane == tapid::Plane::TileStrategy &&
-            registrations.items[i].id == SDK_WIDE_TILE_STRATEGY) {
-            strategy_registered = true;
-        }
-    }
-    const tapid::StageTilePlan custom = tapid::PlanRect2D(129u, 257u, 64u, 256u);
-    report("S4 drop-in compiled tile strategy is registered independently",
-           strategy_registered && custom.completion_rows == 3u &&
-               custom.completion_cols == 2u);
-
-    // S5: a drop-in SOP tiling strategy lands in the host mirror at static
+    // S4: a drop-in SOP tiling policy lands in the host mirror at static
     // init, keyed by the SOP's node kind, one strategy per stage.
     const tapid::SopTiling* tiling =
         tapid::HostSopTilingFor((uint16_t)SDK_DROPIN_NODE_KIND);
     tapid::TileChoice choice{};
-    report("S5 drop-in SOP tiling is registered for its node kind",
+    report("S4 drop-in SOP tiling is registered for its node kind",
            tiling != nullptr && tiling->n_stages == 1u &&
                tiling->stage[0] != nullptr &&
                tiling->stage[0](
@@ -141,7 +111,7 @@ int main()
                                     129u, 257u, 64u, 80u},
                    &choice) &&
                choice.tile_rows == 64u && choice.tile_cols == 256u);
-    report("S5 unregistered kind has no explicit tiling before InitRegistries",
+    report("S4 unregistered kind has no explicit tiling before InitRegistries",
            tapid::HostSopTilingFor(63u) == nullptr &&
                !tapid::HostSopTilingDuplicate(63u));
 

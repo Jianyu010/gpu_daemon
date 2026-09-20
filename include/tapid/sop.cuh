@@ -43,7 +43,9 @@ struct DecodedTile {
     uint16_t dependency_col;
 };
 
-struct TileStrategyInput {
+// Compatibility-only geometry input for the retired static graph test helpers.
+// Production graph construction uses TileQuery/TileChoice and SopTiling.
+struct LegacyStageTileInput {
     const BatchContext* batch;
     const StageDirective* stage;
     uint32_t rows;
@@ -52,13 +54,14 @@ struct TileStrategyInput {
     const StageDirective* previous_stage;
 };
 
-using PlanTilesFn = bool (*)(const TileStrategyInput&, StageTilePlan&);
-using DecodeTileFn = bool (*)(const TileStrategyInput&, const StageTilePlan&,
-                              uint32_t, DecodedTile&);
+using LegacyStagePlanFn = bool (*)(const LegacyStageTileInput&, StageTilePlan&);
+using LegacyStageDecodeFn = bool (*)(const LegacyStageTileInput&,
+                                     const StageTilePlan&, uint32_t,
+                                     DecodedTile&);
 
-struct TileStrategy {
-    PlanTilesFn plan;
-    DecodeTileFn decode;
+struct LegacyStageGeometry {
+    LegacyStagePlanFn plan;
+    LegacyStageDecodeFn decode;
 };
 
 // Preflight state for the scoreboard's rectangular completion contract. The
@@ -252,30 +255,6 @@ __host__ __device__ inline bool DependencyKeysInPlan(
 }
 
 }  // namespace tapid
-
-// REGISTER_TILE_STRATEGY(tag, directive_id, plan_fn, decode_fn)
-//
-// plan_fn and decode_fn MUST be __host__ __device__. The load-time graph
-// builder runs them on the HOST to derive a program's topology, and a
-// __device__-only function registers a host address that is not callable —
-// which crashes the builder rather than failing it. tests/tile_strategy_host_
-// contract.sh greps this rule across the tree.
-//
-// Strategies are compiled device code selected per StageDirective. The SOP
-// chooses the directive; JobIssuer only invokes the registered plan/decode pair.
-#define REGISTER_TILE_STRATEGY(tag, directive_id, plan_fn, decode_fn)                    \
-    __device__ ::tapid::TileStrategy _tapid_tile_strategy_dev_##tag{                    \
-        (plan_fn), (decode_fn)};                                                         \
-    static bool _tapid_tile_strategy_fetch_##tag(void* out, size_t bytes) {              \
-        return cudaMemcpyFromSymbol(out, _tapid_tile_strategy_dev_##tag, bytes) ==       \
-               cudaSuccess;                                                              \
-    }                                                                                    \
-    static const ::tapid::TileStrategy _tapid_tile_strategy_desc_##tag{                  \
-        (plan_fn), (decode_fn)};                                                         \
-    static ::tapid::Registrar _tapid_tile_strategy_reg_##tag{                            \
-        ::tapid::Plane::TileStrategy, (uint16_t)(directive_id),                          \
-        &_tapid_tile_strategy_desc_##tag, sizeof(::tapid::TileStrategy),                 \
-        &_tapid_tile_strategy_fetch_##tag, #tag}
 
 // REGISTER_SOP(tag, node_kind, desc)
 //   tag       — unique C identifier for this registration (macro name-mangling only)

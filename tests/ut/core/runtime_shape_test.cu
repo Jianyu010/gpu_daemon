@@ -271,12 +271,11 @@ int main()
           wide.job_count == 6u && wide.completion_rows == 3u &&
               wide.completion_cols == 2u);
 
-    const tapid::StageTilePlan fa_production =
-        qwen27b::fa_e2e::PlanFullHeadAttention(
-            1024u,
-            qwen27b::fa_e2e::Dims{qwen27b::kNumQHeads,
-                                  qwen27b::kNumKVHeads,
-                                  qwen27b::kHeadDim});
+    const qwen27b::fa_e2e::Dims fa_dims{
+        qwen27b::kNumQHeads, qwen27b::kNumKVHeads, qwen27b::kHeadDim};
+    const uint32_t fa_cols = fa_dims.nq * fa_dims.hd;
+    const tapid::StageTilePlan fa_production = tapid::PlanRect2D(
+        1024u, fa_cols, qwen27b::fa_e2e::kQueryRowsPerBlock, fa_dims.hd);
     Check("FA plan owns one full head per 128-row job",
           fa_production.job_count == 192u &&
               fa_production.completion_rows == 8u &&
@@ -286,12 +285,9 @@ int main()
 
     tapid::DecodedTile fa_head{};
     Check("FA decode preserves exact head boundaries",
-          qwen27b::fa_e2e::DecodeFullHeadAttention(
-              1024u,
-              qwen27b::fa_e2e::Dims{qwen27b::kNumQHeads,
-                                    qwen27b::kNumKVHeads,
-                                    qwen27b::kHeadDim},
-              fa_production, 25u, &fa_head) &&
+          tapid::DecodeRect2D(1024u, fa_cols,
+                              qwen27b::fa_e2e::kQueryRowsPerBlock,
+                              fa_dims.hd, fa_production, 25u, &fa_head) &&
               fa_head.row_beg == 128u && fa_head.row_end == 256u &&
               fa_head.col_beg == qwen27b::kHeadDim &&
               fa_head.col_end == 2u * qwen27b::kHeadDim);

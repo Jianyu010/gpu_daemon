@@ -327,7 +327,7 @@ graph-runtime-test: $(GRAPH_RUNTIME_TEST_TARGET)
 # every other drop-in surface: a SOP TU that reaches into the scheduler is a
 # gate failure, not a review comment.
 test-tile-strategy-host-contract:
-	bash tests/ut/source_contracts/tile_strategy_host_contract.sh
+	python3 -m pytest -q tests/ut/python/test_no_legacy_tile_strategy_source.py
 
 test-graph-completion-order:
 	bash tests/ut/source_contracts/graph_completion_order_contract.sh

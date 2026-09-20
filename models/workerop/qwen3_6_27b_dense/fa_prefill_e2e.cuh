@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "tapid/sop.cuh"
+#include "core/shared/buffer_types.cuh"
 
 namespace qwen27b::fa_e2e {
 
@@ -27,12 +27,9 @@ inline constexpr uint32_t kPackedQkv  = kQDim + kGateDim + kKvDim + kKvDim;  // 
 inline constexpr uint32_t kAttnOutDim = kQDim;                      // 192 (gated attn out)
 
 inline constexpr uint32_t kPaddedWeightElements = 131072u;
-// IDs 41/42 and directives 202..204 are owned by the GDN/MLP acceptance
-// registrations on the current qwen27b branch. Keep the FA fixture disjoint so
-// all three drop-ins can be linked into the same registry image.
+// Keep the FA fixture node id disjoint from the GDN/MLP acceptance
+// registrations so all three drop-ins can be linked into the same image.
 inline constexpr BlockClass kNodeKind = (BlockClass)43;
-inline constexpr StageShape kFullRowDirective = (StageShape)205;
-inline constexpr StageShape kFullHeadDirective = (StageShape)206;
 inline constexpr StageDependency kFullAttnOutputDependency =
     StageDependency::RowStripe;
 inline constexpr uint32_t kEncodedDimsFlag = KERNEL_PARAM_METADATA_FLAG;
@@ -82,24 +79,6 @@ __host__ __device__ constexpr bool DecodeParams(uint32_t word, Dims* d)
 __host__ __device__ constexpr bool HasEncodedDims(uint32_t word)
 {
     return (word & kEncodedDimsFlag) != 0u;
-}
-
-__host__ __device__ inline tapid::StageTilePlan PlanFullHeadAttention(
-    uint32_t rows, Dims d)
-{
-    if (!ValidAttentionDims(d)) return tapid::StageTilePlan{};
-    return tapid::PlanRect2D(
-        rows, d.nq * d.hd, kQueryRowsPerBlock, d.hd);
-}
-
-__host__ __device__ inline bool DecodeFullHeadAttention(
-    uint32_t rows, Dims d, const tapid::StageTilePlan& plan,
-    uint32_t tile_idx, tapid::DecodedTile* out)
-{
-    return ValidAttentionDims(d) &&
-           tapid::DecodeRect2D(
-               rows, d.nq * d.hd, kQueryRowsPerBlock, d.hd,
-               plan, tile_idx, out);
 }
 
 __host__ __device__ constexpr size_t FullAttnSmemBytes(uint32_t head_dim)

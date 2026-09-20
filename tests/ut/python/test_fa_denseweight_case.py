@@ -96,11 +96,10 @@ def test_fa_fixture_registry_ids_do_not_collide_with_gdn_or_mlp():
         encoding="utf-8"
     )
 
-    # GDN uses node 41/directives 202-203; MLP's GDN-sized fixture uses node
-    # 42/directive 204. PR105 originally reused 42/204, which only fails once
-    # all three translation units are linked and InitRegistries uploads them.
+    # The FA fixture keeps a disjoint node id so all acceptance registrations
+    # can be linked into the same registry image.
     assert "kNodeKind = (BlockClass)43" in contract
-    assert "kFullRowDirective = (StageShape)205" in contract
+    assert "kQueryRowsPerBlock = 128u" in contract
 
 
 def test_fa_workerops_no_longer_slice_one_packed_expert_weight():
