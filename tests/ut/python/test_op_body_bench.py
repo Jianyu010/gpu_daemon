@@ -103,6 +103,22 @@ def test_reject_sample_with_missing_value() -> None:
         parse_report([CSV_HEADER, missing_failures])
 
 
+def test_non_gemm_operation_names_share_the_csv_contract() -> None:
+    for operation in (
+        "rmsnorm",
+        "gdn_conv_silu",
+        "gdn_scan_prep",
+        "gdn_scan",
+        "gdn_gate_norm",
+        "qk_norm_rope",
+        "full_attn_prefill",
+    ):
+        report = parse_report([CSV_HEADER, csv_row(operation=operation)])
+
+        assert report["samples"][0]["operation"] == operation
+        assert report["aggregates"][0]["operation"] == operation
+
+
 def test_aggregate_medians_by_operation_and_shape() -> None:
     report = parse_report(
         [

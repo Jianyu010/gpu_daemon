@@ -117,6 +117,49 @@ int main()
           qk_norm && full_attn &&
               qk_norm->param_metadata == 0u && full_attn->param_metadata == 0u);
 
+    Check("every op uses F32 activations for in/out",
+          [&]() {
+              for (uint32_t i = 0u; i < obb::kOpCount; i++)
+                  if (obb::kOpCatalog[i].in_dtype != DType::F32) return false;
+              return true;
+          }());
+    Check("every present weight is BF16",
+          [&]() {
+              for (uint32_t i = 0u; i < obb::kOpCount; i++) {
+                  const obb::OpEntry& e = obb::kOpCatalog[i];
+                  for (uint32_t w = 0u; w < e.n_wt; w++)
+                      if (e.wt_dtype[w] != DType::BF16) return false;
+              }
+              return true;
+          }());
+    Check("rmsnorm scale weight is [5120]",
+          rmsnorm && rmsnorm->wt_rows[0] == qwen27b::kHidden &&
+              rmsnorm->wt_cols[0] == 1u);
+    Check("gdn_conv_silu depthwise kernel is [10240 x 4]",
+          conv && conv->wt_rows[0] == qwen27b::kLinQkvDim &&
+              conv->wt_cols[0] == qwen27b::kLinConvWidth);
+    Check("gdn_scan_prep carries A_log/dt_bias [48] each",
+          scan_prep && scan_prep->wt_rows[0] == qwen27b::kLinValueHeads &&
+              scan_prep->wt_rows[1] == qwen27b::kLinValueHeads &&
+              scan_prep->wt_cols[0] == 1u && scan_prep->wt_cols[1] == 1u);
+    Check("gdn_gate_norm scale weight is [128]",
+          gate_norm && gate_norm->wt_rows[0] == qwen27b::kLinValueHeadDim &&
+              gate_norm->wt_cols[0] == 1u);
+    Check("qk_norm_rope carries q/k norm scales [256] each",
+          qk_norm && qk_norm->wt_rows[0] == qwen27b::kHeadDim &&
+              qk_norm->wt_rows[1] == qwen27b::kHeadDim &&
+              qk_norm->wt_cols[0] == 1u && qk_norm->wt_cols[1] == 1u);
+    Check("gdn_scan and full_attn_prefill carry no weights",
+          gdn_scan && full_attn && gdn_scan->n_wt == 0u && full_attn->n_wt == 0u &&
+              gdn_scan->wt_rows[0] == 0u && full_attn->wt_rows[0] == 0u);
+    Check("GDN scan tail dims match production heads",
+          obb::kGdnDims.nk == qwen27b::kLinKeyHeads &&
+              obb::kGdnDims.dk == qwen27b::kLinKeyHeadDim &&
+              obb::kGdnDims.nv == qwen27b::kLinValueHeads &&
+              obb::kGdnDims.dv == qwen27b::kLinValueHeadDim);
+    Check("gdn_scan packs a 4-dim tail at the input end",
+          gdn_scan && gdn_scan->K == obb::kQkvz + obb::kBa + 4u);
+
     Check("reject zero rows with a specific reason",
           rmsnorm && obb::NameEquals(
               obb::ValidateShape(*rmsnorm, 0u, 5120u), "rows must be nonzero"));

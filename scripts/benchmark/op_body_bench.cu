@@ -69,6 +69,7 @@ struct Plan {
     uint32_t R, K, N;
     uint32_t rpg, cpj, col_groups, jobs, W;
     uint32_t weight_stride;
+    uint32_t param_metadata;
     uint8_t n_in, n_wt;
     const void* in[MAX_JOB_INPUTS];
     const void* wt[MAX_JOB_WEIGHTS];
@@ -143,6 +144,7 @@ void BodyKernel(const Plan* p)
         ctx.out_dtype = DType::F32;
         ctx.n_in = p->n_in;
         ctx.n_wt = p->n_wt;
+        ctx.params.extended.metadata = p->param_metadata;
         ctx.tl = t;
         const bool ok = body != nullptr && body(ctx);
         if (!__syncthreads_and(ok) && t.linear_id == 0u) p->failed[b] = 1u;
@@ -264,13 +266,6 @@ int main(int argc, char** argv)
             }
         }
     }
-    // Non-GEMM fixture allocation/execution lands in the next slice (Task 3).
-    for (const OpEntry* e : entries) {
-        if (e->kind != FixtureKind::Gemm) {
-            std::printf("%s fixture is not yet implemented\n", e->name);
-            return 2;
-        }
-    }
     CU_OK(cudaSetDevice(gpu));
     if (!tapid::InitRegistries()) {
         std::printf("FATAL: tapid::InitRegistries() failed\n");
@@ -313,6 +308,25 @@ int main(int argc, char** argv)
     float* d_out = nullptr;
     CU_OK(cudaMalloc(&d_out, act_elems * sizeof(float)));
 
+    // gdn_scan reads packed tail dims [NK|DK|NV|DV] from input columns K-4..K-1,
+    // so the fixture must materialize them (the scan body rejects a missing tail).
+    for (const OpEntry* e : entries) {
+        if (e->kind != FixtureKind::GdnScan) continue;
+        const uint32_t tail0 = e->K - 4u;
+        const float dims[4] = {
+            (float)kGdnDims.nk, (float)kGdnDims.dk,
+            (float)kGdnDims.nv, (float)kGdnDims.dv};
+        std::vector<float> tail((size_t)max_rows * 4u);
+        for (uint32_t r = 0u; r < max_rows; r++)
+            for (uint32_t t = 0u; t < 4u; t++)
+                tail[(size_t)r * 4u + t] = dims[t];
+        CU_OK(cudaMemcpy2D(d_in[0] + tail0, kStride * sizeof(float),
+                           tail.data(), 4u * sizeof(float),
+                           4u * sizeof(float), max_rows,
+                           cudaMemcpyHostToDevice));
+        break;
+    }
+
     std::printf("meta,benchmark_version,%u\n", kBenchmarkVersion);
     std::printf("meta,registered_shared_memory_bytes,%u\n", kSmemBytes);
     std::printf("meta,worker_cta_geometry,%ux%u\n", kWorkerBlockX, kWorkerBlockY);
@@ -350,6 +364,7 @@ int main(int argc, char** argv)
                 plan->jobs = plan->col_groups;
                 plan->W = W;
                 plan->weight_stride = spec->weight_stride;
+                plan->param_metadata = spec->param_metadata;
                 plan->n_in = spec->n_in;
                 plan->n_wt = spec->n_wt;
                 for (uint32_t i = 0; i < spec->n_in; i++) plan->in[i] = d_in[i];
