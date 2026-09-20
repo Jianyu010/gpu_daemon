@@ -32,7 +32,7 @@ grep -q 'inline constexpr BlockClass TestB{2}' "$fixture" ||
     fail "test fixture does not preserve node id 2"
 
 if grep -R -nE 'common_node|kernels/node_ids\.cuh' \
-        "$root/include" "$root/src" "$root/tests" "$root/models" "$root/examples" "$root/scripts" \
+        "$root/include" "$root/src" "$root/tests" "$root/models" "$root/docs/examples" "$root/scripts" \
         --exclude=phase1c6_node_ids_contract.sh >/dev/null; then
     fail "shared node-id vocabulary still has active references"
 fi

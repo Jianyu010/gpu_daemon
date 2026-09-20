@@ -9,7 +9,7 @@ no daemon) and `tests/st/` (full-runtime E2E), profiling/benchmark tooling
 consolidated into `scripts/benchmark/`, and `golden/` moved under `tests/golden/`.
 No file's *content* changed as part of the move itself (renames only; a handful of
 files were additionally split — see the `core`/`models` groups below). The table is
-generated from `git diff --name-status -M 47b828e..HEAD` (247 renames detected by
+generated from `git diff --name-status -M 47b828e..HEAD` (250 renames detected by
 git's similarity heuristic, 12 more paired by hand where a file's content changed
 too much for `-M` to detect the rename, 21 genuinely new files, 9 deletions with no
 successor) — see the regeneration script at the bottom.
@@ -363,6 +363,14 @@ changes that did happen landed under other areas: `python/tapid/bench/cases/*` �
 (all listed under **tests** / **models** above). `python/tools/*` (one-time
 issue121 probes) and `python/tests/__init__.py` were deleted outright — see
 **deleted** below.
+
+### examples (3)
+
+| Old path | New path | Note |
+|---|---|---|
+| `examples/README.md` | `docs/examples/README.md` |  |
+| `examples/qwen_moe_deployments_mock.cu` | `docs/examples/qwen_moe_deployments_mock.cu` | not compiled — SDK/API authoring mock |
+| `examples/qwen_moe_sdk_mock.cu` | `docs/examples/qwen_moe_sdk_mock.cu` | not compiled — SDK/API authoring mock |
 
 ### golden (26)
 
