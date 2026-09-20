@@ -363,7 +363,7 @@ tests/          → 不受限（测的就是内部）
   - 7.4 新建 `models/{,workerop,sop,model_assembly}/README.md`、`tests/README.md`、`tools/README.md`。
   - 7.5 残留检查揪出 `examples/` 未搬到 `docs/examples/`（计划 §2/§3.2/§6.5 明确要搬，P4 漏了）→ `ebbd2c2` 纯改名（不参与构建，无 target 引用），并把 `phase1c6_node_ids_contract.sh` 的扫描路径指向新位置。本地 `core_model_boundary.sh` / `sdk_boundary_lint.sh --self-test` / `phase1c6_node_ids_contract.sh` 均 PASS。
   - `git diff --stat f046612..HEAD` = 文档 + pdev 修复（`2f40971`）+ `examples/` 纯改名（`ebbd2c2`，不参与构建，无需重跑 Checkpoint B）。
-- **剩余**：开 PR（squash，body 结尾 `🤖 Generated with [Claude Code](https://claude.com/claude-code)`）；合入后提醒在途分支用 `scripts/migrate/relayout.py` + 各 TSV（p2_core→p6_python 顺序）rebase，全部落地后删 `scripts/migrate/`。
+- **剩余**：PR 已开 → **#175**（`refactor/project-layout` → `vllm_qwen3-6-27B_dev`，squash）。合入后提醒在途分支用 `scripts/migrate/relayout.py` + 各 TSV（p2_core→p6_python 顺序）rebase，全部落地后删 `scripts/migrate/`。
 - **节点注意**：GPU 一律 `gpu run`，不要 `gpu reserve`；旧 `golden/real/*` 在搬家后不再被 gitignore，`git clean -fd` 会删，编译门禁脚本已在 clean 前先 `cp -an` 到 `tests/golden/real/`。
 
 | 日期 | 步骤 | commit | 验证 | 备注 |
