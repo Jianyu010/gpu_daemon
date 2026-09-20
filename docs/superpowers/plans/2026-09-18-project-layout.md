@@ -352,13 +352,16 @@ tests/          → 不受限（测的就是内部）
 
 每个步骤完成（commit + 验证）后立即在此追加一行，不等整段做完。`VERIFY` 标签对应节点上的一次编译门禁运行；判据见 `2026-09-18-project-layout-baseline.md`。
 
-**当前状态（09-20 00:05）**：
-- **已完成并验证**：Phase 0、1、1b、1c（依赖准则全部落地：core 不引用模型，模型只走 SDK + `tools/`，lint 自动强制）；**Checkpoint A 通过**（Qwen3.6-27B 真权重 E2E 4/32/64/1024 tok 与 base bit-identical、时延持平；gate 剩余失败均在 base 复现）；Phase 2（core → `include/core` `src/core`）；Phase 3（→ `models/`）；Phase 4（tests → `tests/{ut,st}`、golden → `tests/golden`）；Phase 5（`scripts/benchmark`、`tests/st/real_weights`、`prefill.py` 进 models）；Phase 6（pipeline cases → `tests/st/models/pipeline_cases`、python 单测 → `tests/ut/python`、`qwen27b.py` + 权重角色常量进 models，pytest 接入 run_gates）。每步都过了节点编译门禁，Phase 2–6 另证 33 个 target 链接集合不变。
-- **旁路修复（独立分支，基于 ed3d279，不在本分支）**：`codex/fix-coord-teardown-race`（8d21fc8）与 `codex/fix-movement-ipc-gates`（f3728c6）GPU 验收全部通过，用户批准后已 squash 合入 dev（#173 → e901358，#174 → 47b828e）。
-- **基线变更**：本分支已 rebase 到 dev 47b828e（含 #173/#174），Checkpoint B 的 base 臂用 47b828e。
-- **进行中**：Phase 7（文档）实现中；**Checkpoint B 已在 GPU 上跑**（代码冻结于 f046612，Phase 7 只改文档，事后以 diff 证明不动代码）。
-- **剩余**：Phase 7（文档）→ Checkpoint B（全量 gate + E2E 对拍）→ PR。
-- **节点注意**：Phase 4 后旧 `golden/real/*` 不再被 gitignore，`git clean -fd` 会删掉它；编译门禁脚本已在 clean 前 `cp -an golden/real/. tests/golden/real/`（layout 工作树已迁，原数据另备份在节点 layout-verify 目录下）。其他节点工作树 checkout 本分支前先手工 `mv`。
+**当前状态（09-20 02:00，交接给下一个 agent）**：
+
+- **分支**：`refactor/project-layout`（worktree `.worktrees/project-layout`），已 rebase 到 dev `47b828e`，HEAD `2f40971`，已推 origin。旧头备份在本地分支 `backup/layout-pre-rebase`。
+- **已完成并验证**：Phase 0/1/1b/1c、Checkpoint A、Phase 2（core）、3（models）、4（tests ut/st + golden）、5（scripts/benchmark + real_weights + prefill 进 models）、6（pipeline cases、python 单测、qwen27b 角色常量进 models、pytest 接入 run_gates）。每个 Phase 都过了节点编译门禁（最后一次 `p6fix`：33/33 ok、25+ 项契约全 PASS、pytest 8 failed/166 passed 且 8 个失败 = deselect 名单）。
+- **Checkpoint B（代码冻结于 `f046612`，Phase 7 仅改文档）**：
+  - 4 卡 `run_gates` 全量 **head ALL GATES PASS（20/20）**，base（dev 47b828e）同样通过；phase3 15/0、phase4 40/40、ipc head 29/0（base 26/0，head 多 3 例来自 #174 的新用例）；`tapid_test` 自检两侧 err=0。
+  - 1 卡真权重 E2E A/B（4/32/64/1024 tok，各 2 轮）：**bit-identical across every cell: True**；中位数 head 0.1121/0.4173/0.8003/6.675 s vs base 0.1126/0.4191/0.8023/6.680 s（持平或略快）。
+  - `sdev.sh example` PASS。**`pdev.sh example` 当时 FAIL**（`ModuleNotFoundError: No module named 'models'`）→ 已定位并修复（`2f40971`：pdev.sh 的 PYTHONPATH 加仓库根，并加单测 `tests/ut/python/test_pdev_case_imports.py`，旧写法会让该测试 FAIL）；`kdev.sh rmsnorm` 当时 rc=130（编译完打印 running 后被 SIGINT，原因未查明，不是断言失败）。两者已用 1 卡 `gpu run` 重跑，结果见下表最后一行。
+- **剩余工作**：① Phase 7 文档（子代理因限流中断，只完成了 `docs/PATH_MIGRATION.md` 与 `README.md` 部分，**未提交、工作树里可能留有暂存改动，先 `git status` 看清楚**；7.3 scripts/README、7.4 各 `models/*/README.md`、`tests/README.md`、`tools/README.md`、7.5 残留检查未做）；② kdev/pdev 重跑结论；③ Phase 7 完成后确认 `git diff --stat f046612..HEAD` 只有文档 + 那个 pdev 修复，否则 Checkpoint B 要重跑对应部分；④ 开 PR（squash，body 结尾 `🤖 Generated with [Claude Code](https://claude.com/claude-code)`），合入后提醒在途分支用 `scripts/migrate/relayout.py` + 各 TSV（p2_core→p6_python 顺序）rebase，全部落地后删 `scripts/migrate/`。
+- **节点注意**：GPU 一律 `gpu run`，不要 `gpu reserve`；冻结工作树 `/data/…/layout-ckB`（head）与 dev 47b828e 的 base 工作树已建好，A/B 用 `ab_layout.sh`（按目录布局自动选 sweep 路径）；旧 `golden/real/*` 在搬家后不再被 gitignore，`git clean -fd` 会删，编译门禁脚本已在 clean 前先 `cp -an` 到 `tests/golden/real/`。
 
 | 日期 | 步骤 | commit | 验证 | 备注 |
 |---|---|---|---|---|
@@ -397,3 +400,5 @@ tests/          → 不受限（测的就是内部）
 | 09-20 | P6 python 重排（**进行中**） | — | — | 决定：6.4 连带把 `QWEN27B_ROLE_*` 从 SDK `tapid/bench/abi.py` 移到模型模块（否则 SDK 反向依赖 models/），`core_model_boundary.sh` 增加 python 检查（`python/tapid/**` 不得 import `models`/`pipeline_cases`/`tests`，AST 解析）；pytest 接入 run_gates 用 `test-python-unit`，只 `--deselect` 当前 8 个既有失败 |
 | 09-20 | P6 python 重排 | c3ab1e6 dc79f4a | VERIFY `p6fix`：33/33 ok，全部契约/host 检查 PASS（含新 `test-python-unit`），pytest tests/ut/python 8 failed / 166 passed（节点有 torch，无 skip；8 个即 deselect 名单）；本地 8 failed / 159 passed / 7 skipped，失败 id 与搬家前两组之并集一致；`discover()` 前后同 13 个 case；33 个 target 链接集合一致 | `p6_python.tsv`；`load_cases_package(dir)` 把目录绑定为包 `pipeline_cases`；`--cases-dir`（pdev.sh / per_sop_profile.py / `python -m tapid.bench`）；`QWEN27B_ROLE_*` 随 `qwen27b.py` 进 models，SDK `abi.py` 不再 import 模型；`core_model_boundary.sh` 新增 AST 检查，控制者向真实 SDK 文件注入 `importlib.import_module("models…")` 与 `from pipeline_cases import` 均 FAIL。**节点首轮 `p6` 多 1 个失败**：节点 site-packages 装有无关的常规包 `tests`，压过 `tests.ut.python.fixtures_shadow_case` 这个命名空间路径 → dc79f4a 改为顶层模块名 `fixtures_shadow_case`（conftest 把本目录放进 sys.path），本地用影子 `tests` 包复现并修复 |
 | 09-20 | Checkpoint B 启动 | 被测 f046612（节点冻结工作树 layout-ckB，build 拷自 `p6fix` 同代码构建）vs base dev 47b828e（独立工作树，全量编译 BUILD_RC=0） | 运行中 | `gpu run --gpus 4`：两侧 run_gates 全量 + phase3/phase4/ipc e2e runner + `tapid_test` 自检 + head 上 kdev rmsnorm / sdev example / pdev example；`gpu run --gpus 1`：`ab_layout.sh ckB-layout 1card 2`（4/32/64/1024 tok，libs 冻结拷贝 base.so=b9282709…、ckB.so=1837241f…） |
+| 09-20 | **Checkpoint B 主体通过** | head f046612 vs base 47b828e | 4 卡：head **ALL GATES PASS 20/20**（movement 25/0/1 blocked、coord 16 例、含新 `test-python-unit`），base 亦全过；phase3 15/0、phase4 40/40、ipc head 29/0 vs base 26/0（#174 新增用例）；`tapid_test` 两侧 err=0。1 卡 E2E：**bit-identical across every cell: True**，中位数 0.1121/0.4173/0.8003/6.675 s vs base 0.1126/0.4191/0.8023/6.680 s | `sdev example` PASS；`pdev example` FAIL（见下行）；`kdev rmsnorm` rc=130（SIGINT，非断言失败，重跑中） |
+| 09-20 | pdev PYTHONPATH 修复 | 2f40971 | 本地 `make test-python-unit` 160 passed；新增 `test_pdev_case_imports.py`，对旧写法注入验证 FAIL | Phase 6 后 pipeline case import `models.*`，而 pdev.sh 只导出 `<repo>/python` → 每个 case `ModuleNotFoundError: No module named 'models'`。这是 Checkpoint B 抓到的唯一真实回归 |
