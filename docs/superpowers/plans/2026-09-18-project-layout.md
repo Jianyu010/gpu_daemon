@@ -251,7 +251,7 @@ tests/          → 不受限（测的就是内部）
 - [x] **1b.4** 重复注册：今天不链 `sops_builtin.cu` 的 target（`sop_test`、`sop_gate_test`、`libtapid_py.so`、`libtapid_profile_py.so`、`sop_gate_profile_test`、wheel、movement）都链 `src/kernels/*.cu`；1b.2 之后它们会拿到 7 条新注册。其中 `tests/sop_test_sops.cu:244` 自己也注册了 `FuncType::MatrixSum`，同 id 两条注册会被 registry 标成 duplicate、两条都失效。处理：在 `tests/sop_test_sops.cu` 加 constexpr 逐字段比较，证明它的 `MATRIX_SUM_DESC` 与 builtin 的 `EXPERT_ELEMENTWISE_DESC` 相同（缺省字段 `weight_extent`/`shape` 为 0 = `ByDimRule`/`Uniform`），然后删掉夹具的那条注册；不相同就停下来报告。
 - [x] **1b.5** 查 `sop_test --unsupported`、`sdk_dropin_sop_test`、`graph_builder_test` 是否依赖"某个 Tier-1 op 在该二进制里未注册"。H9/H10 用局部描述符数组，不受影响。有依赖的改用一个测试段的未注册 FuncType。
 - [x] **1b.6** `VERIFY` → commit `refactor(worker): builtin ops dispatch through the registry; drop the Tier-1 switch` → push。
-- [ ] **Checkpoint A 追加项**（在 1c 之后统一跑）：1b 用到的 GPU gate：`pipeline`（Legacy MatrixSum）、`sop`、`sop_unsupported`、`sop_gate`、`wheel`、`movement`、`runtime_api`、`step6p5`，另外 `phase3-e2e`、`phase4-e2e`、`ipc-e2e` 各跑一次（它们用 MatrixSum/ElemMul/SiLU/Gemm/Softmax/GELU）。Legacy 输出必须与 base 逐字节一致。
+- [x] **Checkpoint A 追加项**（由 Checkpoint B 的两侧全量 gate 覆盖：`pipeline` `sop` `sop_unsupported` `sop_gate` `wheel` `movement` `runtime_api` `step6p5` 与 phase3/phase4/ipc runner 在 head 与 base 上都跑过且计数一致；注意 gate 是通过/失败判定，逐字节相等只由 E2E 的 rel_rms 全等证明）（在 1c 之后统一跑）：1b 用到的 GPU gate：`pipeline`（Legacy MatrixSum）、`sop`、`sop_unsupported`、`sop_gate`、`wheel`、`movement`、`runtime_api`、`step6p5`，另外 `phase3-e2e`、`phase4-e2e`、`ipc-e2e` 各跑一次（它们用 MatrixSum/ElemMul/SiLU/Gemm/Softmax/GELU）。Legacy 输出必须与 base 逐字节一致。
 
 ### Phase 1c — 词表移出 core + 抽出 tools/（第三处语义改动，布局不动，目标 bit-identical）
 
@@ -323,7 +323,7 @@ tests/          → 不受限（测的就是内部）
 
 ### Phase 8 — 验收
 
-- [ ] **Checkpoint B（GPU，节点）**：`scripts/run_gates.sh` 全量（4 卡）；E2E 4/32/64/1024 tok 与 base 同一次 reservation 对拍，bit-identical；`pdev.sh` / `sdev.sh` / `kdev.sh` 各跑一个 case。
+- [x] **Checkpoint B（GPU，节点）**（09-20 通过：head ALL GATES PASS 20/20、E2E 四种 token 数 bit-identical、kdev/sdev/pdev 各一例 PASS；`pdev` 首轮暴露的 PYTHONPATH 回归已在 2f40971 修复）：`scripts/run_gates.sh` 全量（4 卡）；E2E 4/32/64/1024 tok 与 base 同一次 reservation 对拍，bit-identical；`pdev.sh` / `sdev.sh` / `kdev.sh` 各跑一个 case。
 - [ ] 开 PR → squash merge。之后提醒在途分支用 `scripts/migrate/relayout.py` + 各 TSV rebase；全部落地后删 `scripts/migrate/`。
 
 ---
