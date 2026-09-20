@@ -8,10 +8,11 @@ copy of the same low-level building blocks.
 ```text
 thread_layout.cuh    ThreadLayout { linear_id, stride } — block-parallel loop coordinates
 tile_staging.cuh     shared-tile staging templates (split load/store phases for GEMM K-tiles)
+tile_fragment.cuh    register-fragment vector loads (LoadFrag8 / LoadA4) shared by GEMM MACs
 device_clock.cuh     device-global nanosecond clock and per-SM cycle counter (latency probes)
 ```
 
-All three were split out of the former core auxiliary header during the path
+The first three were split out of the former core auxiliary header during the path
 relayout; see `docs/PATH_MIGRATION.md`.
 
 ## Adding a helper

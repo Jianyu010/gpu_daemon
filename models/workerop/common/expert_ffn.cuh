@@ -8,6 +8,7 @@
 #include "thin_gemm.cuh"
 #include "tapid/worker_op.cuh"
 #include "tools/tile_staging.cuh"
+#include "tools/tile_fragment.cuh"
 
 // ---------------------------------------------------------------------------
 // Storage-type adapters (issue #71). Storage type is a property of the OPERAND;
@@ -27,32 +28,6 @@ __device__ __forceinline__ void ElemStore(float* p, uint64_t i, float v) { p[i] 
 __device__ __forceinline__ void ElemStore(__nv_bfloat16* p, uint64_t i, float v)
 {
     p[i] = __float2bfloat16(v);
-}
-
-// One thread's 8 consecutive values of a shared-memory row as vector loads
-// (two float4 for 8 floats, one uint4 for 8 bf16). Replaces 8 scalar
-// ElemLoad reads per fragment per k.
-template <typename T>
-__device__ __forceinline__ void LoadFrag8(const T* p, float* dst)
-{
-    if constexpr (sizeof(T) == 4u) {
-        const float4 v0 = *reinterpret_cast<const float4*>(p);
-        const float4 v1 = *reinterpret_cast<const float4*>(p + 4u);
-        dst[0] = v0.x; dst[1] = v0.y; dst[2] = v0.z; dst[3] = v0.w;
-        dst[4] = v1.x; dst[5] = v1.y; dst[6] = v1.z; dst[7] = v1.w;
-    } else {
-        const uint4 v = *reinterpret_cast<const uint4*>(p);
-        const float2 f0 = __bfloat1622float2(
-            *reinterpret_cast<const __nv_bfloat162*>(&v.x));
-        const float2 f1 = __bfloat1622float2(
-            *reinterpret_cast<const __nv_bfloat162*>(&v.y));
-        const float2 f2 = __bfloat1622float2(
-            *reinterpret_cast<const __nv_bfloat162*>(&v.z));
-        const float2 f3 = __bfloat1622float2(
-            *reinterpret_cast<const __nv_bfloat162*>(&v.w));
-        dst[0] = f0.x; dst[1] = f0.y; dst[2] = f1.x; dst[3] = f1.y;
-        dst[4] = f2.x; dst[5] = f2.y; dst[6] = f3.x; dst[7] = f3.y;
-    }
 }
 
 static constexpr uint32_t EXPERT_FFN_BK = 16u;
