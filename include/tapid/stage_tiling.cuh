@@ -3,8 +3,8 @@
 
 #include <cstdint>
 
-#include "buffer_types.cuh"
-#include "models/qwen36_27b_config.cuh"
+#include "core/shared/buffer_types.cuh"
+#include "core/shared/capacity.cuh"
 #include "tapid/tiling.cuh"
 
 namespace tapid {
@@ -47,7 +47,7 @@ __host__ __device__ constexpr RuntimeStageShape ResolveStageShape(
     out.rows = rows;
     out.cols = cols;
 
-    if (rows > model_config::kMaxTokens || cols == 0u ||
+    if (rows > capacity::kMaxTokens || cols == 0u ||
         cols > (uint32_t)TOKEN_COL_CAP ||
         (uint8_t)shape > (uint8_t)StageShape::Sequence) {
         return out;
@@ -71,7 +71,7 @@ __host__ __device__ constexpr RuntimeStageShape ResolveStageShape(
     const uint64_t total =
         (uint64_t)out.row_tiles * out.jobs_per_row_tile;
     if (out.row_tiles == 0u ||
-        out.row_tiles > model_config::kListGroupCap ||
+        out.row_tiles > capacity::kListGroupCap ||
         total > (uint64_t)MAX_JOBS_PER_STAGE || total > UINT16_MAX) {
         return RuntimeStageShape{};
     }

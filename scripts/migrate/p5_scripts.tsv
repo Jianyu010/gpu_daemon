@@ -1,0 +1,58 @@
+# Phase 5: benchmark/profiling tooling into scripts/benchmark; real-weights
+# correctness gates into tests/st/real_weights; real-weights unit tests into
+# tests/ut/python/real_weights; shared prefill helper into
+# models/model_assembly/qwen3_6_27b_dense; eplb_sim into scripts/research.
+# See docs/superpowers/plans/2026-09-18-project-layout.md §3.2.
+
+# scripts/bench/* -> scripts/benchmark/* (same names)
+scripts/bench/README.md	scripts/benchmark/README.md
+scripts/bench/buildlib.sh	scripts/benchmark/buildlib.sh
+scripts/bench/ceilab.sh	scripts/benchmark/ceilab.sh
+scripts/bench/ceilab_report.py	scripts/benchmark/ceilab_report.py
+scripts/bench/coordrep.sh	scripts/benchmark/coordrep.sh
+scripts/bench/profall.sh	scripts/benchmark/profall.sh
+scripts/bench/profint.sh	scripts/benchmark/profint.sh
+scripts/bench/profint_report.py	scripts/benchmark/profint_report.py
+scripts/bench/runint.sh	scripts/benchmark/runint.sh
+
+# tests/tile_dyn_bench/op_body_bench.cu -> scripts/benchmark/op_body_bench.cu
+tests/tile_dyn_bench/op_body_bench.cu	scripts/benchmark/op_body_bench.cu
+
+# tests/tools/per_sop_profile.py -> scripts/benchmark/per_sop_profile.py
+tests/tools/per_sop_profile.py	scripts/benchmark/per_sop_profile.py
+
+# tests/tools/qwen36_real_weights/*: benchmarks -> scripts/benchmark/ (qwen36_ prefix dropped)
+tests/tools/qwen36_real_weights/qwen36_prefill_latency.py	scripts/benchmark/prefill_latency.py
+tests/tools/qwen36_real_weights/qwen36_pp_2card_benchmark.py	scripts/benchmark/pp_2card_benchmark.py
+tests/tools/qwen36_real_weights/qwen36_backoff_ceiling_sweep.py	scripts/benchmark/backoff_ceiling_sweep.py
+tests/tools/qwen36_real_weights/qwen36_prefill_core_profile.py	scripts/benchmark/prefill_core_profile.py
+# qwen36_per_sop_profile.py: dropping the qwen36_ prefix would collide with
+# scripts/benchmark/per_sop_profile.py (moved from tests/tools/ above), so it
+# keeps a "prefill_" prefix instead of "qwen36_" to stay unique and describe
+# what it profiles (the real-weight prefill path).
+tests/tools/qwen36_real_weights/qwen36_per_sop_profile.py	scripts/benchmark/prefill_per_sop_profile.py
+
+# correctness gates -> tests/st/real_weights/ (names unchanged)
+tests/tools/qwen36_real_weights/qwen36_mlp_gate.py	tests/st/real_weights/qwen36_mlp_gate.py
+tests/tools/qwen36_real_weights/qwen36_mlp_stack_gate.py	tests/st/real_weights/qwen36_mlp_stack_gate.py
+tests/tools/qwen36_real_weights/qwen36_mlp_pp_gate.py	tests/st/real_weights/qwen36_mlp_pp_gate.py
+tests/tools/qwen36_real_weights/qwen36_pp_2card_check.py	tests/st/real_weights/qwen36_pp_2card_check.py
+tests/tools/qwen36_real_weights/qwen36_pp_2card_full.py	tests/st/real_weights/qwen36_pp_2card_full.py
+tests/tools/qwen36_real_weights/qwen36_prefill_reference.py	tests/st/real_weights/qwen36_prefill_reference.py
+tests/tools/qwen36_real_weights/qwen36_prefill_tapid.py	tests/st/real_weights/qwen36_prefill_tapid.py
+tests/tools/qwen36_real_weights/qwen36_prefill_compare.py	tests/st/real_weights/qwen36_prefill_compare.py
+tests/tools/qwen36_real_weights/README.md	tests/st/real_weights/README.md
+tests/tools/qwen36_real_weights/requirements.txt	tests/st/real_weights/requirements.txt
+tests/tools/qwen36_real_weights/prompts.json	tests/st/real_weights/prompts.json
+
+# unit tests -> tests/ut/python/real_weights/
+tests/tools/qwen36_real_weights/test_qwen36_mlp_gate.py	tests/ut/python/real_weights/test_qwen36_mlp_gate.py
+tests/tools/qwen36_real_weights/test_qwen36_pp_benchmark.py	tests/ut/python/real_weights/test_qwen36_pp_benchmark.py
+tests/tools/qwen36_real_weights/test_qwen36_prefill.py	tests/ut/python/real_weights/test_qwen36_prefill.py
+tests/tools/qwen36_real_weights/test_qwen36_prefill_core_profile.py	tests/ut/python/real_weights/test_qwen36_prefill_core_profile.py
+
+# shared prefill helper -> models/model_assembly/qwen3_6_27b_dense/prefill.py
+tests/tools/qwen36_real_weights/prefill_common.py	models/model_assembly/qwen3_6_27b_dense/prefill.py
+
+# scripts/eplb_sim -> scripts/research/eplb_sim
+scripts/eplb_sim/	scripts/research/eplb_sim/

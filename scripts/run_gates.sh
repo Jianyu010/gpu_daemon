@@ -108,6 +108,10 @@ CONTRACTS=(
   "test-tile-strategy-host-contract"
   "test-graph-completion-order"
   "test-phase4b-shutdown-contracts"
+  "test-core-model-boundary"
+  "test-phase1c5-rowreduce-contract"
+  "test-phase1c6-node-ids-contract"
+  "test-python-unit"
 )
 
 selected() {   # key -> 0 if it should run
@@ -171,7 +175,7 @@ echo " gpu ids: $GPUS"
 # coord_registry_runner guards `argc < MAX_DEVICES + 2` and indexes argv[1..MAX_DEVICES]
 # unconditionally, so it needs EXACTLY that many ids. Fewer prints usage; worse, passing
 # a flag where an id belongs makes atoi() return 0 and silently duplicates device 0.
-MAX_DEVICES=$(grep -oE 'MAX_DEVICES[[:space:]]*=[[:space:]]*[0-9]+' include/config.cuh \
+MAX_DEVICES=$(grep -oE 'MAX_DEVICES[[:space:]]*=[[:space:]]*[0-9]+' include/core/shared/config.cuh \
               | head -1 | grep -oE '[0-9]+$')
 MAX_DEVICES="${MAX_DEVICES:-4}"
 echo " MAX_DEVICES (config.cuh): $MAX_DEVICES"

@@ -14,31 +14,86 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import importlib.util
 import pkgutil
 import sys
 import time
+from pathlib import Path
 
 from .abi import Abi, DTYPE_BF16, DTYPE_F32, MAX_DEVICES, TapidError
 from .case import Case, compare
 from .pipeline import Pipeline
 from .session import Session
 
-_CASE_PACKAGE = "tapid.bench.cases"
+# The pipeline cases are test-owned content (they may -- and do -- import
+# models.* for weight roles), so they cannot live as an SDK subpackage
+# reachable by dotted name (tapid.bench.cases.*) without pulling model code
+# into python/tapid/. Instead they are a plain directory,
+# tests/st/models/pipeline_cases/ by default, that load_cases_package() loads
+# under the fixed package name below via its own path -- the caller decides
+# WHERE that directory is (--cases-dir on the CLI); the SDK only knows how to
+# load one once it is told where to find it.
+_PIPELINE_CASES_PACKAGE = "pipeline_cases"
+
+# python/tapid/bench/runner.py -> python/tapid/bench -> python/tapid ->
+# python -> <repo root>.
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_CASES_DIR = _REPO_ROOT / "tests" / "st" / "models" / "pipeline_cases"
 
 
-def discover(abi: Abi) -> "list[Case]":
-    """Every Case exported by a module under tapid/bench/cases/.
+def load_cases_package(cases_dir) -> "object":
+    """Load `cases_dir` as the `pipeline_cases` package and register it in
+    sys.modules, so `import pipeline_cases.fa` (or `from pipeline_cases import
+    fa`) works afterward from anywhere in the process -- exactly like any
+    normally-importable package, except this one's location is a runtime
+    argument instead of a fixed spot on sys.path.
+
+    Idempotent: calling this again with the SAME directory reuses the already
+    -loaded package instead of re-executing its modules. Calling it with a
+    DIFFERENT directory is an error -- `pipeline_cases` is one name in
+    sys.modules, so two different directories cannot both hold it at once in
+    the same process.
+    """
+    cases_dir = Path(cases_dir).resolve()
+    existing = sys.modules.get(_PIPELINE_CASES_PACKAGE)
+    if existing is not None:
+        existing_dir = Path(existing.__file__).resolve().parent
+        if existing_dir == cases_dir:
+            return existing
+        raise TapidError(
+            f"{_PIPELINE_CASES_PACKAGE!r} is already loaded from {existing_dir}; "
+            f"cannot also load it from {cases_dir} in the same process"
+        )
+    init_file = cases_dir / "__init__.py"
+    if not init_file.is_file():
+        raise TapidError(
+            f"no {_PIPELINE_CASES_PACKAGE!r} package at {cases_dir} "
+            f"(missing __init__.py)"
+        )
+    spec = importlib.util.spec_from_file_location(
+        _PIPELINE_CASES_PACKAGE, init_file, submodule_search_locations=[str(cases_dir)]
+    )
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[_PIPELINE_CASES_PACKAGE] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def discover(abi: Abi, cases_dir=DEFAULT_CASES_DIR) -> "list[Case]":
+    """Every Case exported by a module under `cases_dir` (default
+    tests/st/models/pipeline_cases/, loaded as the `pipeline_cases` package --
+    see load_cases_package()).
 
     A module contributes by defining build(abi) -> list[Case]. Dropping a file in
     is the whole registration step -- no table to edit, mirroring how a SOP TU
-    lands in tests/qwen27b_sops/ by wildcard.
+    lands in models/sop/qwen3_6_27b_dense/ by wildcard.
     """
-    pkg = importlib.import_module(_CASE_PACKAGE)
+    pkg = load_cases_package(cases_dir)
     cases: "list[Case]" = []
     for info in pkgutil.iter_modules(pkg.__path__):
         if info.name.startswith("_"):
             continue
-        mod = importlib.import_module(f"{_CASE_PACKAGE}.{info.name}")
+        mod = importlib.import_module(f"{_PIPELINE_CASES_PACKAGE}.{info.name}")
         build = getattr(mod, "build", None)
         if build is None:
             continue
@@ -164,6 +219,10 @@ def main(argv=None) -> int:
                     help="boot with an UNBOUND expert pool; a case must bind real weights")
     ap.add_argument("--dtype", choices=("case", "f32", "bf16"), default="case",
                     help="activation storage; default uses each Case declaration")
+    ap.add_argument("--cases-dir", type=Path, default=DEFAULT_CASES_DIR,
+                    help="directory of pipeline-case modules, loaded as the "
+                         "pipeline_cases package (default: "
+                         "tests/st/models/pipeline_cases under the repo root)")
     args = ap.parse_args(argv)
 
     abi = Abi()
@@ -173,7 +232,7 @@ def main(argv=None) -> int:
             print(f"{plane:<14} {rid:>4}  {name}")
         return 0
 
-    all_cases = discover(abi)
+    all_cases = discover(abi, args.cases_dir)
     if args.list:
         for c in all_cases:
             ported = f"  [ports sop_gate_test '{c.ports_from}']" if c.ports_from else ""

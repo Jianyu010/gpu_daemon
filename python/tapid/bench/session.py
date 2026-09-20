@@ -5,7 +5,7 @@ Thin over the shim. It adds three things the C boundary cannot:
   * exceptions instead of status codes,
   * a reference to every bound weight tensor, so python cannot free an
     allocation the engine is still reading (BindExpertPool BORROWS -- see
-    include/synthetic_expert_pool.cuh),
+    include/core/host_side/synthetic_expert_pool.cuh),
   * name -> BlockClass resolution, so a case never hardcodes a node kind id.
 """
 

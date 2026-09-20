@@ -6,7 +6,7 @@
 // caller-owned device allocation behind the frozen bind_weights door.
 
 #include <cstdint>
-#include "buffer_types.cuh"
+#include "core/shared/buffer_types.cuh"
 
 namespace tapid {
 

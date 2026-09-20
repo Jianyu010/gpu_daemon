@@ -20,10 +20,10 @@ data/*
 run_docker.sh
 
 # EPLB simulation artifacts
-scripts/eplb_sim/sampled/
-scripts/eplb_sim/results/
-scripts/eplb_sim/**/__pycache__/
-scripts/eplb_sim/**/*.pyc
+scripts/research/eplb_sim/sampled/
+scripts/research/eplb_sim/results/
+scripts/research/eplb_sim/**/__pycache__/
+scripts/research/eplb_sim/**/*.pyc
 
 **/__pycache__/
 .superpowers/
@@ -31,11 +31,11 @@ scripts/eplb_sim/**/*.pyc
 .pytest_cache/
 
 # Golden vectors: tiny tier is committed; real tier is large and node-generated.
-golden/real/*
+tests/golden/real/*
 # Prompt files are the input that determines every capture, and are <7KB.
 # Track them so the merged real-weight tools are runnable off gpu_node.
-!golden/real/README.md
-!golden/real/*-prompts.json
-!golden/real/issue122-megasop-1024/
-golden/real/issue122-megasop-1024/*
-!golden/real/issue122-megasop-1024/prompts-1024.json
+!tests/golden/real/README.md
+!tests/golden/real/*-prompts.json
+!tests/golden/real/issue122-megasop-1024/
+tests/golden/real/issue122-megasop-1024/*
+!tests/golden/real/issue122-megasop-1024/prompts-1024.json

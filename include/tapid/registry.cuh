@@ -4,8 +4,8 @@
 #include <cstdint>
 #include <cstddef>
 
-#include "config.cuh"
-#include "buffer_types.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"
 
 // ====================================================================
 // tapid — shared registry plumbing (Step 6 §2.1, pulled forward by Step 3).
@@ -64,7 +64,7 @@ struct RegistrationList {
     bool overflow;
 };
 
-// Single process-wide list (defined in src/registries.cu; a header-local
+// Single process-wide list (defined in src/core/shared/registries.cu; a header-local
 // static would duplicate per TU under RDC).
 RegistrationList& RegistryList();
 

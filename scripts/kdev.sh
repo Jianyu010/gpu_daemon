@@ -47,10 +47,10 @@ done
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 
 # ---- 1. goldens ------------------------------------------------------------
-GOLDEN_DIR="golden/$GOLDEN_TIER"
+GOLDEN_DIR="tests/golden/$GOLDEN_TIER"
 if [[ ! -d "$GOLDEN_DIR" || $ONLY_GOLDENS -eq 1 ]]; then
   say "generating goldens ($GOLDEN_TIER)"
-  python3 scripts/gen_golden.py --tier "$GOLDEN_TIER" --out golden
+  python3 scripts/gen_golden.py --tier "$GOLDEN_TIER" --out tests/golden
   rc=$?
   if [[ $rc -ne 0 ]]; then echo "golden generation failed" >&2; exit $rc; fi
 fi

@@ -1,0 +1,134 @@
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_core_profile_has_an_isolated_build_flag_and_object_set():
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+
+    assert "profilepy" in makefile
+    assert "-DTAPID_TEST_CORE_PROFILE" in makefile
+    assert "tapid-profile-pyshim" in makefile
+    assert "SETFLAGS_none  :=" in makefile
+    assert "o-profilepy/scheduler_daemons.o" in makefile
+    assert "--maxrregcount=112" in makefile
+
+
+def test_core_profile_is_sidecar_only():
+    header = (ROOT / "include/core/shared/core_profile.cuh").read_text(encoding="utf-8")
+
+    assert "#ifdef TAPID_TEST_CORE_PROFILE" in header
+    assert "struct CoreProfile" in header
+    for forbidden in ("struct Job {", "struct SOP {", "struct StageDirective {"):
+        assert forbidden not in header
+
+
+def test_core_profile_has_a_guarded_device_to_python_readback_path():
+    required = {
+        "include/core/shared/device_config.cuh": "CoreProfile* core_profile",
+        "include/core/host_side/device_agent.cuh": "ResetCoreProfile",
+        "include/core/host_side/host_scheduler.cuh": "ReadAgentCoreProfile",
+        "src/core/host_side/pyshim.cu": "tapid_core_profile_layout",
+        "python/tapid/bench/session.py": "def read_core_profile",
+    }
+
+    for relative, symbol in required.items():
+        source = (ROOT / relative).read_text(encoding="utf-8")
+        assert symbol in source, f"{relative} is missing {symbol}"
+
+    pyshim = (ROOT / "src/core/host_side/pyshim.cu").read_text(encoding="utf-8")
+    assert "tapid_read_core_profile" in pyshim
+
+    for relative in (
+        "include/core/shared/device_config.cuh",
+        "include/core/host_side/device_agent.cuh",
+        "include/core/host_side/host_scheduler.cuh",
+        "src/core/host_side/pyshim.cu",
+    ):
+        source = (ROOT / relative).read_text(encoding="utf-8")
+        assert "TAPID_TEST_CORE_PROFILE" in source
+
+
+def test_core_profile_readback_does_not_serialize_behind_persistent_kernel():
+    source = (ROOT / "src/core/host_side/device_agent.cu").read_text(encoding="utf-8")
+    header = (ROOT / "include/core/host_side/device_agent.cuh").read_text(encoding="utf-8")
+
+    assert "core_profile_stream_" in header
+    assert "h_core_profile_staging_" in header
+    assert "cudaStreamNonBlocking" in source
+    reset = source[source.index("void DeviceAgent::ResetCoreProfile"):]
+    assert "cudaMemcpyAsync" in reset
+    assert "core_profile_stream_" in reset
+
+
+def test_jobissuer_profile_names_every_requested_phase_and_stall():
+    header = (ROOT / "include/core/shared/core_profile.cuh").read_text(encoding="utf-8")
+    scheduler = (ROOT / "src/core/device_side/daemon/scheduler_daemons.cu").read_text(encoding="utf-8")
+
+    for name in (
+        "SourcePoll",
+        "SinkClaim",
+        "ScoreboardClaim",
+        "PlanAndBind",
+        "PreIssue",
+        "StageIssue",
+        "JobQueueFull",
+        "WaitListFull",
+        "SlotContention",
+    ):
+        assert name in header or name in scheduler
+
+    assert "CoreEnqueueProbe* profile_probe" in scheduler
+    assert "CoreBlockReduceEnqueue" in scheduler
+    assert "active_waitlist_jobs.fetch_add" in scheduler
+
+
+def test_sbw_profile_separates_promotion_completion_cleanup_and_idle_scans():
+    header = (ROOT / "include/core/shared/core_profile.cuh").read_text(encoding="utf-8")
+    scheduler = (ROOT / "src/core/device_side/daemon/scheduler_daemons.cu").read_text(encoding="utf-8")
+
+    for name in (
+        "promotion_scan",
+        "completion_check",
+        "cleanup",
+        "inactive_scan",
+        "active_visit_gap",
+        "readiness_to_promotion",
+        "dependencies_ready",
+        "promotion_queue_failures",
+    ):
+        assert name in header
+
+    assert "profile_promotion_shared" in scheduler
+    assert "CoreEnqueueAtomicAccumulate" in scheduler
+    assert "CoreDependencyReadyNs" in scheduler
+    assert "active_waitlist_jobs.fetch_sub" in scheduler
+    assert "capture_end_ns" in scheduler
+
+
+def test_worker_profile_covers_dequeue_body_retirement_and_starvation_states():
+    worker = (ROOT / "src/core/device_side/worker/workers.cu").read_text(encoding="utf-8")
+    header = (ROOT / "include/core/shared/core_profile.cuh").read_text(encoding="utf-8")
+
+    for symbol in (
+        "CoreWorkerOnDequeue",
+        "CoreWorkerOnDispatch",
+        "CoreWorkerOnBodyComplete",
+        "CoreWorkerOnRetirement",
+        "CoreWorkerObserveIdle",
+        "CorePublishDependencyReady",
+        "ReadyQueuesEmptyWaitListEmpty",
+        "ReadyQueuesEmptyWaitListNonempty",
+        "active_waitlist_jobs",
+    ):
+        assert symbol in worker
+
+    assert "JobQueueBecameEmpty" in worker
+    assert "PromotionQueueBecameEmpty" in worker
+    assert "CoreLookupScoreboardIndex" in worker
+    assert "CORE_PROFILE_WORKER_SAMPLE_RATE" in worker
+    assert "jobs_seen" in header
+    assert "switch (job.sb->stage_snapshot[job.stage_idx].dep)" in worker
+    assert "profile_idle_poll" in worker
+    assert "Align every lane to the measured dispatch boundary" not in worker

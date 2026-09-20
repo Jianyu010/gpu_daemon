@@ -13,14 +13,16 @@
 # green sdev.sh says your stage plan is too.
 #
 # TO ADD YOUR SOP:
-#   1. tests/qwen27b_sops/<your>.cu + <your>.cuh  (copy example_sop.*)
-#   2. one row in kCases[] in tests/sop_gate_test.cu
+#   1. models/sop/$MODEL/<your>.cu + <your>.cuh  (copy example_sop.*)
+#   2. one row in kCases[] in tests/st/models/sop_gate_test.cu
 #   3. ./scripts/sdev.sh <your case name>
 #
 # Env:
 #   ARCH=sm_80     GPU arch (default sm_80 for A100; sm_89 for the older L20X node)
 #   GPUS="0 1 2 3" physical GPU ids; the runner needs MAX_DEVICES of them
 #   TIMEOUT=900    seconds before the run is killed
+#   MODEL=qwen3_6_27b_dense  which models/{workerop,sop}/<MODEL>/ tree to link
+#                  (matches the Makefile's MODEL ?= default; see MODEL_SOP_SRCS)
 #
 # Exit code is the test's. It is NEVER taken through a pipe — piped exit codes
 # have burned this project before (see the node memory note).
@@ -34,6 +36,7 @@ set -o pipefail 2>/dev/null || true   # bash≥3.0; older bash lacks pipefail an
 ARCH="${ARCH:-sm_80}"
 GPUS="${GPUS:-0 1 2 3}"
 TIMEOUT="${TIMEOUT:-900}"
+MODEL="${MODEL:-qwen3_6_27b_dense}"
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
@@ -58,13 +61,13 @@ say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 # ---- 1. boundary lint ------------------------------------------------------
 # A SOP TU that reaches into the scheduler compiles fine and quietly stops being
 # a drop-in. Cheaper to fail here than to find out at review.
-say "boundary lint (tests/qwen27b_sops must include public headers only)"
-bash tests/sdk_boundary_lint.sh --extra-dropin-dir tests/qwen27b_sops
+say "boundary lint (models/sop/$MODEL must include public headers only)"
+bash tests/ut/source_contracts/sdk_boundary_lint.sh --extra-dropin-dir "models/sop/$MODEL"
 rc=$?
 if [[ $rc -ne 0 ]]; then
   echo ""
   echo "BOUNDARY LINT FAILED (exit $rc)."
-  echo "  A file under tests/qwen27b_sops/ names a private core header."
+  echo "  A file under models/sop/$MODEL/ names a private core header."
   echo "  The lint greps raw content, so a header name in a COMMENT trips it too."
   exit $rc
 fi
@@ -78,13 +81,13 @@ if [[ $DO_CLEAN -eq 1 ]]; then
   make clean
 fi
 
-say "building sop-gate-test (ARCH=$ARCH)"
-make sop-gate-test ARCH="$ARCH"
+say "building sop-gate-test (ARCH=$ARCH MODEL=$MODEL)"
+make sop-gate-test ARCH="$ARCH" MODEL="$MODEL"
 rc=$?
 if [[ $rc -ne 0 ]]; then
   echo ""
   echo "BUILD FAILED (exit $rc)."
-  echo "  - new SOP TU not picked up? it must be tests/qwen27b_sops/*.cu (wildcard),"
+  echo "  - new SOP TU not picked up? it must be models/sop/$MODEL/*.cu (wildcard),"
   echo "    and its basename must be unique across every vpath directory."
   echo "  - changed a .cuh and it did not take effect? re-run with --clean once."
   exit $rc

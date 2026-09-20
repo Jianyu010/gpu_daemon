@@ -1,6 +1,6 @@
 """Wire framing + struct packing for the tapid Unix Domain Socket protocol.
 
-Byte-identical to include/ipc_protocol.h and the buffer_types.cuh payload
+Byte-identical to include/core/shared/ipc_protocol.h and the buffer_types.cuh payload
 structs. Native byte order ("="), localhost IPC only.
 """
 
@@ -45,6 +45,8 @@ class RequestType:
 
 
 class Status:
+    # A refused submit (bad runtime shape, or no execution plan installed yet —
+    # the daemon has no default pipeline) is Error + a message; nothing is queued.
     Ok = 0x00
     Timeout = 0x01
     Error = 0x02

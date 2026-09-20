@@ -15,8 +15,9 @@
 // Boundary: this header is PUBLIC. It forward-declares HostScheduler (the
 // existing host wrapper, IMPLEMENT §4 "add methods there first instead of
 // inventing a parallel runtime object") and does NOT include host_scheduler.cuh
-// or any other private core header. The implementation TU (src/tapid_runtime.cu)
-// includes host_scheduler.cuh privately, exactly like src/tapid_main.cu already
+// or any other private core header. The implementation TU
+// (src/core/host_side/tapid_runtime.cu)
+// includes host_scheduler.cuh privately, exactly like src/core/apps/tapid_main.cu already
 // does. A developer TU including only this header stays off private core.
 //
 // The API set (DESIGN_step6 §3):
@@ -32,8 +33,8 @@
 #include <cstdint>
 #include <vector>
 
-#include "config.cuh"
-#include "buffer_types.cuh"        // shared ABI: HostCommandResult, ConfigField, payloads, RuntimeConfig, TokenId, Step, BlockClass
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"        // shared ABI: HostCommandResult, ConfigField, payloads, RuntimeConfig, TokenId, Step, BlockClass
 #include "tapid/layer_shape.cuh"   // LayerShapeId, Placement, BoundaryBudget
 #include "tapid/weights.cuh"
 
@@ -202,6 +203,8 @@ public:
     // feed — copy host input into terminal pools. Wraps SubmitToken with an
     // auto-incrementing request_id (the RequestHandle is the correlation key).
     // Returns immediately; the data is drained asynchronously by the feeder.
+    // Returns an invalid handle for a bad shape, or when nothing is loaded yet
+    // (no load_model: the scheduler refuses the submit rather than parking it).
     RequestHandle feed(const InputBatch& batch);
 
     // gather — block until the request's result is ready or timeout fires.

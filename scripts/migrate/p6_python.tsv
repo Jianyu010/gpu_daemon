@@ -1,0 +1,28 @@
+# Phase 6: python relayout. Pipeline-case modules under python/tapid/bench/cases
+# become a standalone test-owned package tests/st/models/pipeline_cases (loaded
+# by tapid.bench.runner.load_cases_package, not imported by dotted name from the
+# SDK); python/tests/* (except __init__.py, dropped — see conftest.py) join
+# tests/ut/python/, alongside the existing tests/ut/python/real_weights/ from
+# Phase 5; the model-owned qwen27b.py module moves out of python/tapid/phase5b/
+# (the SDK's phase5b subpackage) into models/model_assembly/qwen3_6_27b_dense/.
+# See docs/superpowers/plans/2026-09-18-project-layout.md §3.2 (Phase 6).
+
+# 6.1: pipeline cases -> a directory-discovered test package, not an SDK
+# subpackage. python/tests/__init__.py is intentionally NOT covered by the
+# directory mapping below (see the file-entry override further down, which
+# does not move it — it is dropped instead, by hand, after --apply).
+python/tapid/bench/cases/	tests/st/models/pipeline_cases/
+
+# 6.3: python/tests/* -> tests/ut/python/ (coexists with real_weights/ from
+# Phase 5). __init__.py is excluded from the move (kept out by the file-entry
+# override immediately below, which pins it to its own old path so the
+# directory rule's blanket sweep does not carry it along); it is git rm'd by
+# hand post-apply so tests/ut/python never becomes a package named `tests`.
+python/tests/	tests/ut/python/
+python/tests/__init__.py	python/tests/__init__.py
+
+# 6.4: the model-owned Qwen3.6-27B role/config module leaves the SDK's phase5b
+# subpackage for the model-assembly tree it actually belongs to. The rest of
+# python/tapid/phase5b/ (golden.py, golden_cases.py, golden_gdn.py,
+# reference_harness.py, cases_dev/) stays put.
+python/tapid/phase5b/qwen27b.py	models/model_assembly/qwen3_6_27b_dense/qwen27b.py

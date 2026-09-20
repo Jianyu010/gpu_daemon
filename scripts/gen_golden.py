@@ -6,7 +6,7 @@
     python scripts/gen_golden.py --case rmsnorm gemm      # subset
     python scripts/gen_golden.py --gdn-from-transformers  # HF-backed GDN scan
 
-Output: <out>/<tier>/<case>.tapidgold, consumed by include/models/golden_loader.cuh.
+Output: <out>/<tier>/<case>.tapidgold, consumed by tests/common/golden_loader.cuh.
 
 The tiny tier is meant to be committed. The real tier is NOT: a single gate
 weight at real width is 356 MiB. Generate it on the node.
@@ -49,7 +49,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tier", default="tiny", choices=sorted(TIERS))
-    ap.add_argument("--out", default="golden", help="output root (default: ./golden)")
+    ap.add_argument("--out", default="tests/golden", help="output root (default: ./tests/golden)")
     ap.add_argument("--case", nargs="*", default=[], help="subset of case names")
     ap.add_argument("--gdn-from-transformers", action="store_true",
                     help="also emit the HF-backed gdn_scan case")

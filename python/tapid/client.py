@@ -4,9 +4,12 @@ No CUDA dependency. Connects to the tapid Unix Domain Socket and submits
 tokens / pipelines / config updates, then fetches GPU results.
 
 Example:
-    from tapid import DaemonClient
+    from tapid import DaemonClient, FuncType, StageDirective
     with DaemonClient() as rt:
         print("rtt", rt.ping(), "ms")
+        # The daemon ships no default pipeline: install one (or a program)
+        # before submitting, or submit() raises "no execution plan installed".
+        rt.set_pipeline([StageDirective(FuncType.MatrixSum)])
         rt.submit(request_id=1, data=[1.0] * (15 * 8192),
                   rows=15, cols=8192, expert_hint=1)
         result, rows, cols = rt.fetch(request_id=1, timeout_ms=15000)
@@ -62,7 +65,9 @@ class DaemonClient:
         """Send a float array tagged with caller-chosen request_id.
 
         Fire-and-forget: the server acks immediately; retrieve the result later
-        via fetch(request_id).
+        via fetch(request_id). Raises RuntimeError ("... no execution plan
+        installed ...") if nothing has been installed yet — call set_pipeline()
+        first (the daemon has no default pipeline).
         """
         floats = struct.pack(f"={len(data)}f", *data)
         hdr = struct.pack("=QIIII", request_id, rows, cols, expert_hint, len(data))
@@ -107,6 +112,11 @@ class DaemonClient:
         self._expect_ok()
 
     def set_pipeline(self, stages: list) -> None:
+        """Install the stage list the daemon runs on submitted batches.
+
+        Required before the first submit(): the daemon starts with an empty
+        pipeline and no program, and refuses submits until one is installed.
+        """
         self._send(P.RequestType.SetPipeline, P.pack_set_pipeline(stages))
         self._expect_ok()
 

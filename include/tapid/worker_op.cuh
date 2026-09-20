@@ -21,10 +21,10 @@
 #include <cstdio>          // printf in emit_row's routing-error branch (issue #70)
 #include <cuda_runtime.h>
 
-#include "config.cuh"
-#include "buffer_types.cuh"
-#include "auxiliary.cuh"      // ThreadLayout (block-parallel loop coordinates)
-#include "data_substrate.cuh"
+#include "core/shared/config.cuh"
+#include "core/shared/buffer_types.cuh"
+#include "core/shared/auxiliary.cuh"      // ThreadLayout (block-parallel loop coordinates)
+#include "core/shared/data_substrate.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/stage_tiling.cuh"
 #include "tapid/tiling.cuh"
@@ -271,6 +271,14 @@ struct KernelDescriptor {
     uint32_t max_job_rows;
     uint32_t max_job_cols;
     uint32_t max_job_elems;
+    // For weights stamped from a routed expert (WeightSource::RoutedExpert,
+    // uniformly-strided packed matrices [gate | up | down | ...]), weight `wi`
+    // binds packed matrix `expert_matrix_base + wi`. 0 for every other op (and
+    // 0 is also the correct value for a routed-expert op that starts at the
+    // first packed matrix, e.g. GateUpSwiGLU). Must stay the LAST field: every
+    // existing positional aggregate initializer of KernelDescriptor relies on
+    // trailing fields it omits being zero-initialized.
+    uint8_t expert_matrix_base;
 };
 
 __host__ __device__ constexpr bool WorkerDescriptorFitsModel(
@@ -279,7 +287,7 @@ __host__ __device__ constexpr bool WorkerDescriptorFitsModel(
     return desc.n_inputs <= MAX_JOB_INPUTS &&
            desc.n_weights <= MAX_JOB_WEIGHTS &&
            (uint8_t)desc.shape <= (uint8_t)StageShape::Sequence &&
-           desc.smem_bytes <= model_config::kWorkerSmemBytes;
+           desc.smem_bytes <= capacity::kWorkerSmemBytes;
 }
 
 __host__ __device__ inline bool TileChoiceFitsWorker(
@@ -446,9 +454,8 @@ __device__ inline tapid::TileCtx BuildTileCtxForRect(
 // Creates the device-visible body fn-pointer symbol plus a host registrar
 // (Step 6 §2.1 shared mechanism). tapid::InitRegistries() resolves the
 // symbol with cudaMemcpyFromSymbol and fills the device descriptor table +
-// the Tier-2 fallback fn table. Ops already in the Tier-1 WorkerDispatch
-// switch keep the switch (D4.1); new op ids run through the fallback table
-// without editing any core file.
+// the body fn table. WorkerDispatch runs every op id (builtins included)
+// through that table, so adding an op never edits a core file.
 #define REGISTER_WORKER_OP(tag, op_id, body, desc)                                \
     __device__ ::tapid::WorkerBodyFn _tapid_wfn_##tag = (body);                   \
     static bool _tapid_wfetch_##tag(void* out, size_t bytes) {                    \

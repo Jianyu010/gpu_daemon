@@ -20,7 +20,7 @@ Format `.tapidgold` — one self-describing file per case, little-endian:
         data        char[nbytes]        (C-contiguous)
 
 Deliberately not .npz/.safetensors: the C++ side must read it in ~60 lines with
-no dependency. See include/models/golden_loader.cuh for the reader.
+no dependency. See tests/common/golden_loader.cuh for the reader.
 
 Every generator is seeded. Regenerating on any machine must produce identical
 bytes, or the goldens are not a fixed dataset.

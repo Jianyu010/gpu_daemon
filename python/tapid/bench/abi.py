@@ -19,7 +19,7 @@ import ctypes
 import os
 from pathlib import Path
 
-# --- index order of tapid_abi_sizes(); mirrors src/tapid/pyshim.cu. APPEND ONLY.
+# --- core-only index order of tapid_abi_sizes(); mirrors src/core/host_side/pyshim.cu.
 (
     SZ_STEP,
     SZ_SECTION,
@@ -40,28 +40,9 @@ from pathlib import Path
     TOTAL_NUM_EXPERT,
     EXPERT_DIM_1,
     SZ_DENSE_WEIGHT_SPEC,
-    WEIGHT_ROLE_MLP_GATE,
-    WEIGHT_ROLE_MLP_UP,
-    WEIGHT_ROLE_MLP_DOWN,
-    WEIGHT_ROLE_MLP_NORM_SCALE,
-    WEIGHT_ROLE_GDN_NORM_SCALE,
-    WEIGHT_ROLE_GDN_INPUT_QKVZ,
-    WEIGHT_ROLE_GDN_INPUT_BA,
-    WEIGHT_ROLE_GDN_CONV,
-    WEIGHT_ROLE_GDN_A_LOG,
-    WEIGHT_ROLE_GDN_DT_BIAS,
-    WEIGHT_ROLE_GDN_GATE_NORM,
-    WEIGHT_ROLE_GDN_OUT,
-    WEIGHT_ROLE_NORM_SCALE,
-    WEIGHT_ROLE_ATTN_Q,
-    WEIGHT_ROLE_ATTN_K,
-    WEIGHT_ROLE_ATTN_V,
-    WEIGHT_ROLE_ATTN_O,
-    WEIGHT_ROLE_ATTN_Q_NORM,
-    WEIGHT_ROLE_ATTN_K_NORM,
     SZ_DENSE_WEIGHT_SPEC_V2,
     N_RECV_RING_DEPTH,
-) = range(40)
+) = range(21)
 
 SECTION_REPEAT = 1
 SECTION_FLAT = 2
@@ -127,7 +108,7 @@ class DenseWeightSpecV2(ctypes.Structure):
 
 
 # Issue #122 latency probe: device-side trace record mirror.
-# Layout MUST match `IssueTraceRecord` in include/buffer_types.cuh. The struct
+# Layout MUST match `IssueTraceRecord` in include/core/shared/buffer_types.cuh. The struct
 # is naturally aligned: every field is on its natural boundary, so no
 # ctypes._pack_ is needed (matches the buffer_types.cuh ABI which spells out
 # padding explicitly via _lin_pad[2]).
@@ -157,7 +138,7 @@ class IssueTraceRecord(ctypes.Structure):
 
 
 # TraceEvent enum mirrors `enum class TraceEvent : uint8_t` in
-# include/buffer_types.cuh. Used by the issue #122 latency analysis tool.
+# include/core/shared/buffer_types.cuh. Used by the issue #122 latency analysis tool.
 TRACE_EVENT_NAMES = {
     0: "Issue",
     1: "BudgetAdmit",

@@ -35,7 +35,7 @@ class StageDependency(IntEnum):  # uint8
 
 
 class ConfigField(IntEnum):    # uint32
-    # Mirrors enum class ConfigField in include/buffer_types.cuh. 5..8 were missing here
+    # Mirrors enum class ConfigField in include/core/shared/buffer_types.cuh. 5..8 were missing here
     # since they landed C++-side; added with 9 so the two enums line up again.
     HotspotSbThreshold = 0
     NanosleepPollDelayNs = 1

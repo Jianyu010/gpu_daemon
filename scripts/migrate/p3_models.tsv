@@ -1,0 +1,14 @@
+# Phase 3: model-side code into models/ (workerop / sop / model_assembly, each with common/ and per-model dirs).
+# See docs/superpowers/plans/2026-09-18-project-layout.md §2 and §3.1.
+tests/qwen27b_ops/	models/workerop/qwen3_6_27b_dense/
+include/models/fa_prefill_e2e.cuh	models/workerop/qwen3_6_27b_dense/fa_prefill_e2e.cuh
+include/models/gdn_prefill_e2e.cuh	models/workerop/qwen3_6_27b_dense/gdn_prefill_e2e.cuh
+tests/qwen27b_sops/	models/sop/qwen3_6_27b_dense/
+src/kernels/	models/workerop/common/
+include/kernels/	models/workerop/common/
+include/tapid/thin_gemm.cuh	models/workerop/common/thin_gemm.cuh
+src/sops_builtin.cu	models/sop/common/builtin_sops.cu
+include/models/qwen27b_contract.cuh	models/model_assembly/qwen3_6_27b_dense/model_spec.cuh
+include/tapid/model_format_hf_qwen.cuh	models/model_assembly/qwen3_6_27b_dense/hf_format.cuh
+src/tapid/model_format_hf_qwen.cu	models/model_assembly/qwen3_6_27b_dense/hf_format.cu
+include/models/golden_loader.cuh	tests/common/golden_loader.cuh

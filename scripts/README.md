@@ -16,9 +16,9 @@ gate behaves in a way the HOWTO does not explain, or when you need to reason abo
 (`b132dbb`). Two facts below changed recently and are worth naming because older
 notes and PR text still say otherwise:
 
-* `sop_gate_test` (i.e. `sdev.sh`) **now links `tests/qwen27b_ops/*.cu`**. It did
+* `sop_gate_test` (i.e. `sdev.sh`) **now links `models/workerop/qwen3_6_27b_dense/*.cu`**. It did
   not until commit `9937076` ("feat: register reduced GDN prefill SOP"), because
-  the GDN SOP's stage-0 body (`RmsNorm`) lives in `tests/qwen27b_ops/`, not in the
+  the GDN SOP's stage-0 body (`RmsNorm`) lives in `models/workerop/qwen3_6_27b_dense/`, not in the
   SOP TU. The same commit moved `sop_gate_test` from the `trace` object set to a
   new `sopdev` set.
 * The stale comment above `PYSHIM_SRCS` in the `Makefile` still claims those bodies
@@ -35,22 +35,22 @@ touching it anywhere, and whether the base contains it:
 | `scripts/kdev.sh` | `f97c180` (2026-08-11, `origin/pr-86`) | ❌ **no — see below** |
 | `scripts/sdev.sh` | `f5f1d5f` (2026-08-07) | ✅ |
 | `scripts/pdev.sh` | `6327ccf` (2026-08-12, PR #90) | ✅ |
-| `tests/sop_gate_test.cu` | `d8b71e0` (2026-08-12) | ✅ |
-| `tests/qwen27b_kernel_test.cu` | `d4cac9d` (2026-08-12) | ✅ |
-| `src/tapid/pyshim.cu` | `7c668c3` (2026-08-12, PR #93) | ✅ |
+| `tests/st/models/sop_gate_test.cu` | `d8b71e0` (2026-08-12) | ✅ |
+| `tests/ut/models/qwen27b_kernel_test.cu` | `d4cac9d` (2026-08-12) | ✅ |
+| `src/core/host_side/pyshim.cu` | `7c668c3` (2026-08-12, PR #93) | ✅ |
 | `Makefile` | `9937076` (2026-08-12) | ✅ |
 
 Two things this rules out, because both come up:
 
 * **The `sdev.sh` wrapper has not changed since 2026-08-07.** What *was* debugged
-  recently is the binary it runs: `tests/sop_gate_test.cu` moved twice on
+  recently is the binary it runs: `tests/st/models/sop_gate_test.cu` moved twice on
   2026-08-12 — `7c668c3` (runtime shape consistency + SOP-owned tiling, PR #93)
   and `d8b71e0` (the golden-driven `gdn` case, `FindResidentExpert` extracted from
   `PokePackedWeights`, `StageGdnWeights`). Both are in this base and are what §6.2
   and §9.4 describe.
 * **`pipeline_scaffold` (`81d0231`) and `codex/issue-91-runtime-shapes`
   (`5a8b0d2`) are behind, not ahead.** `codex/issue-91-runtime-shapes` has
-  byte-identical `src/tapid/pyshim.cu` and `python/tapid/bench/session.py` (its
+  byte-identical `src/core/host_side/pyshim.cu` and `python/tapid/bench/session.py` (its
   work landed as PR #93); `pipeline_scaffold` still carries the *pre*-#93 shim —
   `tapid_submit(..., expert_hint, n_rows)` with a `Case.n_rows_submit` legacy flag
   and a `tapid_fetch` with no `out_rows`/`out_cols`. §8 documents the post-#93 API.
@@ -74,6 +74,38 @@ If PR #86 lands, update §5.1's trace and the `--list` row in §3.3.
 
 ---
 
+## 0. What lives in `scripts/`
+
+```text
+scripts/run_gates.sh      the whole gate sweep (build + GPU gates + source contracts + python unit tests)
+scripts/kdev.sh           one WorkerOP body vs a golden
+scripts/sdev.sh           one SOP's stage plan through the real daemons
+scripts/pdev.sh           the same daemons driven from Python (cases in tests/st/models/pipeline_cases/)
+scripts/gen_golden.py     (re)generate golden vectors into tests/golden/
+scripts/benchmark/        latency / throughput / profiling; not part of any gate
+scripts/research/eplb_sim/  MoE EPLB simulation, archival
+scripts/migrate/          relayout tool + per-phase path maps (temporary; see docs/PATH_MIGRATION.md)
+```
+
+`scripts/benchmark/` was `scripts/bench/` before the project relayout, and the
+real-weight benchmark tools moved there from `tests/tools/qwen36_real_weights/`
+without their `qwen36_` prefix:
+
+| Before | Now |
+|---|---|
+| `scripts/bench/*` (`ceilab.sh`, `profint.sh`, `runint.sh`, `profall.sh`, `buildlib.sh`, the two report scripts) | `scripts/benchmark/` (same names) |
+| `tests/tools/qwen36_real_weights/qwen36_prefill_latency.py` | `scripts/benchmark/prefill_latency.py` |
+| `tests/tools/qwen36_real_weights/qwen36_pp_2card_benchmark.py` | `scripts/benchmark/pp_2card_benchmark.py` |
+| `tests/tools/qwen36_real_weights/qwen36_backoff_ceiling_sweep.py` | `scripts/benchmark/backoff_ceiling_sweep.py` |
+| `tests/tools/qwen36_real_weights/qwen36_prefill_core_profile.py` | `scripts/benchmark/prefill_core_profile.py` |
+| `tests/tools/qwen36_real_weights/qwen36_per_sop_profile.py` | `scripts/benchmark/prefill_per_sop_profile.py` (the plain `per_sop_profile.py` beside it is the pdev-case profiler, formerly `tests/tools/per_sop_profile.py`) |
+| `tests/tools/qwen36_real_weights/*` (correctness gates) | `tests/st/real_weights/` (names unchanged) |
+
+Every Python tool under `scripts/benchmark/` and `tests/st/real_weights/` puts the repo
+root and `python/` on `sys.path` itself, so it runs from any working directory with no
+`PYTHONPATH` set; the shell harnesses beside them (`ceilab.sh`, `profint.sh`, `runint.sh`,
+`profall.sh`) export `PYTHONPATH=python:tests/st/real_weights:.` for the tree they drive.
+
 ## 1. The three loops at a glance
 
 | | **`kdev.sh`** | **`sdev.sh`** | **`pdev.sh`** |
@@ -83,11 +115,11 @@ If PR #86 lands, update §5.1's trace and the `--list` row in §3.3.
 | **Deliberately bypassed** | The entire scheduler. No daemons, no `omni_entry`, no queues, no `SOP`, no weight resolution — the `TileCtx` is hand-built | Nothing in the engine. But the case data/oracle must be a C++ lambda compiled into the binary, and weights are poked into the *resident synthetic pool* with `cudaMemcpy`, reaching around the ingest door | Nothing in the engine. It is not a substitute for `sdev` — the shared cases exist so the two can be cross-checked |
 | **Build artifact** | `build/qwen27b_kernel_test` (executable) | `build/sop_gate_test` (executable) | `build/libtapid_py.so` (shared library, `-fPIC`) |
 | **Make target** | `make qwen27b-kernel-test` | `make sop-gate-test` | `make tapid-pyshim` |
-| **Object set / flags** | `none` → `build/*.o`, no `-D` | `sopdev` → `build/o-sopdev/*.o`, `-DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4` | `pyshim` → `build/o-pyshim/*.o`, same `-D` set **plus** `-Xcompiler -fPIC` |
-| **Case table lives in** | `kKernels[]` in `tests/qwen27b_kernel_test.cu` (C++ row) | `kCases[]` in `tests/sop_gate_test.cu` (C++ row) | any `python/tapid/bench/cases/*.py` exporting `build(abi)` (no recompile) |
-| **Oracle source** | `.tapidgold` file under `golden/<tier>/`, generated by `scripts/gen_golden.py` from PyTorch | a C++ lambda in the case row, or a `.tapidgold` read via `models/golden_loader.cuh` | arbitrary Python: a torch expression, a `.tapidgold` read through `tapid.phase5b.golden`, or a closed form |
+| **Object set / flags** | `none` → `build/*.o`, no `-D` | `sopdev` → `build/o-sopdev/*.o`, `-DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4` | `pyshim` → `build/o-pyshim/*.o`, `sopdev`'s `-D` set + `-DTAPID_TEST_TOKEN_BUFFERS=2`, **plus** `-Xcompiler -fPIC` |
+| **Case table lives in** | `kKernels[]` in `tests/ut/models/qwen27b_kernel_test.cu` (C++ row) | `kCases[]` in `tests/st/models/sop_gate_test.cu` (C++ row) | any `tests/st/models/pipeline_cases/*.py` exporting `build(abi)` (no recompile) |
+| **Oracle source** | `.tapidgold` file under `tests/golden/<tier>/`, generated by `scripts/gen_golden.py` from PyTorch | a C++ lambda in the case row, or a `.tapidgold` read via `tests/common/golden_loader.cuh` | arbitrary Python: a torch expression, a `.tapidgold` read through `tapid.phase5b.golden`, or a closed form |
 | **GPUs required** | 1 (`CUDA_VISIBLE_DEVICES=$GPU`) | `MAX_DEVICES` = **4**; fewer and the runner prints `[SKIP]` and exits 0 | 1..`MAX_DEVICES`, your choice (`--gpus`) |
-| **Boundary lint** | **not run** (see §11) | run, over `tests/qwen27b_sops/` | not run |
+| **Boundary lint** | **not run** (see §11) | run, over `models/sop/qwen3_6_27b_dense/` | not run |
 | **Default `ARCH`** | `sm_80` | `sm_80` | `sm_89` |
 | **Default timeout** | 300 s | 900 s | 900 s |
 | **Per-case cost** | milliseconds | one shared session for all cases | ~20 s *per case* — one session each (see §8.4) |
@@ -98,35 +130,42 @@ If PR #86 lands, update §5.1's trace and the `--list` row in §3.3.
 
 There is no "test copy" of anything. Every gate compiles the **original** `.cu`
 files in place; the differences are entirely in which file lists each link rule is
-handed. `vpath` (Makefile line 91) lets a single pattern rule reach into
-`src/`, `src/kernels/`, `src/tapid/`, `tests/`, `tests/phase5a_step6p5_kernels/`,
-`tests/qwen27b_ops/` and `tests/qwen27b_sops/`.
+handed. `vpath` (Makefile line 138) lets a single pattern rule reach into
+`src/core/{shared,host_side,device_side/daemon,device_side/worker}/`,
+`models/workerop/common/`, `models/sop/common/`, `tests/st/core/`,
+`tests/st/core/step6p5/`, `tests/st/core/step6p5/phase5a_step6p5_kernels/`,
+`tests/st/models/`, `models/workerop/qwen3_6_27b_dense/`,
+`models/sop/qwen3_6_27b_dense/` and `scripts/benchmark/` (the line also lists
+`src` and `src/tapid` for pattern-rule compatibility; neither directory holds
+any `.cu` files post-relayout).
 
 | Source | `qwen27b_kernel_test` | `sop_gate_test` | `libtapid_py.so` |
 |---|:--:|:--:|:--:|
-| `src/*.cu` except entrypoints | ✅ | ✅ | ✅ |
-| &nbsp;&nbsp;↳ `src/main.cu`, `src/tapid_main.cu` | ❌ | ❌ | ❌ |
-| &nbsp;&nbsp;↳ `src/sops_builtin.cu` | ✅ | ❌ | ❌ |
-| `src/kernels/*.cu` | ✅ | ✅ | ✅ |
+| `src/core/{shared,host_side,device_side/daemon,device_side/worker}/*.cu` (`CORE_SRCS`) except `pyshim.cu`/`tapid_runtime.cu`/`tapid_layer_shape.cu`/entrypoints | ✅ | ✅ | ✅ |
+| &nbsp;&nbsp;↳ `src/core/apps/tapid_main.cu` | ❌ | ❌ | ❌ |
+| `tests/st/core/tapid_test_main.cu` (self-test entrypoint) | ❌ | ❌ | ❌ |
+| &nbsp;&nbsp;↳ `models/sop/common/builtin_sops.cu` | ✅ | ❌ | ❌ |
+| `models/workerop/common/*.cu` | ✅ | ✅ | ✅ |
 | `src/*.cpp` (`CPP_SRCS`) | ✅ | ✅ | ✅ |
-| `src/tapid/tapid_runtime.cu`, `tapid_layer_shape.cu` | ✅ | ❌ | ❌ |
-| `src/tapid/pyshim.cu` | ❌ | ❌ | ✅ |
-| `tests/qwen27b_ops/*.cu` (WorkerOP bodies) | ✅ | ✅ *(since `9937076`)* | ✅ |
-| `tests/qwen27b_sops/*.cu` (SOP descriptors) | ❌ | ✅ | ✅ |
-| `tests/sop_test_sops.cu` (Step-3 gate SOPs) | ❌ | ✅ | ✅ |
-| `tests/qwen27b_kernel_test.cu` (runner + `kKernels[]`) | ✅ | ❌ | ❌ |
-| `tests/sop_gate_test.cu` (runner + `kCases[]`) | ❌ | ✅ | ❌ |
+| `src/core/host_side/tapid_runtime.cu`, `tapid_layer_shape.cu` | ✅ | ❌ | ❌ |
+| `src/core/host_side/pyshim.cu` | ❌ | ❌ | ✅ |
+| `models/workerop/qwen3_6_27b_dense/*.cu` (WorkerOP bodies) | ✅ | ✅ *(since `9937076`)* | ✅ |
+| `models/sop/qwen3_6_27b_dense/*.cu` (SOP descriptors) | ❌ | ✅ | ✅ |
+| `tests/st/core/sop_test_sops.cu` (Step-3 gate SOPs) | ❌ | ✅ | ✅ |
+| `tests/ut/models/qwen27b_kernel_test.cu` (runner + `kKernels[]`) | ✅ | ❌ | ❌ |
+| `tests/st/models/sop_gate_test.cu` (runner + `kCases[]`) | ❌ | ✅ | ❌ |
 
 `CPP_SRCS` is in all three lists but **currently expands to nothing** — there are no
 `src/*.cpp` files today. It is carried so a future host-only C++ TU is picked up
 without a rule change.
 
 Read the last three rows together: **`sop_gate_test` and `libtapid_py.so` now
-differ by exactly one translation unit and one compiler flag.** The `.so` swaps
-`tests/sop_gate_test.cu` (which owns `main()` and a C++ case table) for
-`src/tapid/pyshim.cu` (which owns a flat C ABI and no `main()`), and adds `-fPIC`.
-Everything else — every daemon, every registered SOP, every WorkerOP body — is
-byte-identical source compiled with an identical `-D` set. That is deliberate: it
+differ by exactly one translation unit and two compiler flags.** The `.so` swaps
+`tests/st/models/sop_gate_test.cu` (which owns `main()` and a C++ case table) for
+`src/core/host_side/pyshim.cu` (which owns a flat C ABI and no `main()`), and adds `-fPIC`
+plus `-DTAPID_TEST_TOKEN_BUFFERS=2` (a shallower token ring — the `.so` never runs the
+full token-buffer stress cases). Everything else — every daemon, every registered SOP, every WorkerOP body — is
+byte-identical source compiled with an otherwise-identical `-D` set. That is deliberate: it
 is what makes "`pdev.sh example` and `sdev.sh example` must agree" a real check
 rather than a comparison of two different engines.
 
@@ -159,8 +198,8 @@ setobj = $(patsubst %,$(BUILD_DIR)/o-$(1)/%.o,$(basename $(notdir $(2))))
 ```
 
 Two files with the same basename in two `vpath` directories silently collapse to
-one object, and `vpath` picks whichever directory comes first. `tests/qwen27b_ops/`
-and `tests/qwen27b_sops/` are both on that path, so **`gdn_sop.cu` in the ops
+one object, and `vpath` picks whichever directory comes first. `models/workerop/qwen3_6_27b_dense/`
+and `models/sop/qwen3_6_27b_dense/` are both on that path, so **`gdn_sop.cu` in the ops
 directory and `gdn_sop.cu` in the sops directory would not both build**. Basenames
 must be unique across every directory in the `vpath` line.
 
@@ -174,16 +213,18 @@ not take effect".
 
 ### 3.1 Implementation and registration translation units — *compiled in*
 
-`.cu` files under `tests/qwen27b_ops/` and `tests/qwen27b_sops/`. They contain
+`.cu` files under `models/workerop/qwen3_6_27b_dense/` and `models/sop/qwen3_6_27b_dense/`. They contain
 `__device__` bodies, `KernelDescriptor`s, `SOP` descriptors, tile strategies, and
 the `REGISTER_*` macro lines that publish them.
 
 * They are **device code**. Adding one requires a rebuild.
-* They are picked up by **wildcard** (`$(wildcard tests/qwen27b_ops/*.cu)`), so
+* They are picked up by **wildcard** (`$(wildcard models/workerop/qwen3_6_27b_dense/*.cu)`), so
   adding a file needs no Makefile edit — but it does need a rebuild, and the
   binaries that link that directory are exactly the ones in the §2 matrix.
-* They may include **only** public `tapid/*.cuh` headers plus `models/*.cuh` and
-  a companion header of their own. The boundary lint greps *raw file content*, so
+* They may include **only** public `tapid/*.cuh` headers, the precise public
+  `models/workerop/common/op_ids.cuh` common-op vocabulary, plus `models/*.cuh` and a companion
+  header of their own. Private core headers remain forbidden.
+  The boundary lint greps *raw file content*, so
   naming a private header inside a comment fails the gate.
 
 ### 3.2 Test case descriptions and numerical oracles — *what "expected" means*
@@ -194,9 +235,9 @@ on the GPU.
 
 | Gate | Case description | Oracle |
 |---|---|---|
-| `kdev` | one row of `kKernels[]` — golden name, `FuncType`, which golden tensors bind to `ctx.in(i)` / `ctx.weight(i)`, tolerances | the `expected` tensor inside `golden/<tier>/<name>.tapidgold`, produced by `scripts/gen_golden.py` from PyTorch |
-| `sdev` | one `SopCase{}` row of `kCases[]` — node-kind list, rows/cols, `expert_hint`, `tol`, `setup`/`make_input`/`expect` callables | a C++ lambda (`ElementwiseOracle(...)`, a closed form) **or** a `.tapidgold` loaded with `models/golden_loader.cuh` |
-| `pdev` | a `Case(...)` dataclass returned from `build(abi)` in any module under `python/tapid/bench/cases/` | any Python: torch, a `.tapidgold` via `tapid.phase5b.golden.read_case`, or a closed form |
+| `kdev` | one row of `kKernels[]` — golden name, `FuncType`, which golden tensors bind to `ctx.in(i)` / `ctx.weight(i)`, tolerances | the `expected` tensor inside `tests/golden/<tier>/<name>.tapidgold`, produced by `scripts/gen_golden.py` from PyTorch |
+| `sdev` | one `SopCase{}` row of `kCases[]` — node-kind list, rows/cols, `expert_hint`, `tol`, `setup`/`make_input`/`expect` callables | a C++ lambda (`ElementwiseOracle(...)`, a closed form) **or** a `.tapidgold` loaded with `tests/common/golden_loader.cuh` |
+| `pdev` | a `Case(...)` dataclass returned from `build(abi)` in any module under `tests/st/models/pipeline_cases/` | any Python: torch, a `.tapidgold` via `tapid.phase5b.golden.read_case`, or a closed form |
 
 Note the asymmetry that motivates `pdev`: a `kdev` or `sdev` oracle has to be
 compiled into the binary. A `pdev` oracle is a Python function discovered at
@@ -214,7 +255,7 @@ becomes a `--case` name for `scripts/gen_golden.py`.
 | Which GPUs | `GPU=0` → `CUDA_VISIBLE_DEVICES` | bare integer args → `gpu_ids[]`; `GPUS="0 1 2 3"` | `--gpus 0,1` (`GPUS` accepts spaces or commas) |
 | Activations | uploaded from the golden's `x` tensor by the runner | built host-side by `make_input`, handed to `SubmitToken` | built in Python by `make_input`, handed to `Session.submit` |
 | Weights | uploaded from the golden's weight tensors straight into fresh `cudaMalloc` buffers | `setup(gpu0)` pokes the **resident synthetic pool** via `cudaMemcpyFromSymbol(d_config)` + `cudaMemcpy` | `setup(session)` allocates in torch and calls `bind_expert_pool` — the real ingest door |
-| Golden tier | `--real` → `golden/real` (else `golden/tiny`) | fixed paths inside the case row | fixed paths inside the case module |
+| Golden tier | `--real` → `tests/golden/real` (else `tests/golden/tiny`) | fixed paths inside the case row | fixed paths inside the case module |
 | Arch | `ARCH=sm_80` | `ARCH=sm_80` | `ARCH=sm_89` |
 | Library location | n/a | n/a | `TAPID_PY_LIB` overrides `build/libtapid_py.so` |
 | Timeout | `TIMEOUT=300` (`timeout` exit 124 = hang) | `TIMEOUT=900` | `TIMEOUT=900` |
@@ -232,12 +273,12 @@ up.
 ### 4.1 The file
 
 ```
-tests/qwen27b_ops/dummy_workerop.cu
+models/workerop/qwen3_6_27b_dense/dummy_workerop.cu
 ```
 
 ```cuda
 #include "tapid/worker_op.cuh"
-#include "models/qwen27b_contract.cuh"
+#include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 
 namespace {
 
@@ -265,12 +306,12 @@ constexpr tapid::KernelDescriptor DUMMY_DESC{
 REGISTER_WORKER_OP(qwen27b_dummy, (FuncType)112, DummyBody, DUMMY_DESC);
 ```
 
-(`tests/qwen27b_ops/example_workerop.cu` is this file, already written and already
+(`models/workerop/qwen3_6_27b_dense/example_workerop.cu` is this file, already written and already
 green. Copy it rather than retyping.)
 
 ### 4.2 What the build does with it
 
-1. `$(wildcard tests/qwen27b_ops/*.cu)` now includes it. `QWEN27B_KERNEL_SRCS`
+1. `$(wildcard models/workerop/qwen3_6_27b_dense/*.cu)` now includes it. `QWEN27B_KERNEL_SRCS`
    grows by one entry — **no Makefile edit**.
 2. Three different objects get compiled from this one source, because three flag
    sets need it:
@@ -296,7 +337,7 @@ Three things to notice:
 * The `Registrar` is a **static object**, so its constructor runs at **program
   static-init** — before `main()`, on the host, with no GPU involved. It appends
   one `Registration` to the single process-wide `tapid::RegistryList()`
-  (`src/registries.cu`, cap 256).
+  (`src/core/shared/registries.cu`, cap 256).
 * The `__device__` function pointer cannot be taken on the host. That is why the
   macro emits a `fetch_dev_fn` thunk: `InitRegistries()` calls it later, from host
   code, and it does the `cudaMemcpyFromSymbol` in the right context.
@@ -311,18 +352,19 @@ daemon launch. It walks `RegistryList()` and for a `Plane::WorkerOp` entry:
 
 * validates the id and payload size,
 * `cudaMemcpyToSymbol`s the `KernelDescriptor` into the device descriptor table,
-* calls `fetch_dev_fn` to pull the body pointer and installs it in the Tier-2
-  fallback function table that `WorkerBodyFor(op)` reads.
+* calls `fetch_dev_fn` to pull the body pointer and installs it in the body
+  function table that `WorkerBodyFor(op)` reads.
 
-Ops already in the Tier-1 `WorkerDispatch` switch keep the switch; new ids (like
-`112`) run through the fallback table. **No core file changes either way.**
+`WorkerDispatch` runs every op id through that table — the in-tree builtins
+(`MatrixSum`, `Gemm`, ... in `models/workerop/common/`) register exactly like a new id
+(e.g. `112`). **No core file changes to add an op.**
 
 Where `InitRegistries()` is called from:
 
 | Binary | Call site |
 |---|---|
-| `qwen27b_kernel_test` | `main()` directly (`tests/qwen27b_kernel_test.cu:346`) |
-| `sop_gate_test` | inside `HostScheduler::Initialize`, per device (`src/host_scheduler.cu:78`) |
+| `qwen27b_kernel_test` | `main()` directly (`tests/ut/models/qwen27b_kernel_test.cu:346`) |
+| `sop_gate_test` | inside `HostScheduler::Initialize`, per device (`src/core/host_side/host_scheduler.cu:78`) |
 | `libtapid_py.so` | same — `tapid_open()` → `HostScheduler::Initialize` |
 
 ### 4.5 Reaching it from each gate
@@ -334,26 +376,26 @@ Where `InitRegistries()` is called from:
  {"x", nullptr}, {"weight", nullptr, nullptr}, "expected", 1e-4f, 1e-4f},
 ```
 
-`./scripts/kdev.sh dummy` loads `golden/tiny/dummy.tapidgold`, uploads `x` and
+`./scripts/kdev.sh dummy` loads `tests/golden/tiny/dummy.tapidgold`, uploads `x` and
 `weight`, hand-builds a `TileCtx`, and calls `WorkerBodyFor((FuncType)112)`.
 
 **`sdev` / `pdev`** — a WorkerOP alone is not reachable from the engine. It becomes
 reachable when a registered `SOP` names it as a stage:
 
 ```
-tests/qwen27b_sops/dummy_sop.cu   → REGISTER_SOP(dummy_sop, (BlockClass)51, DUMMY_SOP)
-tests/qwen27b_sops/dummy_sop.cuh  → the node kind + op ids as named constants
+models/sop/qwen3_6_27b_dense/dummy_sop.cu   → REGISTER_SOP(dummy_sop, (BlockClass)51, DUMMY_SOP)
+models/sop/qwen3_6_27b_dense/dummy_sop.cuh  → the node kind + op ids as named constants
 ```
 
 with `s.stage[0].func = (FuncType)112;`. Because `sop_gate_test` and
-`libtapid_py.so` both link `tests/qwen27b_ops/` **and** `tests/qwen27b_sops/`, the
+`libtapid_py.so` both link `models/workerop/qwen3_6_27b_dense/` **and** `models/sop/qwen3_6_27b_dense/`, the
 body resolves in both. This is exactly the shape the GDN SOP uses: `gdn_sop.cu`
 declares seven stages whose bodies (`RmsNorm`, `GdnInputProj`, `GdnConvSiLU`,
 `GdnScanPrep`, `GdnScan`, `GdnGateNorm`, `OutProjAccum`) all live in
-`tests/qwen27b_ops/`.
+`models/workerop/qwen3_6_27b_dense/`.
 
 Then either add a `kCases[]` row (`sdev`) or drop a
-`python/tapid/bench/cases/dummy.py` (`pdev`, no recompile).
+`tests/st/models/pipeline_cases/dummy.py` (`pdev`, no recompile).
 
 ---
 
@@ -364,29 +406,32 @@ Then either add a `kCases[]` row (`sdev`) or drop a
 ```
 ./scripts/kdev.sh [--clean] [--real] [--goldens] [--list] [kernel...]
   │
-  ├─ 1. goldens: if golden/<tier>/ is missing (or --goldens)
-  │     python3 scripts/gen_golden.py --tier <tier> --out golden
+  ├─ 1. goldens: if tests/golden/<tier>/ is missing (or --goldens)
+  │     python3 scripts/gen_golden.py --tier <tier> --out tests/golden
   │       → tapid.phase5b.golden_cases.generate()  (torch, deterministic)
-  │       → golden/<tier>/<case>.tapidgold
+  │       → tests/golden/<tier>/<case>.tapidgold
   │
   ├─ 2. make qwen27b-kernel-test ARCH=$ARCH
   │     → $(QWEN27B_KERNEL_TEST_TARGET) = build/qwen27b_kernel_test
   │       objects, flagless set, one nvcc -c each (parallelisable with -j):
-  │         build/%.o : src/%.cu            (all of src/, incl. sops_builtin.cu)
-  │         build/%.o : src/kernels/%.cu
-  │         build/%.o : src/tapid/%.cu      (tapid_runtime, tapid_layer_shape only)
-  │         build/%.o : tests/qwen27b_ops/%.cu
+  │         build/%.o : src/%.cu                       (all of src/)
+  │         build/%.o : models/sop/common/%.cu          (builtin_sops.cu — folded
+  │                                                       into CU_SRCS, same automatic
+  │                                                       membership it had at src/sops_builtin.cu)
+  │         build/%.o : models/workerop/common/%.cu
+  │         build/%.o : src/core/host_side/%.cu  (tapid_runtime, tapid_layer_shape only)
+  │         build/%.o : models/workerop/$(MODEL)/%.cu
   │         build/%.o : tests/%.cu          (qwen27b_kernel_test.o)
   │       device link:  nvcc -rdc=true -dlink <objs> -o build/qwen27b_kernel_test_dlink.o
   │       host link:    nvcc <objs> build/qwen27b_kernel_test_dlink.o -o build/qwen27b_kernel_test
   │
   └─ 3. CUDA_VISIBLE_DEVICES=$GPU timeout $TIMEOUT \
-          ./build/qwen27b_kernel_test --golden-dir golden/<tier> [kernel...]
+          ./build/qwen27b_kernel_test --golden-dir tests/golden/<tier> [kernel...]
 ```
 
 `NONE_LIB_OBJS` pulls in the whole daemon library even though the runner never
 starts a daemon. That is not waste — `registries.cu`, `func_registry`, and
-`src/kernels/expert_ffn.cu` are needed for `InitRegistries()` and for the Tier-1
+`models/workerop/common/expert_ffn.cu` are needed for `InitRegistries()` and for the in-tree
 ops (`GateUpSwiGLU` is tested through `kdev` without any developer TU at all). It
 does mean a compile error anywhere in the scheduler breaks `kdev` too.
 
@@ -395,27 +440,28 @@ does mean a compile error anywhere in the scheduler breaks `kdev` too.
 ```
 ./scripts/sdev.sh [--clean] [--list] [case...]
   │
-  ├─ 1. bash tests/sdk_boundary_lint.sh --extra-dropin-dir tests/qwen27b_sops
-  │       reject PRIVATE_CORE regex over tests/qwen27b_sops/*.{cu,cuh}
+  ├─ 1. bash tests/ut/source_contracts/sdk_boundary_lint.sh --extra-dropin-dir models/sop/$MODEL
+  │       reject PRIVATE_CORE regex over models/sop/$MODEL/*.{cu,cuh}
   │       reject tapid/runtime_api.cuh | tapid/pipeline.cuh
   │       (+ the Step-6 drop-in checks, + public-header self-containment if nvcc exists)
   │
-  ├─ 2. make sop-gate-test ARCH=$ARCH
+  ├─ 2. make sop-gate-test ARCH=$ARCH MODEL=$MODEL
   │     → build/sop_gate_test, object set `sopdev`
   │       nvcc -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 -c → build/o-sopdev/*.o
-  │       sources: SOP_TEST_LIB_CU_SRCS (src/*.cu minus main/tapid_main/sops_builtin)
-  │              + src/kernels/*.cu + src/*.cpp
-  │              + tests/sop_gate_test.cu + tests/sop_test_sops.cu
-  │              + tests/qwen27b_sops/*.cu + tests/qwen27b_ops/*.cu
+  │       sources: SOP_TEST_LIB_CU_SRCS (CU_SRCS = CORE_SRCS + SOP_COMMON_SRCS,
+  │                minus main/tapid_main, minus models/sop/common/builtin_sops.cu)
+  │              + models/workerop/common/*.cu + src/*.cpp
+  │              + tests/st/models/sop_gate_test.cu + tests/st/core/sop_test_sops.cu
+  │              + models/sop/$(MODEL)/*.cu + models/workerop/$(MODEL)/*.cu
   │       device link + host link, same two-step LINK_SET recipe
   │
   └─ 3. timeout $TIMEOUT ./build/sop_gate_test $GPUS [case...]
 ```
 
-`sops_builtin.cu` is excluded on purpose: it registers `Legacy`/`TestA`/`TestB`,
-which `tests/sop_test_sops.cu` also registers. With the builtins out, the registrar
-path is the *only* source of SOPs in this binary, and a duplicate id is a hard
-failure at `InitRegistries()` rather than a silent shadow.
+`models/sop/common/builtin_sops.cu` is excluded on purpose: it registers
+`Legacy`/`TestA`/`TestB`, which `tests/st/core/sop_test_sops.cu` also registers. With the
+builtins out, the registrar path is the *only* source of SOPs in this binary, and
+a duplicate id is a hard failure at `InitRegistries()` rather than a silent shadow.
 
 ### 5.3 `pdev.sh`
 
@@ -426,8 +472,8 @@ failure at `InitRegistries()` rather than a silent shadow.
   │     → build/libtapid_py.so, object set `pyshim`
   │       nvcc -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 \
   │            -Xcompiler -fPIC -c → build/o-pyshim/*.o
-  │       sources: identical to sop_gate_test's, MINUS tests/sop_gate_test.cu,
-  │                PLUS src/tapid/pyshim.cu
+  │       sources: identical to sop_gate_test's, MINUS tests/st/models/sop_gate_test.cu,
+  │                PLUS src/core/host_side/pyshim.cu
   │       device link (NOT optional under -rdc=true — without it every cross-TU
   │         __device__ reference is unresolved at dlopen and ctypes reports a
   │         bare OSError with no hint):
@@ -439,8 +485,10 @@ failure at `InitRegistries()` rather than a silent shadow.
           timeout $TIMEOUT python3 -u -m tapid.bench --gpus <csv> [case...]
 ```
 
-`src/tapid/pyshim.cu` lives under `src/tapid/`, which `CU_SRCS := $(wildcard
-src/*.cu)` does **not** match. It therefore cannot leak into any other target.
+`src/core/host_side/pyshim.cu` is filtered out of `CORE_HOST_SIDE_SRCS` by name
+(alongside `tapid_runtime.cu` and `tapid_layer_shape.cu`), so it never lands in
+`CU_SRCS` / `CORE_SRCS`. It therefore cannot leak into any other target — only
+`PYSHIM_SRCS` names it explicitly.
 
 ---
 
@@ -453,7 +501,7 @@ main()
  ├─ parse --list / --golden-dir / kernel selectors
  ├─ tapid::InitRegistries()          ← uploads descriptors + Tier-2 body table
  └─ for each selected kKernels[] row:
-      LoadGoldenCase("golden/<tier>/<name>.tapidgold")
+      LoadGoldenCase("tests/golden/<tier>/<name>.tapidgold")
       M = in[0].rows,  K = in[0].cols,  N = expected.cols     ← shapes from the golden
       cudaMalloc + H2D for each in_names[i] / wt_names[i]
       output seeded from `sink_initial` if present, else memset 0
@@ -558,8 +606,9 @@ python -m tapid.bench --gpus 0 [case...]
  │    tapid_abi_sizes(NULL,0) → count; then fill                ← no CUDA touched
  │    build Step / ProgramSection / SetProgramPayload ctypes types FROM those caps
  │    validate() → sizeof mismatch raises at import, not at set_program
- ├─ discover(abi)
- │    import every module under tapid/bench/cases/, call build(abi), collect Case[]
+ ├─ discover(abi, cases_dir)
+ │    load cases_dir as the pipeline_cases package (default tests/st/models/pipeline_cases/),
+ │    import every module in it, call build(abi), collect Case[]
  │    duplicate case names across modules → TapidError
  └─ for each selected Case:                       ← ONE SESSION PER CASE
       open_session_for(case, gpus, abi, synthetic)
@@ -619,7 +668,7 @@ python -m tapid.bench --gpus 0 [case...]
 |---|:--:|:--:|:--:|
 | `REGISTER_*` static-init → `RegistryList()` | ✅ | ✅ | ✅ |
 | `InitRegistries()` device table upload | ✅ | ✅ (per device) | ✅ (per device) |
-| `WorkerBodyFor()` / Tier-2 fallback table | ✅ | ✅ | ✅ |
+| `WorkerBodyFor()` / registered body table | ✅ | ✅ | ✅ |
 | `TileCtx` construction | hand-built literal | `BuildTileCtx` in the worker | `BuildTileCtx` in the worker |
 | `SopFor(node_kind)` | ❌ | ✅ | ✅ |
 | Tile strategy (`Uniform` / `REGISTER_TILE_STRATEGY`) | ❌ | ✅ | ✅ |
@@ -638,12 +687,12 @@ python -m tapid.bench --gpus 0 [case...]
 
 ## 8. The Python API, precisely
 
-Two layers: a flat C ABI in `src/tapid/pyshim.cu`, and a thin typed wrapper in
+Two layers: a flat C ABI in `src/core/host_side/pyshim.cu`, and a thin typed wrapper in
 `python/tapid/bench/`. The shim is a **boundary, not a second runtime** — every
 entry forwards to `HostScheduler` and adds only what ctypes cannot express (error
 strings instead of exceptions, integer status instead of `bool`/`optional`).
 
-This is **not** the tapid IPC service (`src/ipc_server.cu`). A client that only
+This is **not** the tapid IPC service (`src/core/host_side/ipc_server.cu`). A client that only
 needs submit/fetch over a socket should use `python/tapid/client.py` against
 `tapid start`. The in-process shim exists because **a socket cannot carry a device
 pointer**, and `BindExpertPool` takes one.
@@ -754,15 +803,16 @@ Session(...)  →  setup(): torch alloc + fill + bind_expert_pool  →  launch()
 
 ### 9.1 A standalone WorkerOP test (`kdev`)
 
-1. `tests/qwen27b_ops/<your>.cu` — copy `example_workerop.cu`. Public
-   `tapid/*.cuh` + `models/qwen27b_contract.cuh` only.
-2. Pick an op id: a free `FuncType` under `MAX_WORKER_OP` (256) that is not in the
-   `FuncType` enum (0..10), not `24`, and not in the contract's `64..77`/`127`
-   range. Prefer adding a named constant to `models/qwen27b_contract.cuh` for a
-   real model op; a scratch id in a companion header is fine for a private one.
+1. `models/workerop/qwen3_6_27b_dense/<your>.cu` — copy `example_workerop.cu`. Public
+   `tapid/*.cuh` + `models/model_assembly/qwen3_6_27b_dense/model_spec.cuh` only.
+2. Pick a free `FuncType` under `MAX_WORKER_OP` (256). IDs `0..63` are the
+   common/test range: `common_op` in `models/workerop/common/op_ids.cuh` owns `0..6`, `8`, `9`;
+   the SOP fixture owns `StageTag=7` and `ResidualAdd=24`. Model IDs start at
+   `64`; add their named constants to `models/model_assembly/qwen3_6_27b_dense/model_spec.cuh`. Avoid its
+   allocations and other linked test IDs; keep private test names in a companion header.
 3. Golden: add `python/tapid/phase5b/cases_dev/<your>.py` (auto-discovered), then
    `./scripts/kdev.sh --goldens` — or hand-write the `.tapidgold`.
-4. One row in `kKernels[]` (`tests/qwen27b_kernel_test.cu`), binding golden tensor
+4. One row in `kKernels[]` (`tests/ut/models/qwen27b_kernel_test.cu`), binding golden tensor
    names to `ctx.in(i)` / `ctx.weight(i)` and naming the expected tensor.
 5. `./scripts/kdev.sh <name>`.
 
@@ -774,15 +824,15 @@ launch reserves — `0` means exactly what `omni_entry` will give you.
 ### 9.2 An SOP whose bodies live in the SOP TU (`sdev`)
 
 Use this when the stages are specific to this SOP and nothing else will call them.
-`tests/qwen27b_sops/example_sop.cu` is the template.
+`models/sop/qwen3_6_27b_dense/example_sop.cu` is the template.
 
-1. `tests/qwen27b_sops/<your>.cu` — the bodies, their `KernelDescriptor`s, the
+1. `models/sop/qwen3_6_27b_dense/<your>.cu` — the bodies, their `KernelDescriptor`s, the
    `SOP`, and `REGISTER_WORKER_OP` × n + `REGISTER_SOP`.
-2. `tests/qwen27b_sops/<your>.cuh` — the node kind and op ids as named constants,
+2. `models/sop/qwen3_6_27b_dense/<your>.cuh` — the node kind and op ids as named constants,
    so the case row references a symbol instead of a magic number. Keyspace: node
    kind `< MAX_BLOCK_CLASS` (64), avoiding `1..8` (`sop_test_sops.cu`), `33..40`
    (contract nodes), `41` (`gdn_prefill_e2e`), `50` (`example_sop`).
-3. `#include "qwen27b_sops/<your>.cuh"` at the top of `tests/sop_gate_test.cu`.
+3. `#include "models/sop/qwen3_6_27b_dense/<your>.cuh"` at the top of `tests/st/models/sop_gate_test.cu`.
 4. One `SopCase{}` row in `kCases[]`.
 5. `./scripts/sdev.sh <case>`.
 
@@ -791,14 +841,14 @@ output needs `1`. Declared demand is charged against `N_WORK_SLABS` (=4 here) at
 load time; over-declaring makes `set_program` reject the program, which is the
 intended failure mode rather than a silent one.
 
-### 9.3 An SOP whose bodies live under `qwen27b_ops/` (`sdev` **and** `pdev`)
+### 9.3 An SOP whose bodies live under `models/workerop/qwen3_6_27b_dense/` (`sdev` **and** `pdev`)
 
 Use this when a body is a real model kernel that `kdev` also benches in isolation —
 the GDN SOP is exactly this shape.
 
-1. Write each body as in §9.1, under `tests/qwen27b_ops/`, registered against a
+1. Write each body as in §9.1, under `models/workerop/qwen3_6_27b_dense/`, registered against a
    contract op id.
-2. `tests/qwen27b_sops/<your>_sop.cu` includes `models/qwen27b_contract.cuh` and
+2. `models/sop/qwen3_6_27b_dense/<your>_sop.cu` includes `models/model_assembly/qwen3_6_27b_dense/model_spec.cuh` and
    names those op ids in `stage[i].func`. It registers only the `SOP` (and any
    `REGISTER_TILE_STRATEGY` it needs) — the bodies are already registered by their
    own TUs.
@@ -837,7 +887,7 @@ ElementwiseOracle([](double x) { return 2.0 * x + 5.0; }),
 ```
 
 For (c), load the case through a function-local `static` so the file is read once,
-and use `models/golden_loader.cuh` — it is header-only, host-only, and makes no
+and use `tests/common/golden_loader.cuh` — it is header-only, host-only, and makes no
 CUDA calls. Pair it with a `setup` that stages the *same* golden's weights, so
 input, weights and expectation all come from one PyTorch run.
 
@@ -847,7 +897,7 @@ registrars.
 
 ### 9.5 A Python / PyTorch `pdev` oracle
 
-Drop one file under `python/tapid/bench/cases/` exporting `build(abi) ->
+Drop one file under `tests/st/models/pipeline_cases/` exporting `build(abi) ->
 list[Case]`. **No Makefile edit and no recompile**, as long as the SOP TU is
 already linked into `libtapid_py.so`.
 
@@ -911,7 +961,7 @@ The gates are nested: `kdev` ⊂ `sdev` ≈ `pdev`. Read a result set as a bisec
 
 Some failures are not localizations at all:
 
-* `[SKIP] … no golden at golden/tiny/<name>.tapidgold` — run
+* `[SKIP] … no golden at tests/golden/tiny/<name>.tapidgold` — run
   `./scripts/kdev.sh --goldens`.
 * `body returned false or is NOT REGISTERED` — the `REGISTER_WORKER_OP` id and the
   `kKernels[]` row disagree, or your body's precondition guard rejected the tile.
@@ -939,11 +989,11 @@ Some failures are not localizations at all:
   `build/` directory created before that landed: those objects have no `.d` beside
   them, so nothing knows they are stale.
 * **The boundary lint runs only under `sdev.sh`, and only over
-  `tests/qwen27b_sops/`.** `tests/qwen27b_ops/` claims the same boundary in its
+  `models/sop/qwen3_6_27b_dense/`.** `models/workerop/qwen3_6_27b_dense/` claims the same boundary in its
   file headers, and `make sdk-boundary-lint` also only covers the sops directory.
   Lint the ops directory by hand:
   ```bash
-  bash tests/sdk_boundary_lint.sh --extra-dropin-dir tests/qwen27b_ops
+  bash tests/ut/source_contracts/sdk_boundary_lint.sh --extra-dropin-dir models/workerop/qwen3_6_27b_dense
   ```
 * **The lint greps raw content**, not `#include` lines. Spelling a private header's
   filename inside a comment fails the gate.
@@ -951,7 +1001,7 @@ Some failures are not localizations at all:
   `tapid/worker_op.cuh` now includes `<cstdio>` itself (line 21), and the lint's
   step-8 self-containment check compiles every public header as a lone TU to keep
   it that way. The stale `#include <cstdio>` and its "remove it once #70 is
-  merged" comment have been deleted from `tests/qwen27b_ops/rmsnorm_workerop.cu`,
+  merged" comment have been deleted from `models/workerop/qwen3_6_27b_dense/rmsnorm_workerop.cu`,
   so a copied WorkerOP TU needs no `<cstdio>` of its own.
 * **`kdev` shared memory.** The default reservation is
   `EXPERT_FFN_MAX_SMEM_BYTES` — what `omni_entry` reserves, not the device maximum.
@@ -974,26 +1024,26 @@ Some failures are not localizations at all:
 | Path | Role |
 |---|---|
 | `scripts/kdev.sh` / `sdev.sh` / `pdev.sh` | the three loops |
-| `scripts/gen_golden.py` | PyTorch → `golden/<tier>/*.tapidgold` |
+| `scripts/gen_golden.py` | PyTorch → `tests/golden/<tier>/*.tapidgold` |
 | `scripts/run_gates.sh` | the broader gate sweep, not one of the three loops |
-| `tests/qwen27b_ops/*.cu` | WorkerOP bodies + descriptors (developer surface) |
-| `tests/qwen27b_sops/*.{cu,cuh}` | SOP descriptors, tile strategies, node-kind ids |
-| `tests/qwen27b_kernel_test.cu` | `kdev` runner + `kKernels[]` |
-| `tests/sop_gate_test.cu` | `sdev` runner + `kCases[]` |
-| `tests/sop_test_sops.cu` | Step-3 gate SOPs (`sop_a/b/fullbar/ffn/residual`, …) |
-| `tests/sdk_boundary_lint.sh` | public-header-only boundary gate |
-| `src/tapid/pyshim.cu` | the flat C ABI `libtapid_py.so` exposes |
+| `models/workerop/qwen3_6_27b_dense/*.cu` | WorkerOP bodies + descriptors (developer surface) |
+| `models/sop/qwen3_6_27b_dense/*.{cu,cuh}` | SOP descriptors, tile strategies, node-kind ids |
+| `tests/ut/models/qwen27b_kernel_test.cu` | `kdev` runner + `kKernels[]` |
+| `tests/st/models/sop_gate_test.cu` | `sdev` runner + `kCases[]` |
+| `tests/st/core/sop_test_sops.cu` | Step-3 gate SOPs (`sop_a/b/fullbar/ffn/residual`, …) |
+| `tests/ut/source_contracts/sdk_boundary_lint.sh` | public-header-only boundary gate |
+| `src/core/host_side/pyshim.cu` | the flat C ABI `libtapid_py.so` exposes |
 | `python/tapid/bench/abi.py` | ctypes mirror, validated against the `.so` at import |
 | `python/tapid/bench/session.py` | `Session`: lifecycle, bind, submit, fetch |
 | `python/tapid/bench/pipeline.py` | node list → `SetProgramPayload` |
 | `python/tapid/bench/case.py` | `Case` dataclass + `compare()` |
 | `python/tapid/bench/runner.py` | discovery, session-per-case, reporting |
-| `python/tapid/bench/cases/*.py` | `pdev` cases (drop-in, no rebuild) |
+| `tests/st/models/pipeline_cases/*.py` | `pdev` cases (drop-in, no rebuild) |
 | `python/tapid/phase5b/cases_dev/*.py` | golden generators (drop-in) |
 | `include/tapid/worker_op.cuh` | `TileCtx`, `KernelDescriptor`, `REGISTER_WORKER_OP` |
 | `include/tapid/sop.cuh` | `SOP`, `REGISTER_SOP`, `REGISTER_TILE_STRATEGY` |
 | `include/tapid/registry.cuh` | `Registrar`, `RegistryList()`, `InitRegistries()` |
-| `include/models/qwen27b_contract.cuh` | frozen op/node ids, dims, descriptors |
-| `include/models/golden_loader.cuh` | host-only `.tapidgold` reader |
+| `models/model_assembly/qwen3_6_27b_dense/model_spec.cuh` | frozen op/node ids, dims, descriptors |
+| `tests/common/golden_loader.cuh` | host-only `.tapidgold` reader |
 | `docs/tasks/vLLM_Qwen3-6-27B/HOWTO_run_kernels.md` | the task-oriented companion |
 | `docs/superpowers/specs/2026-08-11-python-pipeline-scaffold-design.md` | why the shim exists |
