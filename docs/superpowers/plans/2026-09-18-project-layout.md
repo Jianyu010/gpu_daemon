@@ -317,9 +317,9 @@ tests/          → 不受限（测的就是内部）
 
 ### Phase 7 — 文档
 
-- [ ] **7.1** `docs/PATH_MIGRATION.md`：由 `git diff --name-status -M ed3d279..HEAD` 生成的 old → new 全表。历史文档（milestone / superpowers / results）不改，以此表为准。
-- [ ] **7.2** 重写 `README.md` 的 "File Structure" 与 "Build/Tests" 两节、`scripts/README.md` 的源码→二进制矩阵、各 `models/*/README.md`（一段话：放什么、怎么加一个新 op/SOP/模型）。
-- [ ] **7.3** commit → push。
+- [x] **7.1** `docs/PATH_MIGRATION.md`：由 `git diff --name-status -M ed3d279..HEAD` 生成的 old → new 全表。历史文档（milestone / superpowers / results）不改，以此表为准。
+- [x] **7.2** 重写 `README.md` 的 "File Structure" 与 "Build/Tests" 两节、`scripts/README.md` 的源码→二进制矩阵、各 `models/*/README.md`（一段话：放什么、怎么加一个新 op/SOP/模型）。补 `tools/README.md`、`tests/README.md`。
+- [x] **7.3** commit → push。
 
 ### Phase 8 — 验收
 
@@ -352,16 +352,19 @@ tests/          → 不受限（测的就是内部）
 
 每个步骤完成（commit + 验证）后立即在此追加一行，不等整段做完。`VERIFY` 标签对应节点上的一次编译门禁运行；判据见 `2026-09-18-project-layout-baseline.md`。
 
-**当前状态（09-20 02:00，交接给下一个 agent）**：
+**当前状态（09-20 09:45，Phase 7 完成，待开 PR）**：
 
-- **分支**：`refactor/project-layout`（worktree `.worktrees/project-layout`），已 rebase 到 dev `47b828e`，HEAD `2f40971`，已推 origin。旧头备份在本地分支 `backup/layout-pre-rebase`。
-- **已完成并验证**：Phase 0/1/1b/1c、Checkpoint A、Phase 2（core）、3（models）、4（tests ut/st + golden）、5（scripts/benchmark + real_weights + prefill 进 models）、6（pipeline cases、python 单测、qwen27b 角色常量进 models、pytest 接入 run_gates）。每个 Phase 都过了节点编译门禁（最后一次 `p6fix`：33/33 ok、25+ 项契约全 PASS、pytest 8 failed/166 passed 且 8 个失败 = deselect 名单）。
-- **Checkpoint B（代码冻结于 `f046612`，Phase 7 仅改文档）**：
-  - 4 卡 `run_gates` 全量 **head ALL GATES PASS（20/20）**，base（dev 47b828e）同样通过；phase3 15/0、phase4 40/40、ipc head 29/0（base 26/0，head 多 3 例来自 #174 的新用例）；`tapid_test` 自检两侧 err=0。
-  - 1 卡真权重 E2E A/B（4/32/64/1024 tok，各 2 轮）：**bit-identical across every cell: True**；中位数 head 0.1121/0.4173/0.8003/6.675 s vs base 0.1126/0.4191/0.8023/6.680 s（持平或略快）。
-  - `sdev.sh example` PASS。**`pdev.sh example` 当时 FAIL**（`ModuleNotFoundError: No module named 'models'`）→ 已定位并修复（`2f40971`：pdev.sh 的 PYTHONPATH 加仓库根，并加单测 `tests/ut/python/test_pdev_case_imports.py`，旧写法会让该测试 FAIL）；`kdev.sh rmsnorm` 当时 rc=130（SIGINT，非断言失败）。两者在 `2f40971` 上用 1 卡重跑：**kdev rmsnorm PASS**（max_rel 2.78e-07）、**pdev example PASS**，即三个开发循环全绿。
-- **剩余工作**：① Phase 7 文档收尾：子代理因限流中断，已完成的部分（`docs/PATH_MIGRATION.md` 431 行、`README.md`、`scripts/README.md`）**被 `2f40971` 一并提交了**（控制者 `git add -A` 时扫进去的，不是单独 commit），**需要复核这三个文件的正确性**（PATH_MIGRATION 的分组与 TSV 对照、README 里每个路径 `test -e`）；未做的是 7.4（`models/README.md`、`models/{workerop,sop,model_assembly}/README.md`、`tests/README.md`、`tools/README.md`）与 7.5 残留检查。工作树当前干净。② Phase 7 完成后确认 `git diff --stat f046612..HEAD` 只有文档 + 那个 pdev 修复，否则 Checkpoint B 要重跑对应部分；④ 开 PR（squash，body 结尾 `🤖 Generated with [Claude Code](https://claude.com/claude-code)`），合入后提醒在途分支用 `scripts/migrate/relayout.py` + 各 TSV（p2_core→p6_python 顺序）rebase，全部落地后删 `scripts/migrate/`。
-- **节点注意**：GPU 一律 `gpu run`，不要 `gpu reserve`；冻结工作树 `/data/…/layout-ckB`（head）与 dev 47b828e 的 base 工作树已建好，A/B 用 `ab_layout.sh`（按目录布局自动选 sweep 路径）；旧 `golden/real/*` 在搬家后不再被 gitignore，`git clean -fd` 会删，编译门禁脚本已在 clean 前先 `cp -an` 到 `tests/golden/real/`。
+- **分支**：`refactor/project-layout`（worktree `.worktrees/project-layout`），已 rebase 到 dev `47b828e`，HEAD `70768ee`。旧头备份在本地分支 `backup/layout-pre-rebase`。
+- **已完成并验证**：Phase 0/1/1b/1c、Checkpoint A、Phase 2（core）、3（models）、4（tests ut/st + golden）、5（scripts/benchmark + real_weights + prefill 进 models）、6（pipeline cases、python 单测、qwen27b 角色常量进 models、pytest 接入 run_gates）、**7（文档）**。每个 Phase 都过了节点编译门禁（最后一次 `p6fix`：33/33 ok、25+ 项契约全 PASS、pytest 8 failed/166 passed 且 8 个失败 = deselect 名单）。
+- **Checkpoint B（代码冻结于 `f046612`）**：4 卡 `run_gates` 全量 head ALL GATES PASS（20/20）+ base 同样通过；phase3 15/0、phase4 40/40、ipc head 29/0；`tapid_test` 自检两侧 err=0；1 卡真权重 E2E 四种 token 数 **bit-identical across every cell: True**；`kdev`/`sdev`/`pdev` 三个开发循环各一例 PASS（pdev 首轮的 PYTHONPATH 回归已由 `2f40971` 修复并加回归测试）。
+- **Phase 7 收尾（本次）**：
+  - 复核 `2f40971` 扫进的三份文档：`docs/PATH_MIGRATION.md` 分组与 TSV / `git diff --name-status -M` 逐条核对（doc 正确，TSV 的少数 old-path 是 per-phase 中间态，非缺陷）；`README.md` / `scripts/README.md` 里每个路径 `test -e`。
+  - 修复文档缺陷：`scripts/README.md` 6 处残留旧路径（`models/golden_loader.cuh`→`tests/common/golden_loader.cuh`、`kernels/op_ids.cuh`→`models/workerop/common/op_ids.cuh`）与 pyshim `-D` 集描述（补 `-DTAPID_TEST_TOKEN_BUFFERS=2`）；`README.md` 两处 `doc/`→`docs/` 断链。
+  - 7.4 新建 `models/{,workerop,sop,model_assembly}/README.md`、`tests/README.md`、`tools/README.md`。
+  - 7.5 残留检查揪出 `examples/` 未搬到 `docs/examples/`（计划 §2/§3.2/§6.5 明确要搬，P4 漏了）→ `ebbd2c2` 纯改名（不参与构建，无 target 引用），并把 `phase1c6_node_ids_contract.sh` 的扫描路径指向新位置。本地 `core_model_boundary.sh` / `sdk_boundary_lint.sh --self-test` / `phase1c6_node_ids_contract.sh` 均 PASS。
+  - `git diff --stat f046612..HEAD` = 文档 + pdev 修复（`2f40971`）+ `examples/` 纯改名（`ebbd2c2`，不参与构建，无需重跑 Checkpoint B）。
+- **剩余**：开 PR（squash，body 结尾 `🤖 Generated with [Claude Code](https://claude.com/claude-code)`）；合入后提醒在途分支用 `scripts/migrate/relayout.py` + 各 TSV（p2_core→p6_python 顺序）rebase，全部落地后删 `scripts/migrate/`。
+- **节点注意**：GPU 一律 `gpu run`，不要 `gpu reserve`；旧 `golden/real/*` 在搬家后不再被 gitignore，`git clean -fd` 会删，编译门禁脚本已在 clean 前先 `cp -an` 到 `tests/golden/real/`。
 
 | 日期 | 步骤 | commit | 验证 | 备注 |
 |---|---|---|---|---|
@@ -403,3 +406,6 @@ tests/          → 不受限（测的就是内部）
 | 09-20 | **Checkpoint B 主体通过** | head f046612 vs base 47b828e | 4 卡：head **ALL GATES PASS 20/20**（movement 25/0/1 blocked、coord 16 例、含新 `test-python-unit`），base 亦全过；phase3 15/0、phase4 40/40、ipc head 29/0 vs base 26/0（#174 新增用例）；`tapid_test` 两侧 err=0。1 卡 E2E：**bit-identical across every cell: True**，中位数 0.1121/0.4173/0.8003/6.675 s vs base 0.1126/0.4191/0.8023/6.680 s | `sdev example` PASS；`pdev example` FAIL（见下行）；`kdev rmsnorm` rc=130（SIGINT，非断言失败，重跑中） |
 | 09-20 | pdev PYTHONPATH 修复 | 2f40971 | 本地 `make test-python-unit` 160 passed；新增 `test_pdev_case_imports.py`，对旧写法注入验证 FAIL | Phase 6 后 pipeline case import `models.*`，而 pdev.sh 只导出 `<repo>/python` → 每个 case `ModuleNotFoundError: No module named 'models'`。这是 Checkpoint B 抓到的唯一真实回归 |
 | 09-20 | 开发循环重跑 ✅ | 2f40971（节点 layout-ckB 已 checkout 到此） | 1 卡 `gpu run`：`kdev.sh rmsnorm` rc=0（`[PASS] rmsnorm [golden] max_abs=7.15e-07 max_rel=2.78e-07`）、`pdev.sh example` rc=0（ALL PASS 1/0）；`sdev.sh example` 在主轮已 PASS | 首轮 kdev rc=130 未复现（瞬时 SIGINT）。**注意**：Phase 7 已完成的三个文档文件被 2f40971 一并提交，需要复核 |
+| 09-20 | Phase 7 复核 + 7.4/7.5 | — | 本地 `core_model_boundary.sh` / `sdk_boundary_lint.sh --self-test` / `phase1c6_node_ids_contract.sh` 全 PASS；PATH_MIGRATION 与 `git diff --name-status -M 47b828e..HEAD` 逐条核对（247+3 ren / 12 hand-paired / 21 new / 9 del 全吻合）；README/scripts/README 每路径 `test -e` | 复核结论：三份提交文档正确（TSV 少数 old-path 是 per-phase 中间态，非缺陷）。修复 `scripts/README.md` 6 处旧路径 + pyshim `-D` 描述、`README.md` 2 处 `doc/`→`docs/` 断链。新建 6 个 README（models/{,workerop,sop,model_assembly}、tests、tools） |
+| 09-20 | 7.5 残留：examples → docs/examples | ebbd2c2 | 本地三 lint PASS；`examples/` 无任何 target 引用（不参与构建） | 计划 §2/§3.2/§6.5 明确要搬、P4 漏搬。纯 `git mv`，`phase1c6_node_ids_contract.sh` 扫描路径指向 `docs/examples`。无需重跑 Checkpoint B |
+| 09-20 | Phase 7 文档收尾 | 70768ee | 同上的本地 lint + 路径核对 | `git diff --stat f046612..HEAD` = 文档 + pdev 修复 + examples 纯改名；待开 PR |
