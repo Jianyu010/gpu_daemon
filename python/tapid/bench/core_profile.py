@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Mapping
 
 
-CORE_PROFILE_SCHEMA_VERSION = 4
+CORE_PROFILE_SCHEMA_VERSION = 5
 
 ISSUER_PHASE_NAMES = (
     "source_poll", "sink_claim", "scoreboard_claim", "plan_and_bind",
@@ -180,6 +180,8 @@ def make_core_profile_type(layout: CoreProfileLayout):
             ("col_ready_ns", (ctypes.c_uint64 * layout.max_completion_col_groups)
                              * layout.max_pipeline_stages),
             ("stage_ready_ns", ctypes.c_uint64 * layout.max_pipeline_stages),
+            ("first_job_start_ns", ctypes.c_uint64),
+            ("last_job_end_ns", ctypes.c_uint64),
             ("last_visit_ns", ctypes.c_uint64),
             ("peak_active_workers", ctypes.c_uint32),
             ("_pad", ctypes.c_uint32),
@@ -322,6 +324,8 @@ def _scoreboard_summary(profile) -> list:
             "scoreboard_index": i,
             "peak_active_workers": int(getattr(sb, "peak_active_workers", 0)),
             "last_visit_ns": int(getattr(sb, "last_visit_ns", 0)),
+            "first_job_start_ns": int(getattr(sb, "first_job_start_ns", 0)),
+            "last_job_end_ns": int(getattr(sb, "last_job_end_ns", 0)),
         })
     return out
 

@@ -86,7 +86,8 @@ def _synthetic_profile():
         ),
         workers=[NS(op=[op0, op1], states=states0),
                  NS(op=[op1, op1], states=states1)],
-        scoreboards=[NS(peak_active_workers=4, last_visit_ns=1500)],
+        scoreboards=[NS(peak_active_workers=4, last_visit_ns=1500,
+                        first_job_start_ns=1100, last_job_end_ns=1900)],
         events=NS(index=1, dropped=2, records=[NS(
             clock_ns=1500, duration_ns=7, subject_id=4, stage=0xffff,
             type=0, detail=0,
@@ -137,6 +138,8 @@ def test_profile_dict_is_sparse_named_and_json_native(tmp_path):
     assert report["worker"]["ops"]["dense"]["mnk_estimate"] == 4096
     assert report["issuer"]["functions"]["dense"]["issue_rate_jobs_s"] == 20_000_000
     assert report["events"]["dropped"] == 2
+    assert report["scoreboards"][0]["first_job_start_ns"] == 1100
+    assert report["scoreboards"][0]["last_job_end_ns"] == 1900
     assert json.loads(json.dumps(report))["tokens"] == 4
     assert "TAPID core profile" in format_profile_summary(report)
     out = tmp_path / "profile.json"

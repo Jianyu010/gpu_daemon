@@ -155,6 +155,8 @@ TRACE_EVENT_NAMES = {
     12: "StampComplete",
     13: "SbwDetect",
     14: "StampStart",
+    15: "FirstJobStart",
+    16: "LastJobEnd",
 }
 
 

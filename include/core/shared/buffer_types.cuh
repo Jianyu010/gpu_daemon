@@ -371,6 +371,12 @@ enum class TraceEvent : uint8_t {
     StampComplete,
     SbwDetect,
     StampStart,
+    // Issue #172 PR1: per-scoreboard-epoch worker markers, emitted once by the
+    // completing worker CTA. clock_ns carries the STORED first/last worker event
+    // timestamp (from CoreScoreboardProfile), not the emit-site clock, so the
+    // record sits in the same globaltimer domain as StampComplete/ParkPublish.
+    FirstJobStart,
+    LastJobEnd,
 };
 
 struct IssueTraceRecord {

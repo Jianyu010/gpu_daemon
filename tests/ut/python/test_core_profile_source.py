@@ -126,3 +126,31 @@ def test_worker_profile_covers_graph_acquisition_body_and_retirement():
     assert "switch (job.sb->stage_directive[job.stage_idx].dep)" in worker
     assert "profile_idle_poll" in worker
     assert "Align every lane to the measured dispatch boundary" not in worker
+
+
+def test_issue172_epoch_worker_trace_is_guarded_and_emitted():
+    buf = (ROOT / "include/core/shared/buffer_types.cuh").read_text(encoding="utf-8")
+    profile = (ROOT / "include/core/shared/core_profile.cuh").read_text(encoding="utf-8")
+    scheduler = (ROOT / "src/core/device_side/daemon/scheduler_daemons.cu").read_text(encoding="utf-8")
+    worker = (ROOT / "src/core/device_side/worker/workers.cu").read_text(encoding="utf-8")
+    abi = (ROOT / "python/tapid/bench/abi.py").read_text(encoding="utf-8")
+
+    for name in ("FirstJobStart", "LastJobEnd"):
+        assert name in buf, f"trace name {name} missing from TraceEvent"
+        assert name in abi, f"trace name {name} missing from TRACE_EVENT_NAMES"
+
+    for field in ("first_job_start_ns", "last_job_end_ns"):
+        assert field in profile, f"{field} missing from CoreScoreboardProfile"
+        assert field in scheduler, f"{field} reset/emit missing from scheduler"
+        assert field in worker, f"{field} CAS/max missing from workers.cu"
+
+    assert "EmitEpochWorkerTrace" in scheduler
+    assert "atomicCAS" in worker
+    assert "InitScoreboard" in scheduler
+
+    # The epoch markers must not leak into production ScoreBoard/Job ABI: the
+    # fields live only behind the TAPID_TEST_CORE_PROFILE guard in the sidecar.
+    core_guard = profile.index("#ifdef TAPID_TEST_CORE_PROFILE")
+    assert core_guard != -1
+    assert profile.index("first_job_start_ns") > core_guard
+    assert profile.index("last_job_end_ns") > core_guard
