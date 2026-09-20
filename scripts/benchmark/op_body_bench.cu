@@ -55,8 +55,12 @@
 namespace obb {
 
 using AU64 = cuda::atomic<uint64_t, cuda::thread_scope_device>;
+constexpr uint32_t kBenchmarkVersion = 1u;
 constexpr uint32_t kSmemBytes = (uint32_t)WORKER_OP_MAX_SMEM_BYTES;
 constexpr uint32_t kStride = (uint32_t)TOKEN_COL_CAP;
+constexpr uint32_t kWorkerBlockX = 16u;
+constexpr uint32_t kWorkerBlockY = 16u;
+constexpr uint32_t kRngSeed = 20260914u;
 
 struct Plan {
     FuncType op;
@@ -253,7 +257,7 @@ int main(int argc, char** argv)
     uint32_t max_rows = 1u;
     for (const auto& sh : shapes_s) max_rows = std::max(max_rows, (uint32_t)std::stoul(sh));
 
-    std::mt19937 rng(20260914u);
+    std::mt19937 rng(kRngSeed);
     std::uniform_real_distribution<float> ux(-1.0f, 1.0f);
     std::uniform_real_distribution<float> uw(-0.05f, 0.05f);
 
@@ -280,7 +284,17 @@ int main(int argc, char** argv)
     float* d_out = nullptr;
     CU_OK(cudaMalloc(&d_out, act_elems * sizeof(float)));
 
-    std::printf("csv,label,op,round,rows,cols,jobs,us_job_med,stage_ms,wall_ms,failed\n");
+    std::printf("meta,benchmark_version,%u\n", kBenchmarkVersion);
+    std::printf("meta,registered_shared_memory_bytes,%u\n", kSmemBytes);
+    std::printf("meta,worker_cta_geometry,%ux%u\n", kWorkerBlockX, kWorkerBlockY);
+    std::printf("meta,requested_ctas,%u\n", W);
+    std::printf("meta,warmup_ms,%u\n", warm_ms);
+    std::printf("meta,window_ms,%u\n", window_ms);
+    std::printf("meta,rounds,%u\n", rounds);
+    std::printf("meta,rng_seed,%u\n", kRngSeed);
+    std::printf("csv,label,operation,round,rows_per_job,columns_per_job,jobs_per_stage,"
+                "active_ctas,median_us_per_job,stage_ms,wall_ms,aggregate_cta_seconds,"
+                "failures\n");
     struct Res { std::string op; uint32_t rows, cols, jobs; double us, stage, wall; };
     std::vector<Res> results;
     for (const auto& op_name : ops_s) {
@@ -326,7 +340,7 @@ int main(int argc, char** argv)
                 std::memset(done, 0, W * sizeof(uint64_t));
                 std::memset(span, 0, W * sizeof(uint64_t));
                 std::memset(failed, 0, W * sizeof(uint32_t));
-                const dim3 block(16, 16);
+                const dim3 block(kWorkerBlockX, kWorkerBlockY);
                 BodyKernel<<<W, block, kSmemBytes>>>(plan);
                 CU_OK(cudaGetLastError());
                 CU_OK(cudaDeviceSynchronize());
@@ -345,9 +359,10 @@ int main(int argc, char** argv)
                 }
                 mean = us.empty() ? 0.0 : mean / us.size();
                 const double stage = plan->jobs * mean / 1e3;
-                std::printf("csv,%s,%s,%u,%u,%u,%u,%.1f,%.2f,%.3f,%u\n", label.c_str(),
-                            spec->name, round, rows, cols, plan->jobs, Median(us), stage, wall,
-                            n_failed);
+                const double aggregate_cta_seconds = stage / 1e3;
+                std::printf("csv,%s,%s,%u,%u,%u,%u,%u,%.1f,%.2f,%.3f,%.9f,%u\n",
+                            label.c_str(), spec->name, round, rows, cols, plan->jobs, active,
+                            Median(us), stage, wall, aggregate_cta_seconds, n_failed);
                 std::fflush(stdout);
                 results.push_back(Res{spec->name, rows, cols, plan->jobs, Median(us), stage, wall});
             }
