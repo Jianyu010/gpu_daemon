@@ -27,6 +27,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <cuda/atomic>
@@ -41,6 +42,7 @@
 #include "tapid/registry.cuh"
 #include "tapid/worker_op.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
+#include "op_body_catalog.cuh"
 
 #define CU_OK(call)                                                            \
     do {                                                                       \
@@ -165,33 +167,6 @@ void BodyKernel(const Plan* p)
     }
 }
 
-struct OpSpec {
-    const char* name;
-    FuncType op;
-    uint8_t n_in, n_wt;
-    uint32_t K, N;
-    uint32_t weight_stride;
-    uint32_t wt_rows[3], wt_cols[3];   // weight shapes [K, cols]
-};
-
-constexpr uint32_t H = qwen27b::kHidden;
-constexpr uint32_t I = qwen27b::kIntermediate;
-constexpr uint32_t QKVZ = qwen27b::kLinQkvDim + qwen27b::kLinVDim;
-constexpr uint32_t BA = qwen27b::kLinValueHeads * 2u;
-constexpr uint32_t QG = 2u * qwen27b::kQDim;
-
-const OpSpec kOps[] = {
-    {"gate_up", common_op::GateUpSwiGLU, 1, 2, H, I, I, {H, H, 0}, {I, I, 0}},
-    {"down_accum", qwen27b::op::DownAccum, 2, 1, I, H, H, {I, 0, 0}, {H, 0, 0}},
-    {"gdn_input_proj", qwen27b::op::GdnInputProj, 1, 2, H, QKVZ + BA, 0, {H, H, 0}, {QKVZ, BA, 0}},
-    {"out_proj_accum", qwen27b::op::OutProjAccum, 2, 1, qwen27b::kLinVDim, H, H,
-     {qwen27b::kLinVDim, 0, 0}, {H, 0, 0}},
-    {"qkv_proj", qwen27b::op::QkvProj, 1, 3, H, QG + 2u * qwen27b::kKVDim, 0,
-     {H, H, H}, {QG, qwen27b::kKVDim, qwen27b::kKVDim}},
-    {"fa_out_proj_accum", qwen27b::op::FaOutProjAccum, 2, 1, qwen27b::kQDim, H, H,
-     {qwen27b::kQDim, 0, 0}, {H, 0, 0}},
-};
-
 std::vector<std::string> Split(const std::string& s)
 {
     std::vector<std::string> out;
@@ -225,6 +200,7 @@ int main(int argc, char** argv)
     std::vector<std::string> ops_s{"gate_up", "down_accum"};
     std::vector<std::string> shapes_s{"4x256", "32x128"};   // rows x cols per job
     std::string label = "lib";
+    bool list_ops = false;
     for (int a = 1; a < argc; a++) {
         const std::string k = argv[a];
         auto val = [&]() { return a + 1 < argc ? std::string(argv[++a]) : std::string(); };
@@ -235,10 +211,63 @@ int main(int argc, char** argv)
         else if (k == "--rounds") rounds = (uint32_t)std::stoul(val());
         else if (k == "--window-ms") window_ms = (uint32_t)std::stoul(val());
         else if (k == "--label") label = val();
+        else if (k == "--list-ops") list_ops = true;
         else {
-            std::printf("usage: op_body_bench [--ops gate_up,down_accum,gdn_input_proj,"
-                        "out_proj_accum,qkv_proj,fa_out_proj_accum]\n"
-                        "  [--shapes 4x256,32x128] [--ctas 80] [--rounds 3] [--label L]\n");
+            std::printf("usage: op_body_bench [--ops gate_up,down_accum,...] "
+                        "[--shapes 4x256,32x128]\n"
+                        "  [--ctas 80] [--rounds 3] [--window-ms 1200] [--label L] "
+                        "[--list-ops]\n");
+            return 2;
+        }
+    }
+
+    // --list-ops reports the catalog's legal shape rules and exits before any
+    // CUDA device initialization, so it runs on CPU-only hosts.
+    if (list_ops) {
+        std::printf("%-18s %-14s %2s %2s %8s %8s %6s %6s %s\n",
+                    "operation", "kind", "in", "wt", "K", "N", "maxrow", "align",
+                    "constraint");
+        for (uint32_t i = 0u; i < kOpCount; i++) {
+            const OpEntry& e = kOpCatalog[i];
+            const char* cstr = e.full_width ? "full-row"
+                               : (e.row_beg_zero ? "row_beg=0" : "");
+            std::printf("%-18s %-14s %2u %2u %8u %8u %6u %6u %s\n",
+                        e.name, KindName(e.kind), (unsigned)e.n_in, (unsigned)e.n_wt,
+                        e.K, e.N, e.max_rows, e.col_align, cstr);
+        }
+        return 0;
+    }
+
+    // Resolve and validate every requested op and shape before touching CUDA.
+    std::vector<const OpEntry*> entries;
+    for (const auto& op_name : ops_s) {
+        const OpEntry* e = LookupOp(op_name.c_str());
+        if (e == nullptr) { std::printf("unknown op %s\n", op_name.c_str()); return 2; }
+        entries.push_back(e);
+    }
+    std::vector<std::pair<uint32_t, uint32_t>> shapes;
+    for (const auto& sh : shapes_s) {
+        uint32_t rows = 0u, cols = 0u;
+        if (!ParseShape(sh.c_str(), &rows, &cols)) {
+            std::printf("malformed shape %s (expected ROWSxCOLS)\n", sh.c_str());
+            return 2;
+        }
+        shapes.push_back({rows, cols});
+    }
+    for (const OpEntry* e : entries) {
+        for (const auto& rc : shapes) {
+            const char* why = ValidateShape(*e, rc.first, rc.second);
+            if (why != nullptr) {
+                std::printf("invalid shape %ux%u for %s: %s\n",
+                            rc.first, rc.second, e->name, why);
+                return 2;
+            }
+        }
+    }
+    // Non-GEMM fixture allocation/execution lands in the next slice (Task 3).
+    for (const OpEntry* e : entries) {
+        if (e->kind != FixtureKind::Gemm) {
+            std::printf("%s fixture is not yet implemented\n", e->name);
             return 2;
         }
     }
@@ -255,7 +284,7 @@ int main(int argc, char** argv)
 
     // One stage's worth of rows: the largest shape's rows (jobs of one row group).
     uint32_t max_rows = 1u;
-    for (const auto& sh : shapes_s) max_rows = std::max(max_rows, (uint32_t)std::stoul(sh));
+    for (const auto& rc : shapes) max_rows = std::max(max_rows, rc.first);
 
     std::mt19937 rng(kRngSeed);
     std::uniform_real_distribution<float> ux(-1.0f, 1.0f);
@@ -297,10 +326,7 @@ int main(int argc, char** argv)
                 "failures\n");
     struct Res { std::string op; uint32_t rows, cols, jobs; double us, stage, wall; };
     std::vector<Res> results;
-    for (const auto& op_name : ops_s) {
-        const OpSpec* spec = nullptr;
-        for (const auto& o : kOps) if (op_name == o.name) spec = &o;
-        if (spec == nullptr) { std::printf("unknown op %s\n", op_name.c_str()); return 2; }
+    for (const OpEntry* spec : entries) {
         std::vector<__nv_bfloat16*> d_wt(spec->n_wt, nullptr);
         for (uint32_t w = 0; w < spec->n_wt; w++) {
             const size_t n = (size_t)spec->wt_rows[w] * spec->wt_cols[w];
@@ -310,9 +336,9 @@ int main(int argc, char** argv)
             CU_OK(cudaMemcpy(d_wt[w], hw.data(), n * sizeof(__nv_bfloat16), cudaMemcpyHostToDevice));
         }
         for (uint32_t round = 0; round < rounds; round++) {
-            for (const auto& sh : shapes_s) {
-                const uint32_t rows = (uint32_t)std::stoul(sh);
-                const uint32_t cols = (uint32_t)std::stoul(sh.substr(sh.find('x') + 1));
+            for (const auto& rc : shapes) {
+                const uint32_t rows = rc.first;
+                const uint32_t cols = rc.second;
                 std::memset(plan, 0, sizeof(Plan));
                 plan->op = spec->op;
                 plan->R = rows;
@@ -373,9 +399,9 @@ int main(int argc, char** argv)
     std::printf("%-18s %5s %5s %5s %9s %9s %8s\n", "op", "rows", "cols", "jobs", "us/job",
                 "stage_ms", "wall_ms");
     for (const auto& op_name : ops_s) {
-        for (const auto& sh : shapes_s) {
-            const uint32_t rows = (uint32_t)std::stoul(sh);
-            const uint32_t cols = (uint32_t)std::stoul(sh.substr(sh.find('x') + 1));
+        for (const auto& rc : shapes) {
+            const uint32_t rows = rc.first;
+            const uint32_t cols = rc.second;
             std::vector<double> u, st, wa;
             uint32_t jobs = 0u;
             for (const auto& r : results) {
