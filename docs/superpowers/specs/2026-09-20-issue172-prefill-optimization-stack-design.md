@@ -38,15 +38,21 @@ accepted if it regresses the thin/small-batch path.
 | Order | Branch | Pull-request base | Deliverable |
 |---:|---|---|---|
 | 1 | `codex/issue-172-profile-non-gemm` | `vllm_qwen3-6-27B_dev` | Non-GEMM body and critical-path profiling |
-| 2 | `codex/issue-172-staged-gemm` | branch 1 | Rebased and re-tuned staged GEMM |
-| 3 | `codex/issue-172-non-gemm-tiling` | branch 2 | Pointwise batching and reduction-width tiling |
-| 4 | `codex/issue-172-issuer-handoff` | branch 3 | Evidence-driven handoff/gap reduction |
-| 5 | `codex/issue-172-gdn-chunked-scan` | branch 4 | Algorithmic GDN scan parallelism |
-| 6 | `codex/issue-172-remove-legacy-tiling` | branch 5 | Legacy tile-strategy-plane removal |
+| 2 | `codex/issue-172-non-gemm-tiling` | branch 1 | Pointwise batching and reduction-width tiling |
+| 3 | `codex/issue-172-issuer-handoff` | branch 2 | Evidence-driven handoff/gap reduction |
+| 4 | `codex/issue-172-gdn-chunked-scan` | branch 3 | Algorithmic GDN scan parallelism |
+| 5 | `codex/issue-172-remove-legacy-tiling` | branch 4 | Legacy tile-strategy-plane removal |
 
 Every branch is pushed before the next one is created. Each PR description must
 state its base branch, the preceding PR, measured scope, and whether it changes
 numeric accumulation order.
+
+The staged GEMM work from issue #171 is owned by another developer and is not a
+dependency of branches 1--5. Do not duplicate or cherry-pick that work. Once its
+PR has merged, create a separate integration checkpoint on top of the then-current
+stack, rerun the GEMM body benchmark, regenerate the GEMM crossover table, and
+resolve any overlap in `qwen_tiling.cuh`. Its absence does not block non-GEMM or
+scheduler work.
 
 ## PR 1: non-GEMM profiling
 
@@ -79,12 +85,18 @@ This PR adds measurement capability and tests only. It does not change productio
 tiling, WorkerOP arithmetic, or scheduling policy. That keeps the baseline usable
 by every later PR.
 
-## PR 2: staged 128x128 GEMM
+Another agent is concurrently producing the multi-batch throughput baseline and
+may add Markdown and Python artifacts to the original checkout. PR 1 must not edit
+or copy partially written versions. At PR 1 closeout, inspect the completed files,
+review their diff, run their tests, and include all stable throughput-baseline
+artifacts in this PR.
 
-Rebase the software-pipelined staged GEMM from issue #171 onto the post-#175
-dynamic-tiling bodies. Preserve the thin path. Re-measure body costs and replace
-the staged entries in the Qwen cost table so the thin/staged crossover is selected
-from current L20X data.
+## External checkpoint: staged 128x128 GEMM
+
+Issue #171's owner will rebase the software-pipelined staged GEMM onto the
+post-#175 dynamic-tiling bodies. This stack does not implement it. After that PR
+merges, re-measure body costs and replace the staged entries in the Qwen cost
+table so the thin/staged crossover is selected from current L20X data.
 
 The implementation must resolve the current 40 KiB worker shared-memory contract
 against the earlier 56 KiB design. Increasing the contract is allowed only with
@@ -94,7 +106,7 @@ register count, active CTAs, and any descriptor-bound changes.
 FMA order remains unchanged in this PR. Tensor Core, TF32, and reduced-precision
 accumulation are follow-up work because they require an explicit tolerance.
 
-## PR 3: non-GEMM tiling
+## PR 2: non-GEMM tiling
 
 This PR has two production changes backed by PR 1 measurements:
 
@@ -113,7 +125,7 @@ graph-build time.
 `gdn_scan` is explicitly excluded because changing its column width does not
 increase its 48-heavy-tile parallelism.
 
-## PR 4: issuer handoff
+## PR 3: issuer handoff
 
 Use the trace points added or exposed by PR 1 to identify the dominant part of:
 
@@ -128,7 +140,7 @@ and SBW park/promotion. Each hypothesis gets an isolated A/B test.
 The expected benefit is primarily at 4--64 tokens. This PR must not claim to
 solve the 1024--10000 token gap.
 
-## PR 5: chunked GDN scan
+## PR 4: chunked GDN scan
 
 Introduce sequence chunks so more than the fixed 48 value-head jobs can carry the
 heavy scan work. The design must define chunk input state, chunk output state,
@@ -139,7 +151,7 @@ contract. Bit identity remains preferred; if impossible, a tolerance is agreed
 and recorded before implementation. The unchunked path remains available until
 the new path passes full-model and boundary-shape validation.
 
-## PR 6: remove the legacy tile-strategy plane
+## PR 5: remove the legacy tile-strategy plane
 
 Remove the old `REGISTER_TILE_STRATEGY` path only after all production and
 compatibility consumers use `SopTiling`/`StageTilingFn`. Migrate host graph
