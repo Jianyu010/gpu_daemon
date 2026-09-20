@@ -6,7 +6,7 @@ benchmark. It does not claim a speedup or change production numeric ordering.
 
 ## Reproduction
 
-- Checkout: `codex/issue-172-profile-non-gemm`, commit `8dc0a7c`
+- Checkout: `codex/issue-172-profile-non-gemm`, commit `efe3d09`
 - GPU: one NVIDIA L20X, `sm_89`; CUDA 13.0
 - Raw run: `gpu run --gpus 1 --wait 60m --timeout 30m`
 - Binary: `build/op_body_bench`, built with `ARCH=sm_89`
@@ -64,6 +64,12 @@ records. The raw reports, including full trace records, remain on `gpu_node`
 under `/data/ljy/issue172-profile/e2e/`; the checked-in compact summary is
 `2026-09-20-issue172-e2e-profile-summary.json` (SHA-256
 `0232c4f3ba777c0d7037b4dad3051280dbca9e669020506ce34e86b7dc87e5e3`).
+
+After the lineage-correlation fix, a fresh 4-token aggregate smoke capture
+also produced 129 rows, 128 complete rows, one terminal incomplete row, and
+zero dropped trace records. Its raw report is retained at
+`/data/ljy/issue172-profile/e2e/latest-lineage/`; the profile library SHA-256
+was `f3e6088389087fcf8faf1c20cac93fa9aad9bd81ec5bcdf1807529e118197852`.
 
 | tokens | off wall (s) | aggregate wall (s) | aggregate/off | complete rows | total rows |
 |---:|---:|---:|---:|---:|---:|
