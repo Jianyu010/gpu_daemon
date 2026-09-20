@@ -80,41 +80,37 @@ def test_all_analytic_cases_generate(tmp_path):
         assert any(k.startswith("expected") for k in case), f"{path} has no expected tensor"
 
 
-def test_gdn_scan_is_captured_not_reimplemented():
-    """The GDN recurrence must come from the pinned HF module, not a guess.
-
-    The guarantee is no longer "this raises" — the case now produces a real
-    golden. It is that the numbers come from Transformers' own scan function.
-    Two things pin that down: the module holds no scan implementation of its
-    own, and the emitted case carries the release it was captured from.
-    """
+@pytest.mark.skipif(
+    importlib.util.find_spec("transformers") is None,
+    reason="the optional GDN cross-check captures the installed Transformers module",
+)
+def test_gdn_transformers_capture_records_upstream_provenance():
+    """The optional HF cross-check must call upstream and identify its version."""
     from tapid.phase5b import golden_gdn
 
     src = inspect.getsource(golden_gdn)
     assert "chunk_gated_delta_rule" in src, "no longer names the function it captures"
-    # A local reimplementation would need the recurrence's own vocabulary.
     for tell in ("def torch_chunk", "cumsum", "delta_rule("):
         assert tell not in src, f"golden_gdn appears to implement the scan itself ({tell})"
 
-    assert golden_gdn.transformers_version_triple()[0] >= 4
+    case = golden_gdn.build_gdn_scan_case(TINY)
+    assert case["transformers_version"][0] >= 4
+    assert case["expected"].shape == (
+        TINY["rows"], TINY["lin_v_heads"] * TINY["lin_v_head_dim"]
+    )
+    assert case["g_beta"].shape == (TINY["rows"], 2 * TINY["lin_v_heads"])
 
 
-@pytest.mark.skipif(
-    importlib.util.find_spec("transformers") is None,
-    reason="gdn_scan is captured from the real module; no analytic fallback by design",
-)
-def test_gdn_scan_capture_is_reproducible(tmp_path):
+def test_gdn_scan_analytic_golden_is_reproducible(tmp_path):
     a = generate(str(tmp_path / "a"), tier="tiny", names=["gdn_scan"])
     b = generate(str(tmp_path / "b"), tier="tiny", names=["gdn_scan"])
     with open(a[0], "rb") as fa, open(b[0], "rb") as fb:
-        assert fa.read() == fb.read(), "gdn_scan capture is not byte-reproducible"
+        assert fa.read() == fb.read(), "analytic gdn_scan is not byte-reproducible"
 
     case = read_case(a[0])
-    # Provenance is part of the artifact: a golden whose reference moved must be
-    # identifiable without re-running the capture.
-    assert "transformers_version" in case
-    assert case["expected"].shape == (TINY["rows"], TINY["lin_v_heads"] * TINY["lin_v_head_dim"])
-    assert case["g_beta"].shape == (TINY["rows"], 2 * TINY["lin_v_heads"])
+    value_width = TINY["lin_v_heads"] * TINY["lin_v_head_dim"]
+    assert set(case) == {"x", "expected"}
+    assert case["expected"].shape == (TINY["rows"], 2 * value_width)
 
 
 # --- drop-in case discovery ------------------------------------------------

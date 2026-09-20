@@ -343,21 +343,11 @@ test-core-model-boundary:
 # python3 -m pytest over tests/ut/python (the Phase 6 destination of
 # python/tests/, alongside tests/ut/python/real_weights/ from Phase 5). No
 # PYTHONPATH: tests/ut/python/conftest.py puts <repo>/python and <repo> on
-# sys.path itself. --deselect lists exactly the currently-known pre-existing
-# failures below -- pre-existing on dev; fix separately, do not grow this
-# list without also filing/linking the bug that explains the new entry.
-PYTEST_PYTHON_UNIT_DESELECT := \
-	--deselect tests/ut/python/test_core_profile_source.py::test_jobissuer_profile_names_every_requested_phase_and_stall \
-	--deselect tests/ut/python/test_core_profile_source.py::test_sbw_profile_separates_promotion_completion_cleanup_and_idle_scans \
-	--deselect tests/ut/python/test_core_profile_source.py::test_worker_profile_covers_dequeue_body_retirement_and_starvation_states \
-	--deselect tests/ut/python/test_fa_denseweight_case.py::test_fa_sop_uses_denseweight_roles_and_separate_metadata_word \
-	--deselect tests/ut/python/test_gdn_sop_source.py::test_sdev_links_workerops_and_gdn_runners_have_four_work_slabs \
-	--deselect tests/ut/python/test_phase5b_golden.py::test_gdn_scan_capture_is_reproducible \
-	--deselect tests/ut/python/real_weights/test_qwen36_pp_benchmark.py::test_pyshim_concurrency_build_capacity_is_60_over_15 \
-	--deselect tests/ut/python/real_weights/test_qwen36_prefill.py::test_full_attention_uses_transformers_sigmoid_output_gate
+# sys.path itself. Keep every test active: a known failure needs a tracked fix,
+# not a permanent collection-time deselection.
 
 test-python-unit:
-	python3 -m pytest -q -p no:cacheprovider $(PYTEST_PYTHON_UNIT_DESELECT) tests/ut/python
+	python3 -m pytest -q -p no:cacheprovider tests/ut/python
 
 test-phase1c5-rowreduce-contract:
 	bash tests/ut/source_contracts/phase1c5_rowreduce_contract.sh

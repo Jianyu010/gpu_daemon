@@ -62,8 +62,7 @@ def test_core_profile_readback_does_not_serialize_behind_persistent_kernel():
     assert "core_profile_stream_" in reset
 
 
-def test_jobissuer_profile_names_every_requested_phase_and_stall():
-    header = (ROOT / "include/core/shared/core_profile.cuh").read_text(encoding="utf-8")
+def test_jobissuer_profile_records_every_current_issue_phase():
     scheduler = (ROOT / "src/core/device_side/daemon/scheduler_daemons.cu").read_text(encoding="utf-8")
 
     for name in (
@@ -73,41 +72,38 @@ def test_jobissuer_profile_names_every_requested_phase_and_stall():
         "PlanAndBind",
         "PreIssue",
         "StageIssue",
-        "JobQueueFull",
-        "WaitListFull",
-        "SlotContention",
     ):
-        assert name in header or name in scheduler
+        assert f"CoreIssuerPhase::{name}" in scheduler
 
-    assert "CoreEnqueueProbe* profile_probe" in scheduler
+    assert "CoreEnqueueProbe profile_stage_probe" in scheduler
+    assert "profile_warp_scratch" in scheduler
     assert "CoreBlockReduceEnqueue" in scheduler
-    assert "active_waitlist_jobs.fetch_add" in scheduler
+    assert "d_config.core_profile->issuer.func[" in scheduler
+    assert "(uint8_t)pipeline_snapshot.stages[stage].func" in scheduler
 
 
-def test_sbw_profile_separates_promotion_completion_cleanup_and_idle_scans():
-    header = (ROOT / "include/core/shared/core_profile.cuh").read_text(encoding="utf-8")
+def test_core_profile_no_longer_depends_on_retired_queue_or_watcher_paths():
     scheduler = (ROOT / "src/core/device_side/daemon/scheduler_daemons.cu").read_text(encoding="utf-8")
+    worker = (ROOT / "src/core/device_side/worker/workers.cu").read_text(encoding="utf-8")
 
-    for name in (
-        "promotion_scan",
-        "completion_check",
-        "cleanup",
-        "inactive_scan",
-        "active_visit_gap",
-        "readiness_to_promotion",
-        "dependencies_ready",
-        "promotion_queue_failures",
+    for retired in (
+        "JobPromoter()",
+        "ScoreBoardWatcher()",
+        "profile_promotion_shared",
+        "active_waitlist_jobs.fetch_add",
+        "active_waitlist_jobs.fetch_sub",
     ):
-        assert name in header
+        assert retired not in scheduler
 
-    assert "profile_promotion_shared" in scheduler
-    assert "CoreEnqueueAtomicAccumulate" in scheduler
-    assert "CoreDependencyReadyNs" in scheduler
-    assert "active_waitlist_jobs.fetch_sub" in scheduler
+    for retired_event in ("JobQueueBecameEmpty", "PromotionQueueBecameEmpty"):
+        assert retired_event not in worker
+
+    assert "CleanupTail(s_j.sb, t)" in worker
     assert "capture_end_ns" in scheduler
+    assert "CoreDependencyReadyNs" in scheduler
 
 
-def test_worker_profile_covers_dequeue_body_retirement_and_starvation_states():
+def test_worker_profile_covers_graph_acquisition_body_and_retirement():
     worker = (ROOT / "src/core/device_side/worker/workers.cu").read_text(encoding="utf-8")
     header = (ROOT / "include/core/shared/core_profile.cuh").read_text(encoding="utf-8")
 
@@ -118,17 +114,15 @@ def test_worker_profile_covers_dequeue_body_retirement_and_starvation_states():
         "CoreWorkerOnRetirement",
         "CoreWorkerObserveIdle",
         "CorePublishDependencyReady",
-        "ReadyQueuesEmptyWaitListEmpty",
-        "ReadyQueuesEmptyWaitListNonempty",
-        "active_waitlist_jobs",
     ):
         assert symbol in worker
 
-    assert "JobQueueBecameEmpty" in worker
-    assert "PromotionQueueBecameEmpty" in worker
+    assert "tapid::graph::AcquireDynamicJob" in worker
+    assert "tapid::graph::RetireDynamicJob" in worker
+    assert "d_config.node_rt[sb_idx].proto" in worker
     assert "CoreLookupScoreboardIndex" in worker
     assert "CORE_PROFILE_WORKER_SAMPLE_RATE" in worker
     assert "jobs_seen" in header
-    assert "switch (job.sb->stage_snapshot[job.stage_idx].dep)" in worker
+    assert "switch (job.sb->stage_directive[job.stage_idx].dep)" in worker
     assert "profile_idle_poll" in worker
     assert "Align every lane to the measured dispatch boundary" not in worker

@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 from models.model_assembly.qwen3_6_27b_dense import qwen27b as Q
@@ -60,17 +61,33 @@ def test_fa_golden_loader_accepts_numpy_without_torch(monkeypatch):
         fa._golden.cache_clear()
 
 
-def test_fa_sop_uses_denseweight_roles_and_separate_metadata_word():
+def test_fa_sop_packs_denseweight_roles_in_final_word_separate_from_metadata():
     root = Path(__file__).resolve().parents[3]
     source = (root / "models/sop/qwen3_6_27b_dense/fa_sop.cu").read_text(
         encoding="utf-8"
     )
+    params = (root / "include/core/shared/buffer_types.cuh").read_text(
+        encoding="utf-8"
+    )
+    weights = (root / "include/tapid/weights.cuh").read_text(encoding="utf-8")
 
     assert "s.weight_src = WeightSource::DenseWeight" in source
     assert "WeightSource::RoutedExpert" not in source
-    assert "params.extended.metadata" in source
-    assert "params.weights.weight_roles" in source
-    assert "params.gemm.split_k" not in source
+    assert "qwen27b::fa_e2e::EncodeParams(dims), n, k, 0u" in source
+    # GemmParams::split_k and DenseWeightParams::weight_roles are union views of
+    # the same final ABI word. The producer spelling may use either view; the
+    # decoder contract below requires the semantic DenseWeight view.
+    role_writes = re.findall(
+        r"s\.stage\[\d+\]\.params\.(?:weights\.weight_roles|gemm\.split_k)\s*=\s*"
+        r"tapid::PackDenseWeightRoles",
+        source,
+    )
+    assert len(role_writes) == 4
+
+    extended = params[params.index("struct ExtendedGemmParams"):]
+    assert extended.index("uint32_t metadata") < extended.index("uint32_t weight_roles")
+    assert "weight_roles must remain the final KernelParams ABI word" in params
+    assert "s.params.weights.weight_roles >>" in weights
 
 
 def test_fa_fixture_registry_ids_do_not_collide_with_gdn_or_mlp():

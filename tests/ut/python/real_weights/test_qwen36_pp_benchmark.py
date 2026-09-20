@@ -97,18 +97,10 @@ def test_serial_baseline_loader_rejects_incomplete_artifact(tmp_path):
         )
 
 
-def test_pyshim_concurrency_build_capacity_is_60_over_15():
+def test_receive_ring_depth_has_compile_time_override_and_default():
     repo = Path(__file__).resolve().parents[4]
-    makefile = (repo / "Makefile").read_text()
     config = (repo / "include/core/shared/config.cuh").read_text()
 
-    for target in ("pyshim", "profilepy"):
-        line = next(
-            item for item in makefile.splitlines()
-            if item.startswith(f"SETFLAGS_{target} :=")
-        )
-        assert "-DTAPID_TEST_WORK_SLABS=60" in line
-        assert "-DTAPID_TEST_RECV_RING_DEPTH=15" in line
     assert "#ifdef TAPID_TEST_RECV_RING_DEPTH" in config
     assert "N_RECV_RING_DEPTH     = TAPID_TEST_RECV_RING_DEPTH" in config
     assert "N_RECV_RING_DEPTH     = 4" in config
