@@ -333,8 +333,16 @@ __device__ void InitDynamicBatch(
                             status = GraphInitStatus::ListCapacity;
                             break;
                         }
-                        if (src_beg < dst_end && dst_beg < src_end) ++deps;
-                    }
+                if (src_beg < dst_end && dst_beg < src_end) ++deps;
+            }
+            // A row-striped Sequence stage is still an ordered recurrence:
+            // publish chunk N+1 only after every column tile of chunk N has
+            // retired. The body-side sidecar is the state handoff, while this
+            // graph edge prevents all workers from parking on later chunks.
+            if (StageDirectiveShape(current.stage) == StageShape::Sequence &&
+                current.stage.dep != StageDependency::FullBarrier && dst != 0u) {
+                ++deps;
+            }
                     inst.lists[current.list_base + dst].deps.store(
                         deps, cuda::memory_order_relaxed);
                 }

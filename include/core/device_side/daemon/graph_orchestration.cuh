@@ -164,6 +164,22 @@ __host__ __device__ inline bool RetireDynamicJob(
     if (previous + 1u == source.jobs_expected) {
         DynamicFrontierClearList(graph.frontier, job.list_idx);
         const DynamicGroupState& current = graph.groups[job.group_idx];
+        DynamicListState* first_unlocked = nullptr;
+        // A row-striped Sequence stage is an ordered recurrence. Its next
+        // chunk has one extra dependency on this list, in addition to the
+        // normal previous-stage row overlap dependencies.
+        const uint32_t current_list = job.list_idx - current.list_base;
+        if (StageDirectiveShape(current.stage) == StageShape::Sequence &&
+            current.stage.dep != StageDependency::FullBarrier &&
+            current_list + 1u < current.list_count) {
+            const uint32_t successor_idx = job.list_idx + 1u;
+            DynamicListState& successor = graph.lists[successor_idx];
+            if (successor.deps.fetch_sub(1u, cuda::memory_order_acq_rel) == 1u &&
+                successor.jobs_expected != 0u) {
+                DynamicFrontierPublish(graph.frontier, successor_idx);
+                first_unlocked = &successor;
+            }
+        }
         uint32_t src_beg = 0u, src_end = 0u;
         if (next_idx < graph.n_groups &&
             StageListRows(current.shape, job.list_idx - current.list_base,
@@ -182,6 +198,7 @@ __host__ __device__ inline bool RetireDynamicJob(
                     successor.jobs_expected != 0u) {
                     DynamicFrontierPublish(graph.frontier,
                                            next.list_base + local);
+                    if (first_unlocked == nullptr) first_unlocked = &successor;
                 }
             }
         }

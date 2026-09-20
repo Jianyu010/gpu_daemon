@@ -1963,6 +1963,9 @@ __device__ void InitScoreboard(
 {
     if (t.linear_id == 0) {
         sb->epoch_id = epoch_id;
+        uint32_t next_generation = sb->execution_generation + 1u;
+        if (next_generation == 0u) next_generation = 1u;
+        sb->execution_generation = next_generation;
         sb->input = input;
         sb->output = output;
         for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;

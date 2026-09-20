@@ -7,6 +7,51 @@
 
 namespace qwen27b_sopdev {
 
+inline constexpr uint32_t kGdnScanChunkRows = 32u;
+inline constexpr uint32_t kGdnScanTileCols = 128u;
+
+// GDN's recurrence stays sequential within a row chunk; the body hands the
+// final [NV,DV,DK] state to the next chunk through the output slab tail. Keep
+// the largest production state within that physical tail and respect both
+// the list-group and stage-job envelopes.
+__host__ __device__ inline bool GdnScanTiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    if (out == nullptr || q.cols == 0u || q.shape != StageShape::Sequence)
+        return false;
+
+    constexpr uint64_t kMaxStateWords =
+        (uint64_t)qwen27b::kLinValueHeads *
+        qwen27b::kLinValueHeadDim * qwen27b::kLinKeyHeadDim +
+        qwen27b::kLinValueHeads;
+    const uint32_t tile_cols = q.cols < kGdnScanTileCols
+        ? q.cols : kGdnScanTileCols;
+    const uint32_t col_tiles = tapid::CeilDivU32(q.cols, tile_cols);
+    const uint32_t rows_for_lists =
+        tapid::CeilDivU32(q.rows, tapid::capacity::kListGroupCap);
+    const uint32_t jobs_per_row_budget =
+        col_tiles == 0u ? 0u : (uint32_t)MAX_JOBS_PER_STAGE / col_tiles;
+    const uint32_t rows_for_jobs =
+        jobs_per_row_budget == 0u
+            ? q.rows
+            : tapid::CeilDivU32(q.rows, jobs_per_row_budget);
+    uint32_t tile_rows = q.rows < kGdnScanChunkRows
+        ? q.rows : kGdnScanChunkRows;
+    if (tile_rows < rows_for_lists) tile_rows = rows_for_lists;
+    if (tile_rows < rows_for_jobs) tile_rows = rows_for_jobs;
+    if (tile_rows == 0u) tile_rows = 1u;
+
+    // The sidecar is addressed in bytes and must hold FP32 state even when
+    // the logical output storage is BF16. The fallback is a legal full-row
+    // plan for unusually wide/custom outputs that leave too little tail.
+    const uint64_t tail_elements =
+        q.cols < TOKEN_COL_CAP
+            ? (uint64_t)(TOKEN_COL_CAP - q.cols) * N_ROWS_BUFFER : 0u;
+    if (tail_elements < 2u * kMaxStateWords) tile_rows = q.rows;
+    *out = tapid::TileChoice{tile_rows, tile_cols};
+    return true;
+}
+
 // PR #169's D1 policy, retained explicitly for Qwen non-GEMM stages so the
 // Step-A A/B changes only GEMM-family geometry.
 __host__ __device__ inline bool D1Tiling(

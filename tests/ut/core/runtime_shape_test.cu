@@ -188,10 +188,14 @@ int main()
           !tapid::ResolveStageShape(
                StageShape::RowReduce, StageDependency::RowStripe,
                8u, 5120u, tapid::TileChoice{8u, 256u}).valid);
-    Check("Sequence rejects a partial-row choice",
-          !tapid::ResolveStageShape(
-               StageShape::Sequence, StageDependency::RowStripe,
-               81u, 5120u, tapid::TileChoice{80u, 128u}).valid);
+    const tapid::RuntimeStageShape chunked_sequence =
+        tapid::ResolveStageShape(
+            StageShape::Sequence, StageDependency::RowStripe,
+            81u, 5120u, tapid::TileChoice{80u, 128u});
+    Check("Sequence accepts row chunks in ordered row lists",
+          chunked_sequence.valid && chunked_sequence.row_tiles == 2u &&
+              chunked_sequence.lists_used == 2u &&
+              chunked_sequence.total_jobs == 80u);
     Check("row-tiled strategy rejects more than the list cap",
           !tapid::ResolveStageShape(
                StageShape::Uniform, StageDependency::RowStripe,

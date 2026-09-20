@@ -1,0 +1,49 @@
+{
+  "schema": "issue172.pr4_gdn_chunked_scan.v1",
+  "date": "2026-09-21",
+  "branch": "codex/issue-172-gdn-chunked-scan",
+  "base_branch": "codex/issue-172-issuer-handoff",
+  "cuda_arch": "sm_89",
+  "cuda": "13.0",
+  "profile_library_sha256": "a16da28be375d49c9179966298dfcbade799643fd78a4c8aa3af5f752fa5a0e2",
+  "local_tests": {
+    "python": {"passed": 182, "skipped": 7},
+    "core_model_boundary": "PASS",
+    "diff_check": "PASS"
+  },
+  "gpu_tests": {
+    "runtime_shape": "PASS",
+    "graph_builder": "PASS",
+    "graph_runtime": {"passed": 8, "failed": 0},
+    "qwen27b_kernel": {"passed": 15, "failed": 0, "skipped": 0},
+    "core_profile": "PASS",
+    "gdn_sdev_fp32": {"passed": 1, "failed": 0, "max_abs_err": 2.98e-8},
+    "gdn_pdev_fp32": {"passed": 1, "failed": 0, "max_abs_err": 2.98e-8},
+    "gdn_pdev_bf16": {"passed": 1, "failed": 0, "max_abs_err": 1.186e-3}
+  },
+  "profile_e2e": [
+    {
+      "tokens": 4,
+      "reports": 4,
+      "correctness_passed": 4,
+      "aggregate_reports": 2,
+      "trace_records": 781,
+      "trace_dropped": 0,
+      "trace_wrapped": false,
+      "gdn_scan_jobs": 4608,
+      "raw_dir": "/data/ljy/issue172-profile/e2e/pr4-debug-tmux"
+    },
+    {
+      "tokens": 64,
+      "reports": 2,
+      "correctness_passed": 2,
+      "aggregate_reports": 1,
+      "trace_records": 781,
+      "trace_dropped": 0,
+      "trace_wrapped": false,
+      "gdn_scan_jobs": 9216,
+      "raw_dir": "/data/ljy/issue172-profile/e2e/pr4-timeout"
+    }
+  ],
+  "performance_claim": "none"
+}

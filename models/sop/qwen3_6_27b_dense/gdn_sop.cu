@@ -129,7 +129,9 @@ constexpr SOP MakeGdnSop(
 
     s.stage[4].func = GdnScan;
     s.stage[4].shape = StageShape::Sequence;
-    s.stage[4].dep = StageDependency::FullBarrier;
+    // Row-striped lists are chained by the dynamic graph. The body still
+    // carries the exact recurrence state from one chunk to the next.
+    s.stage[4].dep = StageDependency::RowStripe;
     s.stage[4].params = GemmParamsFor(prepared, 2u * value, dims);
 
     s.stage[5].func = GdnGateNorm;
@@ -185,7 +187,7 @@ REGISTER_SOP(qwen27b_gdn_e2e_bf16,
     REGISTER_SOP_TILING(tag, kind,                                               \
         qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GdnInputTiling,                \
         qwen27b_sopdev::GdnConvTiling, qwen27b_sopdev::GdnScanPrepTiling,        \
-        qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GdnGateNormTiling,              \
+        qwen27b_sopdev::GdnScanTiling, qwen27b_sopdev::GdnGateNormTiling,         \
         qwen27b_sopdev::OutProjTiling)
 REGISTER_GDN_TILING(qwen27b_gdn_tiling, qwen27b::node::LinearMixer);
 REGISTER_GDN_TILING(qwen27b_gdn_bf16_tiling, qwen27b_sopdev::kGdnBf16NodeKind);

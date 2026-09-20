@@ -1031,6 +1031,10 @@ static_assert(TOKEN_COL_CAP <= UINT16_MAX,
 
 struct ScoreBoard {
     int32_t epoch_id;
+    // Per-SOP execution generation exposed to WorkerOP bodies that need a
+    // batch-local sidecar protocol. It is distinct from DataBlock::slot_epoch:
+    // one scoreboard may execute several stages against the same slab life.
+    uint32_t execution_generation{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_expected{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_published{0};
     cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished{0};

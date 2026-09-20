@@ -68,6 +68,9 @@ struct TileCtx {
     uint8_t  n_wt;
     uint8_t  transpose_b;
     uint8_t  stage_idx;
+    // Batch-local generation for body-owned sidecar protocols. Zero is the
+    // raw-ABI/default-context sentinel and is not a valid chunk generation.
+    uint32_t execution_generation;
     // Step 4.5: the executing device's logical id (public — a DeviceTag-style body may
     // stamp a device-distinct path tag so misroutes are never silently correct).
     uint32_t device_id;
@@ -441,6 +444,8 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.n_wt        = j.n_wt;
     ctx.transpose_b = j.transpose_b;
     ctx.stage_idx   = j.stage_idx;
+    ctx.execution_generation =
+        (j.sb != nullptr) ? j.sb->execution_generation : 0u;
     ctx.device_id   = d_config.self_device_id;
     ctx.params      = params;   // issue #33: body-visible stage parameter words
     ctx.tl          = t;
