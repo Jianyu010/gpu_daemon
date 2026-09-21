@@ -17,10 +17,8 @@ struct StageJobRect {
 };
 
 // RuntimeStageShape deliberately records both row_tiles (the tiling
-// strategy's row partition) and lists_used (the dependency layout). A
-// FullBarrier retains all row tiles and their jobs but collapses them into one
-// completion list; row-striped sequence stages retain one ordered list per
-// chunk so a body can carry a sequential state across chunks.
+// strategy's row partition) and lists_used (the dependency layout). FullBarrier retains all
+// row tiles and their jobs, but collapses them into one completion list.
 struct RuntimeStageShape {
     uint32_t rows;
     uint32_t cols;
@@ -59,16 +57,13 @@ __host__ __device__ constexpr RuntimeStageShape ResolveStageShape(
         return out;
     }
 
-    const bool invalid_reduction = shape == StageShape::RowReduce &&
-        (reduction_width == 0u
-             ? choice.tile_cols != cols
-             : (reduction_width > cols
-                    ? choice.tile_cols != cols
-                    : choice.tile_cols % reduction_width != 0u));
-    const bool invalid_sequence =
-        shape == StageShape::Sequence && choice.tile_rows > rows;
     if (choice.tile_rows == 0u || choice.tile_cols == 0u ||
-        invalid_reduction || invalid_sequence) {
+        (shape == StageShape::RowReduce &&
+         ((reduction_width == 0u && choice.tile_cols != cols) ||
+          (reduction_width != 0u &&
+           ((reduction_width > cols && choice.tile_cols != cols) ||
+            (reduction_width <= cols && choice.tile_cols % reduction_width != 0u))))) ||
+        (shape == StageShape::Sequence && choice.tile_rows != rows)) {
         return out;
     }
 
@@ -85,8 +80,9 @@ __host__ __device__ constexpr RuntimeStageShape ResolveStageShape(
         return RuntimeStageShape{};
     }
     out.total_jobs = (uint32_t)total;
-    out.lists_used = dep == StageDependency::FullBarrier
-        ? 1u : out.row_tiles;
+    out.lists_used =
+        (shape == StageShape::Sequence || dep == StageDependency::FullBarrier)
+            ? 1u : out.row_tiles;
     out.valid = true;
     return out;
 }

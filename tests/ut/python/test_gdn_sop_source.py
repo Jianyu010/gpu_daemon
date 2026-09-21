@@ -67,8 +67,7 @@ def test_gdn_sop_has_two_scratch_slabs_real_dependencies_and_test_fixture():
         assert f"qwen27b::role::{role}" in source
     assert "MakeGdnSop(qwen27b::gdn_e2e::kHidden" in source
     assert "REGISTER_SOP(qwen27b_gdn_e2e" in source
-    assert source.count("StageDependency::FullBarrier") >= 3
-    assert "s.stage[4].dep = StageDependency::RowStripe" in source
+    assert source.count("StageDependency::FullBarrier") >= 4
     assert source.count("StageDependency::RowStripe") >= 3
 
 

@@ -129,9 +129,7 @@ constexpr SOP MakeGdnSop(
 
     s.stage[4].func = GdnScan;
     s.stage[4].shape = StageShape::Sequence;
-    // Row-striped lists are chained by the dynamic graph. The body still
-    // carries the exact recurrence state from one chunk to the next.
-    s.stage[4].dep = StageDependency::RowStripe;
+    s.stage[4].dep = StageDependency::FullBarrier;
     s.stage[4].params = GemmParamsFor(prepared, 2u * value, dims);
 
     s.stage[5].func = GdnGateNorm;
