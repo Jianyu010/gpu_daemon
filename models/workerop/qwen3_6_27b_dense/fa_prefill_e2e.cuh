@@ -7,7 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "core/shared/buffer_types.cuh"
+#include "tapid/sop.cuh"
 
 namespace qwen27b::fa_e2e {
 
