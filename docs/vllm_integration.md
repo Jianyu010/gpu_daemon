@@ -165,3 +165,40 @@ Diagnosis so far (commits on tong493/lirx-pd-vllm `v2-e2e`):
   every padding bucket the scheduler can produce (or pin real batch shapes
   to warmed buckets). `_warm_tapid_kernels` already covers the door's own
   kernels — the gap is vLLM-side shape coverage.
+
+## Cloud bring-up pitfall log (2026-09-21, chronological)
+
+Each item: symptom -> root cause -> fix (commit).
+
+1. `variable.set_data incompatible tensor type` freeing decoder params ->
+   mm-shell nesting `language_model.model.layers.*` + DTensor subclass
+   params -> suffix-matched skeleton + `setattr` whole-param replacement
+   (ca36bad5c).
+2. `DenseWeight arena exceeds free device memory` -> freed 45.4 GiB sat in
+   the torch caching allocator -> `gc.collect()+torch.cuda.empty_cache()`
+   before bind.
+3. `decoder bundle must contain 768 keys, got 752` -> count formula ->
+   `sum(11 if full_attn else 12 per layer)` (ddaf29e).
+4. OOM inside profile_run's vision tower -> mm shell profiles dummy images
+   (unspecified modality defaults to 999 per prompt) ->
+   `limit_mm_per_prompt={"image":0,"video":0}` empties the encoder budget.
+5. `AssertionError: qkv_dim=10240 != 2*H*K + HV*V` in qwen_triton_warmup ->
+   those kernels are never invoked on the TAPID path -> early return for
+   Tapid* runners (cc8acc50d).
+6. set_program hung 600 s then "rejected" -> NOT a program rejection
+   (invalid programs are rejected in <1 s with stderr); the device ack never
+   arrived -> persistent kernel never went resident. Bisected with torch
+   ballast: 45 GiB OK, 50 GiB hang -> **residency fails below ~8 GiB free**.
+   Fix: `N_TOKEN_BUFFER` 15 -> 8, pools shrink ~9.3 GiB (a6f7547).
+7. Config change had no effect -> stale `TAPID_PY_LIB` env var pointed at
+   the old .so; run_e2e.sh honors it over the default path -> unset it and
+   `make clean` rebuild. Kernel-side owners must be told about the
+   N_TOKEN_BUFFER change.
+8. `ValueError: Free memory ... less than desired GPU memory utilization`
+   with a 1 GiB foreign process on the card -> auto-compute
+   gpu_memory_utilization from measured free memory (run_tapid_vllm.py).
+9. After the pool shrink the hang returned: the freed memory was eaten by
+   KV cache (free-at-arm = total x (1 - util) holds exactly) -> cap util at
+   `min(free/total - 0.01, 1 - 10 GiB/total)` ~ 0.874 so ~10 GiB stays free
+   at arm time.
+10. Post-prefill hang: see "Known issue" above.
