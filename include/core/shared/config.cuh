@@ -26,15 +26,27 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 
 // --- Worker / Thread layout ---
 // The persistent omni kernel consumes one CTA per SM at its current register
-// footprint. On gpu_l20 (92 SMs), 89 workers + 8 daemons deadlocks the Qwen GDN
-// FullBarrier path; even the exact-capacity 84 + 8 setting hangs in practice.
-// Keep four SMs of scheduling headroom: 80 workers + 8 daemons = 88 CTAs.
-// gpu_node's L20X reports 132 SMs, so this conservative count works there too.
+// footprint (omni_entry is REG:255 x 256 threads = 65,280 of the 65,536
+// register file, so exactly one CTA is resident per SM). The launch grid is
+// N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS and must stay strictly below the
+// device SM count, with at least N_OMNI_LAUNCH_SM_HEADROOM SMs left idle --
+// a grid that merely equals the SM count deadlocks the Qwen GDN FullBarrier
+// path rather than running.
+//
 // N_DAEMON_BLOCKS is 6: S5c removed the JobPromoter (workers take work off
 // the graph ready frontier) and S6 the ScoreBoardWatcher (the completing
 // worker CTA owns the ordered cleanup).
+//
+// THIS VALUE IS DEVICE-SPECIFIC AND IS NOT PORTABLE. 120 is sized for
+// gpu_node (1x L20X, 132 SMs): 120 + 6 = 126 CTAs, measured working, and
+// worth -11% to -33% end-to-end against 80. It does NOT fit gpu_l20
+// (2x L20, 92 SMs), where 126 CTAs exceed the SM count -- on that node this
+// constant must go back to 80 (80 + 6 = 86 CTAs). The residency guard in
+// DeviceAgent::LaunchKernels turns that mismatch into a fail-fast error
+// instead of a hang, so a wrong value is loud, not silent. Issue #184 tracks
+// deriving this from the device at runtime.
 static const size_t N_WORKERS_PER_DEVICE =
-    tapid::capacity::kWorkersPerDevice;   // 80 + 6 daemons = 86 (L20=92 SMs)
+    tapid::capacity::kWorkersPerDevice;   // 120 + 6 daemons = 126 (L20X=132 SMs)
 // Minimum number of SMs the omni_entry launch grid must leave idle.
 // DeviceAgent::LaunchKernels enforces grid <= occupancy-derived resident
 // capacity - this margin before the persistent kernel starts. Measured on
