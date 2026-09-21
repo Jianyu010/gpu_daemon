@@ -45,7 +45,7 @@ EXPECTED_REL_RMS = {
     32: 0.003859058477547916,
     64: 0.0042287608123476525,
     1024: 0.019233004852520413,
-    10000: 0.008811115,
+    10000: 0.008811115123328918,
 }
 
 # Relative tolerance on |measured - expected| / |expected| for the identity check.
