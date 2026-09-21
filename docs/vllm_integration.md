@@ -31,18 +31,61 @@ TAPID evolves; the only pinned surface is the pyshim ABI, which
    and speculative decoding are refused with explicit errors. Freeing the
    decoder weights means there is no vLLM fallback path either.
 
-## Build & run (cloud)
+## Build & run (cloud) — verified flow, 2026-09-21
+
+### 1. Environment (one-time)
 
 ```bash
-# 1. Build the pyshim library (in the TAPID repo; sm_80 = A100, sm_89 = L20X)
-cd $TAPID_REPO && make tapid-pyshim ARCH=sm_80
+git clone -b vllm_integration https://github.com/tong493/gpu_daemon
+git clone -b v2-e2e https://github.com/tong493/lirx-pd-vllm
 
-# 2. Launch vLLM against it (TAPID_REPO is REQUIRED, no default)
-cd $VLLM_REPO
-export TAPID_REPO=/path/to/gpu_daemon
-export CUDA_VISIBLE_DEVICES=0
-./run_e2e.sh --model /path/to/Qwen3.6-27B --max-model-len 2048 --max-tokens 1
+cd lirx-pd-vllm
+python -m venv .venv && source .venv/bin/activate
+# vLLM editable install so source edits take effect. Took ~90 min on the
+# cloud box; `pip install -v -e .` shows progress. The cloud image exports a
+# PIP_CONSTRAINT pointing at a nonexistent file — unset it first. Huawei
+# mirror is much faster than pypi.org there.
+(unset PIP_CONSTRAINT)
+pip config set global.index-url https://repo.huaweicloud.com/repository/pypi/simple
+pip config set global.trusted-host repo.huaweicloud.com
+pip install -e .
+```
+
+Model weights are expected at `/data/models/Qwen3.6-27B`.
+
+### 2. Build the TAPID pyshim library (A100 = sm_80)
+
+```bash
+cd ../gpu_daemon
+make -j32 tapid-pyshim ARCH=sm_80        # produces build/libtapid_py.so
+```
+
+If a `config.cuh` change was made but behavior is stale, see the pitfall log
+item 7: check `TAPID_PY_LIB` for a stale path and `make clean` first.
+
+### 3. Single-GPU functional check (1 of the 8 cards)
+
+```bash
+cd ../lirx-pd-vllm
+export TAPID_REPO=$PWD/../gpu_daemon     # REQUIRED, the script validates it
+export CUDA_VISIBLE_DEVICES=6
+./run_e2e.sh     --model /data/models/Qwen3.6-27B     --max-model-len 2048     --max-tokens 1     --prompt "The capital of France is"     --dump-tokens first_run.json
 #    Optional env: TAPID_PY_LIB (out-of-tree .so), TAPID_PYTHON, TAPID_TIMEOUT.
+```
+
+Measured: 2 min 44 s from command to the `TAPID prefill #1` log line
+(checkpoint load + 752-tensor conversion + ~53 GiB arena upload + set_program).
+The run then wedges in sampling (see "Known issue"); either Ctrl-C or wrap the
+whole command in `timeout -k 15 1800 ...` — the `door=` line is the result and
+is printed before the wedge.
+
+### 4. Prefill performance sweep
+
+```bash
+# One generate call per prompt = one fresh full prefill; read door= per line.
+for P in "short prompt ..." "long prompt ..."; do
+  ./run_e2e.sh --model /data/models/Qwen3.6-27B --max-model-len 2048       --max-tokens 1 --prompt "$P"
+done
 ```
 
 Sizing constraints (the runner validates them):
