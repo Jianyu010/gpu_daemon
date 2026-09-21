@@ -79,3 +79,58 @@ def test_trace_dict_reports_ring_wrap_status():
     assert trace["wrapped"] is True
     assert trace["overwritten_records"] == 4096
     assert trace["dropped"] == trace["overwritten_records"]
+
+
+def test_rel_rms_identity_exact_match_passes():
+    identity = profiler.rel_rms_identity_check(profiler.EXPECTED_REL_RMS[32], 32)
+    assert identity["has_expectation"] is True
+    assert identity["ok"] is True
+    assert abs(identity["relative_delta"]) <= profiler.REL_RMS_REL_TOLERANCE
+    assert profiler.rel_rms_policy(identity, "strict") == "pass"
+    assert profiler.rel_rms_policy(identity, "warn") == "pass"
+
+
+def test_rel_rms_identity_mismatch_fails_strict_and_warns_otherwise():
+    expected = profiler.EXPECTED_REL_RMS[64]
+    off = expected * (1 + 2 * profiler.REL_RMS_REL_TOLERANCE)
+    identity = profiler.rel_rms_identity_check(off, 64)
+    assert identity["has_expectation"] is True
+    assert identity["ok"] is False
+    assert profiler.rel_rms_policy(identity, "strict") == "fail"
+    assert profiler.rel_rms_policy(identity, "warn") == "warn"
+    assert profiler.rel_rms_policy(identity, "off") == "off"
+
+
+def test_rel_rms_identity_unknown_token_count_reports_no_expectation():
+    identity = profiler.rel_rms_identity_check(0.123, 12345)
+    assert identity["has_expectation"] is False
+    assert identity["expected"] is None
+    assert identity["ok"] is None
+    assert profiler.rel_rms_policy(identity, "strict") == "no_expectation"
+    assert profiler.rel_rms_policy(identity, "warn") == "no_expectation"
+
+
+def test_correctness_report_carries_identity_fields():
+    metrics = {"rel_rms": 0.003905663, "rel_max": 0.0046, "max_abs": 1.0}
+    identity = profiler.rel_rms_identity_check(metrics["rel_rms"], 4)
+    report = profiler._correctness_report(metrics, True, False, "warn", identity)
+    assert report["rel_rms_expected"] == profiler.EXPECTED_REL_RMS[4]
+    assert report["rel_rms_measured"] == metrics["rel_rms"]
+    assert report["rel_rms_relative_delta"] == identity["relative_delta"]
+    assert report["rel_rms_identity_ok"] is True
+    assert report["rel_rms_has_expectation"] is True
+
+
+def test_correctness_report_off_keeps_finiteness_shape():
+    metrics = {"rel_rms": 0.003905663, "rel_max": 0.0046, "max_abs": 1.0}
+    identity = profiler.rel_rms_identity_check(metrics["rel_rms"], 4)
+    report = profiler._correctness_report(metrics, True, False, "off", identity)
+    assert report["ok"] is True
+    assert report["rel_rms"] == metrics["rel_rms"]
+    assert "rel_rms_expected" not in report
+
+
+def test_expect_rel_rms_flag_defaults_to_warn_and_validates_choice(tmp_path):
+    assert profiler.parse_args(_required(tmp_path)).expect_rel_rms == "warn"
+    with pytest.raises(SystemExit):
+        profiler.parse_args(_required(tmp_path) + ["--expect-rel-rms", "bogus"])

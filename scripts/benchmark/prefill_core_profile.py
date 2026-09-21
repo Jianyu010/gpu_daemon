@@ -31,6 +31,34 @@ BASELINE_JOBQUEUE_CAPACITY = 1024
 BASELINE_WAITLIST_CAPACITY = 1024
 BASELINE_WORKERS = 90
 
+# Bit-identity acceptance values for the current reference artifacts (issue #172).
+# These are dev's rel_rms values per token count, recorded in the issue #172
+# results (docs/results/2026-09-20-issue172-e2e-profile-summary.json,
+# docs/superpowers/specs/2026-09-13-issue161-hbm-stop-word-results.md). rel_rms
+# reproduces to ~12 significant figures across independent builds (e.g. 32 tokens
+# is 0.003859058477547916 every single time), so a run that is bit-identical to
+# dev lands on these numbers and any real numeric change perturbs them far more
+# than the tolerance below. The 10000-token value is recorded to 7 significant
+# figures in the results; the rest are full precision.
+EXPECTED_REL_RMS = {
+    4: 0.003905662999636448,
+    32: 0.003859058477547916,
+    64: 0.0042287608123476525,
+    1024: 0.019233004852520413,
+    10000: 0.008811115,
+}
+
+# Relative tolerance on |measured - expected| / |expected| for the identity check.
+# Bit-identity reproduces to ~12 significant figures (relative spread < ~1e-12),
+# and even the coarsest recorded value above (10000 tokens, 7 significant
+# figures) is uncertain to only ~6e-8 relative, so 1e-6 sits comfortably above
+# all representation noise. It stays tight enough to catch a real numeric change:
+# a one-ULP change in a single intermediate layer cascades through the 64-layer
+# network into many output elements and moves rel_rms by well over 1e-6 (the
+# smallest genuinely different baseline vs dev recorded in the repo is ~6e-6
+# relative at 32 tokens).
+REL_RMS_REL_TOLERANCE = 1e-6
+
 
 def output_filename(tokens: int, mode: str, repeat: int) -> str:
     return f"tokens-{tokens:04d}-mode-{mode}-repeat-{repeat:02d}.json"
@@ -60,6 +88,67 @@ def metrics_are_finite(metrics: dict) -> bool:
         for value in metrics.values()
         if isinstance(value, (int, float))
     )
+
+
+def rel_rms_identity_check(measured_rel_rms: float, tokens: int) -> dict:
+    """Compare a measured rel_rms against the recorded dev value for `tokens`.
+
+    Returns a dict with the expected value, the relative delta, and the pass
+    boolean. A token count with no recorded dev value reports
+    ``has_expectation=False`` with ``None`` for the comparison fields so it is
+    never mistaken for a pass.
+    """
+    expected = EXPECTED_REL_RMS.get(tokens)
+    if expected is None:
+        return {
+            "has_expectation": False,
+            "expected": None,
+            "relative_delta": None,
+            "ok": None,
+        }
+    relative_delta = (measured_rel_rms - expected) / expected
+    ok = abs(relative_delta) <= REL_RMS_REL_TOLERANCE
+    return {
+        "has_expectation": True,
+        "expected": expected,
+        "relative_delta": relative_delta,
+        "ok": ok,
+    }
+
+
+def rel_rms_policy(identity: dict, mode: str) -> str:
+    """Map an identity result to an action under ``--expect-rel-rms``.
+
+    Returns "pass", "fail" (strict), "warn" (warn), "no_expectation", or "off".
+    """
+    if mode == "off":
+        return "off"
+    if not identity["has_expectation"]:
+        return "no_expectation"
+    if identity["ok"]:
+        return "pass"
+    return "fail" if mode == "strict" else "warn"
+
+
+def _correctness_report(metrics, correctness_ok, diagnostic_trigger, mode, identity):
+    """Build the report's ``correctness`` object, adding identity fields on top
+    of the existing finiteness check (never replacing it)."""
+    report = {
+        "ok": correctness_ok,
+        "diagnostic_trigger": diagnostic_trigger,
+        "diagnostic_policy_is_pass_fail": False,
+    }
+    if mode != "off":
+        report.update({
+            "expect_rel_rms_mode": mode,
+            "rel_rms_measured": metrics["rel_rms"],
+            "rel_rms_expected": identity["expected"],
+            "rel_rms_relative_delta": identity["relative_delta"],
+            "rel_rms_identity_ok": identity["ok"],
+            "rel_rms_has_expectation": identity["has_expectation"],
+        })
+    report.update(metrics)
+    return report
 
 
 def exact_token_ids(input_ids, expected_tokens: int) -> list[int]:
@@ -241,6 +330,8 @@ def run(args) -> list[dict]:
                 metrics = common.matrix_metrics(output, want)
                 correctness_ok = metrics_are_finite(metrics)
                 diagnostic_trigger = compare.diagnostic_trigger(metrics)
+                identity = rel_rms_identity_check(metrics["rel_rms"], tokens)
+                identity_action = rel_rms_policy(identity, args.expect_rel_rms)
                 trace = session.read_trace(0)
                 if abi.core_profile_size:
                     snapshot = session.read_core_profile(0)
@@ -277,12 +368,10 @@ def run(args) -> list[dict]:
                     "weight_prepare_seconds": weight_prepare_seconds,
                     "weight_bind_seconds": bind_seconds,
                 },
-                "correctness": {
-                    "ok": correctness_ok,
-                    "diagnostic_trigger": diagnostic_trigger,
-                    "diagnostic_policy_is_pass_fail": False,
-                    **metrics,
-                },
+                "correctness": _correctness_report(
+                    metrics, correctness_ok, diagnostic_trigger,
+                    args.expect_rel_rms, identity,
+                ),
                 "pipeline_trace": _trace_dict(trace),
                 "critical_path": correlate_critical_path(trace, token_count=tokens),
                 })
@@ -298,6 +387,20 @@ def run(args) -> list[dict]:
                 if not correctness_ok:
                     raise ValueError(
                         f"repeat {repeat}/{mode} produced non-finite comparison metrics"
+                    )
+                if identity_action == "fail":
+                    raise ValueError(
+                        f"repeat {repeat}/{mode} rel_rms identity mismatch: measured "
+                        f"{metrics['rel_rms']!r}, expected {identity['expected']!r}, "
+                        f"relative delta {identity['relative_delta']:+.3g}"
+                    )
+                if identity_action == "warn":
+                    print(
+                        f"WARNING: repeat {repeat}/{mode} produced the wrong numbers: "
+                        f"rel_rms={metrics['rel_rms']!r} but dev's reference value for "
+                        f"{tokens} tokens is {identity['expected']!r} (relative delta "
+                        f"{identity['relative_delta']:+.3g})",
+                        file=sys.stderr,
                     )
     return reports
 
@@ -317,6 +420,9 @@ def parse_args(argv=None):
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--sampled-max-tokens", type=int, default=4)
+    parser.add_argument(
+        "--expect-rel-rms", choices=("strict", "warn", "off"), default="warn"
+    )
     parser.add_argument("--gpu", type=int, default=0)
     parser.add_argument("--lib", type=Path)
     parser.add_argument("--timeout-ms", type=int, default=7_200_000)
