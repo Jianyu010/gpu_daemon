@@ -53,21 +53,21 @@ int main()
     Check("SDK default strategy preserves 128x128 Uniform geometry",
           tapid::DefaultStageTiling(
               tapid::TileQuery{StageShape::Uniform, StageDependency::RowStripe,
-                               81u, 17408u, 5120u, 80u},
+                               81u, 17408u, 5120u, tapid::capacity::kWorkersPerDevice},
               &default_uniform) &&
               default_uniform.tile_rows == 128u &&
               default_uniform.tile_cols == 128u);
     Check("SDK default strategy makes RowReduce full width",
           tapid::DefaultStageTiling(
               tapid::TileQuery{StageShape::RowReduce, StageDependency::RowStripe,
-                               81u, 17408u, 17408u, 80u},
+                               81u, 17408u, 17408u, tapid::capacity::kWorkersPerDevice},
               &default_reduce) &&
               default_reduce.tile_rows == 128u &&
               default_reduce.tile_cols == 17408u);
     Check("SDK default strategy makes Sequence span all rows",
           tapid::DefaultStageTiling(
               tapid::TileQuery{StageShape::Sequence, StageDependency::RowStripe,
-                               81u, 6144u, 6144u, 80u},
+                               81u, 6144u, 6144u, tapid::capacity::kWorkersPerDevice},
               &default_sequence) &&
               default_sequence.tile_rows == 81u &&
               default_sequence.tile_cols == 128u);
@@ -188,14 +188,17 @@ int main()
           !tapid::ResolveStageShape(
                StageShape::RowReduce, StageDependency::RowStripe,
                8u, 5120u, tapid::TileChoice{8u, 256u}).valid);
+    // Arbitrary partial-row Sequence: tile_rows (7) != rows (8) must be
+    // rejected regardless of the list cap, so these literals are not the cap.
     Check("Sequence rejects a partial-row choice",
           !tapid::ResolveStageShape(
                StageShape::Sequence, StageDependency::RowStripe,
-               81u, 5120u, tapid::TileChoice{80u, 128u}).valid);
+               8u, 5120u, tapid::TileChoice{7u, 128u}).valid);
     Check("row-tiled strategy rejects more than the list cap",
           !tapid::ResolveStageShape(
                StageShape::Uniform, StageDependency::RowStripe,
-               81u, 5120u, tapid::TileChoice{1u, 256u}).valid);
+               tapid::capacity::kListGroupCap + 1u, 5120u,
+               tapid::TileChoice{1u, 256u}).valid);
 
     Check("null data rejected",
           ValidateTensorShape(nullptr, 1u, 1u, 1u) ==

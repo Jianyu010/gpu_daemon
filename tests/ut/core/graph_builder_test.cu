@@ -157,9 +157,11 @@ static_assert(sizeof(((DependencyList*)nullptr)->in) /
                   sizeof(((DependencyList*)nullptr)->in[0]) ==
               MAX_JOB_INPUTS);
 static_assert(sizeof(((GraphFrontier*)nullptr)->ready) /
-                  sizeof(((GraphFrontier*)nullptr)->ready[0]) == 18u);
+                  sizeof(((GraphFrontier*)nullptr)->ready[0]) ==
+              tapid::graph::kFrontierWords);
 static_assert(sizeof(((GraphFrontier*)nullptr)->summary) /
-                  sizeof(((GraphFrontier*)nullptr)->summary[0]) == 1u);
+                  sizeof(((GraphFrontier*)nullptr)->summary[0]) ==
+              tapid::graph::kFrontierSummaryWords);
 // WorkerCtx is a CACHE, not state: the list a worker is draining plus exactly
 // enough owner identity to know when that cache went stale — the board was
 // swapped, or the board was recycled into a new batch under the same address.
@@ -318,16 +320,22 @@ void TestQwenCostChoices()
 {
     tapid::TileChoice choice{};
     tapid::TileQuery q{StageShape::Uniform, StageDependency::RowStripe,
-                       4u, qwen27b::kIntermediate, qwen27b::kHidden, 80u};
+                       4u, qwen27b::kIntermediate, qwen27b::kHidden,
+                       tapid::capacity::kWorkersPerDevice};
     assert(qwen27b_sopdev::GateUpTiling(q, &choice));
     assert(choice.tile_rows == 4u && choice.tile_cols == 256u);
     q.rows = 32u;
     assert(qwen27b_sopdev::GateUpTiling(q, &choice));
-    assert(choice.tile_rows == 16u && choice.tile_cols == 256u);
+    // A 32-row batch must still pick a thin 256-column tile over the 128x128
+    // staged job; the exact thin row extent (8 vs 16) follows the worker-count
+    // wave quantization, so pin only the column geometry and the list cap.
+    assert(choice.tile_cols == 256u);
+    assert(tapid::CeilDivU32(q.rows, choice.tile_rows) <=
+           tapid::capacity::kListGroupCap);
 
     q = tapid::TileQuery{StageShape::Uniform, StageDependency::RowStripe,
                          4u, qwen27b::kHidden,
-                         qwen27b::kIntermediate, 80u};
+                         qwen27b::kIntermediate, tapid::capacity::kWorkersPerDevice};
     assert(qwen27b_sopdev::DownTiling(q, &choice));
     assert(choice.tile_rows == 1u && choice.tile_cols == 256u);
     q.rows = 32u;
@@ -340,7 +348,8 @@ void TestQwenCostChoices()
     assert(qwen27b_sopdev::DownTiling(q, &choice));
     assert(choice.tile_rows == 128u && choice.tile_cols == 128u);
     q = tapid::TileQuery{StageShape::Uniform, StageDependency::RowStripe,
-                         1024u, qwen27b::kIntermediate, qwen27b::kHidden, 80u};
+                         1024u, qwen27b::kIntermediate, qwen27b::kHidden,
+                         tapid::capacity::kWorkersPerDevice};
     assert(qwen27b_sopdev::GateUpTiling(q, &choice));
     assert(choice.tile_rows == 128u && choice.tile_cols == 128u);
 }
@@ -365,7 +374,9 @@ void DrainDynamicInstance(tapid::graph::DynamicGraphInstance& instance)
 void TestEveryDynamicQwenSopDrainsAtAcceptanceRows()
 {
     constexpr uint32_t rows_to_scan[] = {
-        1u, 4u, 13u, 32u, 64u, 80u, 81u, 160u,
+        1u, 4u, 13u, 32u, 64u,
+        tapid::capacity::kListGroupCap, tapid::capacity::kListGroupCap + 1u,
+        2u * tapid::capacity::kListGroupCap,
         1024u, 4096u, 10240u};
     // This target also links models/sop/common/builtin_sops.cu (for
     // TestUniformPlanUsesRegisteredDescriptorShape's registry-wide audit),
@@ -827,8 +838,9 @@ void TestCapacityFailuresAreTransactional()
 
     const SOP* mlp = tapid::HostSopFor((uint16_t)qwen27b_sopdev::kMlpNodeKind);
     assert(mlp != nullptr);
-    assert(BuildNodeGraph(step, *mlp, tapid::capacity::kMaxTokens +
-                          ROW_DIM_PER_BLOCK,
+    assert(BuildNodeGraph(step, *mlp,
+                          (tapid::capacity::kListGroupCap + 1u) *
+                              (uint32_t)ROW_DIM_PER_BLOCK,
                           qwen27b::kHidden, &graph) ==
            GraphBuildStatus::RowCapacityExceeded);
     assert(graph.node.list_count == 0xA5A5A5A5u);

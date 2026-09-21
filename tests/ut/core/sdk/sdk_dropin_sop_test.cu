@@ -108,7 +108,7 @@ int main()
                tiling->stage[0](
                    tapid::TileQuery{StageShape::Uniform,
                                     StageDependency::FullBarrier,
-                                    129u, 257u, 64u, 80u},
+                                    129u, 257u, 64u, tapid::capacity::kWorkersPerDevice},
                    &choice) &&
                choice.tile_rows == 64u && choice.tile_cols == 256u);
     report("S4 unregistered kind has no explicit tiling before InitRegistries",
