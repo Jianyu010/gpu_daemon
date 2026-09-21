@@ -1,0 +1,132 @@
+# Running TAPID Qwen3.6-27B prefill under vLLM
+
+This integration drives TAPID's prefill program from vLLM through TAPID's
+existing host-side door (the pyshim C ABI + `tapid.bench`). It is **purely
+additive**: no kernel, SOP, or core file changes. Every piece is portable as
+TAPID evolves; the only pinned surface is the pyshim ABI, which
+`tapid_abi_sizes` already version-checks at import.
+
+## Pieces
+
+| Side | File | Role |
+| --- | --- | --- |
+| TAPID (additive) | `python/tapid_vllm/__init__.py` | Generic door session: `TapidVllmSession` (submit staging + numpy fetch). No model knowledge. |
+| TAPID (additive) | `models/model_assembly/qwen3_6_27b_dense/vllm_adapter.py` | Model contract: checkpoint → 752-tensor decoder bundle, skeleton tensors, prefill program payload. |
+| vLLM (branch `v2-e2e`) | `vllm/v1/worker/tapid_model_runner.py` | `TapidGPUModelRunnerV2`: single-weight-copy load, door session lifecycle, prefill-only gating. |
+| vLLM | `run_tapid_vllm.py`, `run_e2e.sh` | Launch script; `TAPID_REPO` points at this repo. |
+
+## The contract
+
+1. **One weight copy.** vLLM dummy-loads the model, restores real values for
+   only `embed_tokens` / final norm / `lm_head` (~5 GB), and frees every other
+   parameter. The full decoder lives once, in TAPID's arena, uploaded via
+   `bind_weights_from_host` from host tensors converted by the adapter.
+2. **Only TAPID's host-side instructions are called**: `tapid_open`,
+   `bind_weights_from_host_v2`, `launch`, `set_program`, `submit_v2` (F32),
+   `fetch`. No runtime/KV-cache binding — the pyshim submit/fetch path owns
+   its own device buffers, so vLLM's KV caches are untouched (and unused by
+   TAPID).
+3. **Prefill only.** The program boundary is the decoder output; vLLM applies
+   the final norm and samples. Decode, chunked prefill, multi-request batches,
+   and speculative decoding are refused with explicit errors. Freeing the
+   decoder weights means there is no vLLM fallback path either.
+
+## Build & run (cloud)
+
+```bash
+# 1. Build the pyshim library (in the TAPID repo)
+cd $TAPID_REPO && make tapid-pyshim ARCH=sm_80   # pick your arch
+
+# 2. Launch vLLM against it
+cd $VLLM_REPO && ./run_e2e.sh
+#    TAPID_REPO defaults to /data/ajhou/repos/vllm-tapid/tapid; override with
+#    TAPID_REPO=/path/to/gpu_daemon ./run_e2e.sh
+#    TAPID_PY_LIB overrides the .so path if you build out-of-tree.
+```
+
+Sizing constraints (the runner validates them):
+
+* `--max-num-batched-tokens` >= longest prompt (chunked prefill is refused)
+  and <= 10240 (`MAX_PREFILL_TOKENS`, the kernel's row buffer).
+* `--max-num-seqs 1`, `--max-tokens 1`, `--enforce-eager`, dtype bf16,
+  TP=PP=1, no quant/LoRA/spec-decode.
+* `run_tapid_vllm.py` sets these defaults; prefix caching must stay off.
+
+Memory: TAPID's arena (~53 GiB, BF16 weights) + vLLM skeleton (~5 GiB) +
+embeddings/activations. The arena is allocated during `load_model` (before
+vLLM's memory profiling), so KV-cache sizing automatically accounts for it.
+Host RAM peaks near 2x the checkpoint (~110 GiB) while the layout conversion
+holds raw shards and converted tensors side by side; it drops back to the
+converted bundle afterward.
+
+## Numeric configuration
+
+The proven configuration is **BF16 weights / F32 activations** — exactly the
+`tests/st/real_weights/qwen36_prefill_tapid.py` path (752-tensor decoder
+bundle, `DTYPE_F32` submit, hidden-state in/out). RMSNorm scales are
+materialized `1 + w` (zero-centered checkpoint semantics). The final norm is
+deliberately excluded from the program; the engine applies
+`model.norm` to the fetched decoder output before sampling.
+
+## What is deliberately unsupported
+
+* Decode steps (row count 1 with prior context): raises, because the decoder
+  weights are freed and TAPID writes no vLLM KV/GDN state.
+* Chunked prefill (`num_computed_tokens != 0` on a prefill step): raises; run
+  with `max_num_batched_tokens >= max_model_len`.
+* Batches with more than one scheduled request: raises (the submit path is a
+  single fresh prefill rectangle).
+* Verify/probe/state-audit modes from the previous integration are gone: with
+  one weight copy there is no vLLM model left to compare against. Numerics are
+  validated offline by the st test suite.
+
+## Extending to decode (future work reference)
+
+The prefill-only design was chosen to be extensible, not terminal. When TAPID
+gains decode, this integration extends without touching the kernel — the work
+is a new host-side instruction set from TAPID plus one dispatch branch in the
+vLLM runner.
+
+Reusable as-is (no changes needed):
+
+* The door architecture (`python/tapid_vllm`): decode walks the same
+  submit/fetch instructions; only the program payload differs.
+* The weight bundle: decode reuses the same 752-tensor arena — the single
+  weight copy survives decode.
+* The vLLM skeleton (embed / final norm / lm_head): a decode step needs
+  exactly these three — embed one token, TAPID decodes, final norm, sample.
+* Kernel-launch discipline (`_warm_tapid_kernels`, stream-only syncs): keep
+  warming any new kernel the decode path will launch before `tapid_arm`.
+
+Required from TAPID first (the actual gate):
+
+1. **Decode program + SOPs** exposed through the same pyshim ABI
+   (`set_program` payload with decode nodes).
+2. **State semantics** — the open question, two routes:
+   * *TAPID owns state* (preferred): pyshim grows state-aware submit/fetch
+     (e.g. slot-indexed submit, a preallocated state pool), and the prefill
+     program persists GDN/KV state for the decode steps to pick up. The vLLM
+     integration then adds zero new bindings — vLLM's own KV caches simply
+     stay idle.
+   * *Bind vLLM's caches* (the upstream vllm-branch route): state read/write
+     attaches to vLLM's KV/GDN tensors. Acceptable ONLY as TAPID-provided host
+     instructions (e.g. a `bind_state_pool` entry); the integration calls
+     them but still modifies no kernel.
+
+Then in the vLLM runner (small, contained):
+
+* `_prefill_batch` becomes a classifier: fresh prefill (computed == 0) →
+  prefill door; query_len == 1 with computed > 0 → decode door; everything
+  else keeps the explicit refusals.
+* Decode forward: embed the one token → submit with the request's state slot →
+  fetch one row → final norm → return. Same staging, same warmup rules.
+* `run_tapid_vllm.py`: lift `--max-tokens`, chunked-prefill, and multi-request
+  gates as the door's semantics allow.
+* Gating state continuity: a prefill must leave state readable by the next
+  decode of the same request (request_id ↔ slot mapping on the TAPID side);
+  verify with the st suite before trusting generated text.
+
+If TAPID instead ships decode requiring kernel modifications on the vLLM side,
+that is the upstream route — do not graft it silently onto this zero-modification
+integration; extend TAPID's host-side ABI instead.
+
