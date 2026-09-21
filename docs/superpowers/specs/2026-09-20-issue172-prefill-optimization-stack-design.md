@@ -98,6 +98,15 @@ post-#175 dynamic-tiling bodies. This stack does not implement it. After that PR
 merges, re-measure body costs and replace the staged entries in the Qwen cost
 table so the thin/staged crossover is selected from current L20X data.
 
+Status at 2026-09-21: issue #171's PR #178 merged as commit a349311. It did not
+touch `models/sop/qwen3_6_27b_dense/qwen_tiling.cuh`, and `CostDrivenGemmTiling`
+still prices the staged 128x128 body at the pre-#178 `r128c128` entries recorded
+2026-09-18, so the re-measurement is now owed and the thin/staged crossover is
+being selected from stale data until the table is regenerated. Two facts this
+design anticipated did materialise: #178 raised
+`tapid::capacity::kWorkerSmemBytes` from 40960 to 57344 (40 KiB to 56 KiB), and
+the stack rebases onto #178 with zero conflicts.
+
 The implementation must resolve the current 40 KiB worker shared-memory contract
 against the earlier 56 KiB design. Increasing the contract is allowed only with
 measured occupancy and daemon-residency evidence. The PR must document carveout,
@@ -115,7 +124,13 @@ This PR has two production changes backed by PR 1 measurements:
    approximately 20 microsecond acquire/decode/retire cost.
 2. Add a WorkerOP-descriptor reduction width for per-head reductions such as
    `gdn_gate_norm` and `qk_norm_rope`. A legal tile spans an integer number of
-   reduction units. The fixed `StageDirective` wire ABI does not change.
+   reduction units. The fixed `StageDirective` wire ABI does not change. A new
+   descriptor or ABI contract does not land without at least one production
+   consumer and a measured change in job geometry (job count or concurrent CTAs)
+   attributable to it; shipping the descriptor, validating it in core, and
+   returning full width from every production tiling policy leaves the mechanism
+   with no consumer and the original problem untouched, and is a rejection even
+   though every written contract is satisfied.
 
 The core validates the descriptor contract; SOP tiling chooses the rectangle;
 WorkerOP bodies remain unaware of scheduler internals. Completion topology,
@@ -144,7 +159,13 @@ solve the 1024--10000 token gap.
 
 Introduce sequence chunks so more than the fixed 48 value-head jobs can carry the
 heavy scan work. The design must define chunk input state, chunk output state,
-merge order, and completion semantics before production code changes.
+merge order, and completion semantics before production code changes. The design
+must also state, and the PR must measure, how many heavy scan jobs are in flight
+simultaneously before and after the change. Before the change that number is the
+fixed 48 value-head jobs. A change that does not raise it is not a chunking win
+regardless of what else it achieves: a strictly sequential chunk chain satisfies
+the chunk input/output state, merge-order, and completion-semantics requirements
+above while adding zero parallelism, and is rejected on that ground.
 
 Because scan regrouping can change numeric order, this PR has its own correctness
 contract. Bit identity remains preferred; if impossible, a tolerance is agreed
@@ -195,7 +216,14 @@ Every performance PR must provide fresh evidence for:
 
 Benchmark reports record commit, library hash, GPU, CUDA, relevant compile flags,
 warmups, repetitions, and raw output paths. A PR is not declared faster from a
-single unpaired run.
+single unpaired run. A performance PR whose interleaved A/B lands inside
+run-to-run noise either withdraws the change or converts the PR to a recorded
+refutation. Shipping production code while adding "no causal speedup claim is
+made" is not an outcome: the change is reverted or written up as a refutation.
+The repository already records refutations in `docs/superpowers/specs/`, e.g.
+`2026-08-23-kill-128-row-tile-padding-results.md` and
+`2026-08-24-kloop-staging-and-doorbell-results.md`; a losing PR follows that
+convention.
 
 ## Throughput follow-up
 
