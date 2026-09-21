@@ -55,13 +55,16 @@ Sizing constraints (the runner validates them):
   caching must stay off.
 
 Memory (single 80GB A100, measured from config.cuh): TAPID device pools
-~15 GiB (15 token buffers + 3 work slabs + 4 recv rings of 10240x17408xF32
-= 680 MiB each) + weight arena ~50 GiB (BF16) + vLLM skeleton ~4.7 GiB +
-context/workspace ~1.5 GiB = ~71 GiB, leaving ~8 GiB for KV cache. The arena
-is allocated during `load_model` (before vLLM's memory profiling), so KV-cache
-sizing automatically accounts for it. Host RAM peaks near 2x the checkpoint
-(~110 GiB) while the layout conversion holds raw shards and converted tensors
-side by side; it drops back to the converted bundle afterward.
+~16 GiB (8 term_in + 8 term_out + 8 work buffers of 10240x17408xF32 =
+680 MiB each; `N_TOKEN_BUFFER` is 8 — at 15 the ring alone is 20 GiB and
+the near-full device stops the persistent-kernel launch from going
+resident) + weight arena ~45 GiB (BF16) + vLLM skeleton ~3 GiB +
+context/workspace ~1.5 GiB = ~66 GiB, leaving ~13 GiB for KV cache and
+headroom. The arena is allocated during `load_model` (before vLLM's memory
+profiling), so KV-cache sizing automatically accounts for it. Host RAM
+peaks near 2x the checkpoint (~110 GiB) while the layout conversion holds
+raw shards and converted tensors side by side; it drops back to the
+converted bundle afterward.
 
 ## Numeric configuration
 
