@@ -102,15 +102,17 @@ int main()
                program, 10240u, qwen27b::kHidden, &instance) ==
            tapid::graph::DynamicInitStatus::Ok);
     assert(instance.n_groups == 3u);
-    assert(instance.n_lists == 161u);
-    assert(instance.groups[0].shape.row_tiles == 80u);
+    assert(instance.n_lists == 2u * tapid::capacity::kListGroupCap + 1u);
+    assert(instance.groups[0].shape.row_tiles == tapid::capacity::kListGroupCap);
     assert(instance.groups[0].shape.jobs_per_row_tile == 1u);
-    assert(instance.groups[1].shape.row_tiles == 80u);
+    assert(instance.groups[1].shape.row_tiles == tapid::capacity::kListGroupCap);
     assert(instance.groups[1].shape.jobs_per_row_tile == 136u);
     assert(instance.groups[2].shape.lists_used == 1u);
     assert(instance.lists[0].jobs_expected == 1u);
-    assert(instance.lists[80u].deps.load(cuda::memory_order_relaxed) == 1u);
-    assert(instance.lists[160u].deps.load(cuda::memory_order_relaxed) == 80u);
+    assert(instance.lists[tapid::capacity::kListGroupCap].deps.load(
+               cuda::memory_order_relaxed) == 1u);
+    assert(instance.lists[2u * tapid::capacity::kListGroupCap].deps.load(
+               cuda::memory_order_relaxed) == tapid::capacity::kListGroupCap);
     assert((instance.frontier.ready[0].load(cuda::memory_order_relaxed) & 1u) != 0u);
 
     uint32_t rotation = 0u;

@@ -35,6 +35,15 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // worker CTA owns the ordered cleanup).
 static const size_t N_WORKERS_PER_DEVICE =
     tapid::capacity::kWorkersPerDevice;   // 80 + 6 daemons = 86 (L20=92 SMs)
+// Minimum number of SMs the omni_entry launch grid must leave idle.
+// DeviceAgent::LaunchKernels enforces grid <= occupancy-derived resident
+// capacity - this margin before the persistent kernel starts. Measured on
+// gpu_node (1x L20X, 132 SMs, sm_89): 124 workers / 130 CTAs works, but
+// 126 workers / 132 CTAs (grid == SM count) HANGS, as does 132 workers /
+// 138 CTAs. One CTA fits per SM at the current REG:255 footprint, so even a
+// grid that exactly fills the SM count deadlocks in practice; at least two
+// SMs of scheduling headroom are required.
+static constexpr size_t N_OMNI_LAUNCH_SM_HEADROOM = 2;
 static constexpr int N_THREADS_PER_WORKER =
     (int)tapid::capacity::kThreadsPerWorker;  // also used as __launch_bounds__
 // Issue #122: 20d4caf widened COL_DIM_PER_BLOCK 128→256 (reshaping the block

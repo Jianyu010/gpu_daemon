@@ -59,7 +59,10 @@ using tapid::graph::WorkerCtx;
 constexpr uint32_t kLegacyRows = 1024u;
 constexpr uint32_t kLegacyRowGroups = kLegacyRows / (uint32_t)ROW_DIM_PER_BLOCK;
 constexpr uint32_t kThreads = 256u;
-constexpr uint32_t kWorkerCtas = 88u;
+// One acquirer CTA per worker slot. Previously hardcoded 88 (80 workers + the
+// old 8-block daemon table); it now tracks kWorkersPerDevice so the acquisition
+// grid follows a worker-count change without restating the count.
+constexpr uint32_t kWorkerCtas = tapid::capacity::kWorkersPerDevice;
 
 // Test-local stand-in for "some op with the Identity dim rule sitting in a
 // StageShape::Uniform stage". TestTransactionalBuildAndEnvelope needs that

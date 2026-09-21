@@ -320,6 +320,33 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
         (const void*)omni_entry,
         cudaFuncAttributeMaxDynamicSharedMemorySize,
         (int)tapid::capacity::kWorkerSmemBytes));
+    // Per-device residency guard: the persistent omni kernel consumes one CTA
+    // per SM at its current register footprint, and the grid must leave SMs
+    // idle or the extra CTAs never start and the kernel deadlocks (see
+    // N_OMNI_LAUNCH_SM_HEADROOM in config.cuh). Like the cudaFuncSetAttribute
+    // above, the occupancy query is answered against the CURRENT device, so it
+    // must run per device, not once per process.
+    int omni_blocks_per_sm = 0;
+    CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+        &omni_blocks_per_sm, omni_entry, N_THREADS_PER_WORKER,
+        (size_t)tapid::capacity::kWorkerSmemBytes));
+    int omni_sm_count = 0;
+    CUDA_CHECK(cudaDeviceGetAttribute(
+        &omni_sm_count, cudaDevAttrMultiProcessorCount, gpu_));
+    const size_t resident_capacity =
+        (size_t)omni_blocks_per_sm * (size_t)omni_sm_count;
+    const size_t requested_grid = N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS;
+    if (resident_capacity < requested_grid + N_OMNI_LAUNCH_SM_HEADROOM) {
+        fprintf(stderr,
+                "FATAL: omni_entry launch grid does not fit device %d: "
+                "requested %zu CTAs, occupancy-derived resident capacity is "
+                "%zu CTAs (%d blocks/SM x %d SMs), but %zu SMs of headroom are "
+                "required. Lower tapid::capacity::kWorkersPerDevice (or reduce "
+                "the omni_entry register/smem footprint) so the grid fits.\n",
+                gpu_, requested_grid, resident_capacity, omni_blocks_per_sm,
+                omni_sm_count, (size_t)N_OMNI_LAUNCH_SM_HEADROOM);
+        exit(1);
+    }
     omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block,
                  tapid::capacity::kWorkerSmemBytes, ds>>>();
 }

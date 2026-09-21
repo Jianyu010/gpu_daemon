@@ -17,10 +17,9 @@
 
 namespace {
 
-static_assert(tapid::capacity::kWorkersPerDevice == 80u);
 static_assert(tapid::capacity::kThreadsPerWorker == 256u);
 static_assert(tapid::capacity::kMaxTokens == 10240u);
-static_assert(tapid::capacity::kListGroupCap == 80u);
+static_assert(tapid::capacity::kListGroupCap == tapid::capacity::kWorkersPerDevice);
 static_assert(tapid::capacity::kMaxStagesPerNode == 7u);
 static_assert(tapid::capacity::kMaxJobsPerStage >= 10880u);
 static_assert(tapid::capacity::kMaxJobsPerStage <= UINT16_MAX);
@@ -143,10 +142,12 @@ REGISTER_SOP_TILING(graph_duplicate_a, (BlockClass)57,
 REGISTER_SOP_TILING(graph_duplicate_b, (BlockClass)57,
                     TestDefaultTiling, TestDefaultTiling, TestDefaultTiling);
 
-static_assert(tapid::capacity::kListGroupCap == 80u);
+static_assert(tapid::capacity::kListGroupCap == tapid::capacity::kWorkersPerDevice);
 static_assert(tapid::capacity::kMaxStagesPerNode == 7u);
-static_assert(tapid::capacity::kMaxListsPerNode == 560u);
-static_assert(tapid::capacity::kMaxEdgesPerNode == 560u);
+static_assert(tapid::capacity::kMaxListsPerNode ==
+              tapid::capacity::kMaxStagesPerNode * tapid::capacity::kListGroupCap);
+static_assert(tapid::capacity::kMaxEdgesPerNode ==
+              tapid::capacity::kMaxStagesPerNode * tapid::capacity::kListGroupCap);
 
 static_assert(std::is_standard_layout<ListTemplate>::value);
 static_assert(std::is_standard_layout<GraphNodeTemplate>::value);
