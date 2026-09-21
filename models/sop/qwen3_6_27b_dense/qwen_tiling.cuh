@@ -51,7 +51,13 @@ __host__ __device__ inline bool ReductionTiling(
         q.shape != StageShape::RowReduce ||
         (q.cols > reduction_unit && q.cols % reduction_unit != 0u))
         return false;
-    *out = tapid::TileChoice{PointwiseRows(q.rows), q.cols};
+    // Split a per-head reduction stage on reduction-unit boundaries so it is
+    // not forced into one full-width job per layer. At few tokens, PointwiseRows
+    // collapses the row dimension and the full-width column tile leaves the stage
+    // with a single job per layer, serialising all layers.
+    const uint32_t tile_cols =
+        (q.cols > reduction_unit) ? reduction_unit : q.cols;
+    *out = tapid::TileChoice{PointwiseRows(q.rows), tile_cols};
     return true;
 }
 
@@ -76,7 +82,15 @@ __host__ __device__ inline bool GdnGateNormTiling(
 __host__ __device__ inline bool QkNormTiling(
     const tapid::TileQuery& q, tapid::TileChoice* out)
 {
-    return ReductionTiling(q, qwen27b::kHeadDim, out);
+    // QkNormRopeBody has two passes. Pass 1 computes inv_rms for EVERY head over
+    // the whole input row regardless of the tile's column range, so a one-head
+    // (kHeadDim = 256) split re-runs the entire pass 1 once per 256-column tile
+    // (14336 / 256 = 56 tiles). 8 * kHeadDim = 2048 keeps the split
+    // (14336 / 2048 = 7 tiles) while cutting that redundancy 8x. GdnGateNormBody
+    // has no such problem: it indexes by absolute column and recomputes the
+    // per-head sum_sq from the full input row per element, so GdnGateNormTiling
+    // keeps its unit at kLinValueHeadDim (128).
+    return ReductionTiling(q, 8u * qwen27b::kHeadDim, out);
 }
 
 struct GemmTimesUs10 {

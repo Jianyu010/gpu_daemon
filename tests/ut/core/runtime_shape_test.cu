@@ -133,7 +133,8 @@ int main()
         Check("Qwen non-GEMM policies return legal choices",
               choices_ok && conv.tile_cols == 256u && prep.tile_cols == 256u &&
                   conv.tile_rows <= 8u && prep.tile_rows <= 8u &&
-                  gate.tile_cols == 6144u && qk.tile_cols == 14336u &&
+                  gate.tile_cols == qwen27b::kLinValueHeadDim &&
+                  qk.tile_cols == 8u * qwen27b::kHeadDim &&
                   gate.tile_rows <= 8u && qk.tile_rows <= 8u);
     }
 
