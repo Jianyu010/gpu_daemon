@@ -87,10 +87,14 @@ __all__ = [
     "load_skeleton_tensors",
 ]
 
-# 64 layers x (8 mixer/norm + 4 mlp) tensors. The bench st test binds 753 by
-# aliasing the final norm as a layer-63 GdnNormScale; the vLLM engine applies
-# the final norm itself, so this bundle carries exactly the decoder weights.
-DECODER_WEIGHT_COUNT = NUM_LAYERS * 12
+# 48 GDN layers x 12 tensors + 16 full-attention layers x 11. The bench st
+# test binds 753 by aliasing the final norm as a layer-63 GdnNormScale; the
+# vLLM engine applies the final norm itself, so this bundle carries exactly
+# the decoder weights.
+DECODER_WEIGHT_COUNT = sum(
+    11 if is_full_attention_layer(layer) else 12
+    for layer in range(NUM_LAYERS)
+)
 
 # Mirror of include/core/shared/capacity.cuh kMaxTokens / config.cuh
 # N_ROWS_BUFFER: the largest row count a submit may carry. The engine must
