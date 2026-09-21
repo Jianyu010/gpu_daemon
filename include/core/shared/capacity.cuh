@@ -15,7 +15,14 @@ inline constexpr uint32_t kListGroupCap = kWorkersPerDevice;
 inline constexpr uint32_t kMaxStagesPerNode = 7u;
 inline constexpr uint32_t kMaxListsPerNode =
     kMaxStagesPerNode * kListGroupCap;
-inline constexpr uint32_t kWorkerSmemBytes = 40960u;
+// Dynamic-smem reservation of the persistent worker launch (omni_entry).
+// The value is OWNED by the models tree: it must equal the largest dynamic
+// smem demand of any registered WorkerOP body, and that body's static_assert
+// against this constant fails the build if the two drift apart (which is how
+// a body growing past the reservation surfaces — never as a runtime
+// under-reservation). Size/sizing rationale lives with the body that sets
+// the maximum, not here.
+inline constexpr uint32_t kWorkerSmemBytes = 57344u;
 inline constexpr uint64_t kMaxDataBlockBytes = 1ull << 30;
 inline constexpr uint32_t kMaxJobsPerStage = 10880u;
 inline constexpr uint32_t kMaxEdgesPerNode = kMaxStagesPerNode * kListGroupCap;

@@ -229,6 +229,15 @@ int main()
     cudaMalloc(&dY, (size_t)M * d_model * sizeof(float));
 
     const dim3 block(16, 16);
+    // The pipelined gateup stages 56 KB — over the 48 KB
+    // default dynamic-smem ceiling on sm_80/89, so opt in before launching.
+    cudaError_t attr_err = cudaFuncSetAttribute(
+        RunGateUp, cudaFuncAttributeMaxDynamicSharedMemorySize,
+        (int)EXPERT_FFN_GATEUP_SMEM_BYTES);
+    if (attr_err != cudaSuccess) {
+        printf("gateup smem opt-in failed: %s\n", cudaGetErrorString(attr_err));
+        return 2;
+    }
     RunGateUp<<<NTiles(M, d_ffn), block, EXPERT_FFN_GATEUP_SMEM_BYTES>>>(
         dX, dWg, dWu, dH, M, d_model, d_ffn);
     RunDown<<<NTiles(M, d_model), block, EXPERT_FFN_DOWN_SMEM_BYTES>>>(

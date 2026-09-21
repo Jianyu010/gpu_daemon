@@ -598,6 +598,16 @@ static bool run_dtype_refusal_probe()
     // 16x16 and the real staging size: the supported-combination bit runs the FFN body,
     // which indexes by tl.x/tl.y and stages through extern __shared__. A 1-D block or a
     // zero-byte dynamic allocation corrupts or hangs rather than failing.
+    // The pipelined gateup staging (56 KB) exceeds the 48 KB default
+    // dynamic-smem ceiling — opt in before launching at that size.
+    cudaError_t attr_err = cudaFuncSetAttribute(
+        DTypeRefusalProbe, cudaFuncAttributeMaxDynamicSharedMemorySize,
+        (int)EXPERT_FFN_GATEUP_SMEM_BYTES);
+    if (attr_err != cudaSuccess) {
+        printf("DTypeRefusalProbe smem opt-in failed: %s\n",
+               cudaGetErrorString(attr_err));
+        return false;
+    }
     DTypeRefusalProbe<<<1, dim3(N_THREADS_PER_WORKER, 1, 1),
                          EXPERT_FFN_GATEUP_SMEM_BYTES>>>(
         d_blk, d_payload, d_routes, d_valid, d_wg, d_wu, d_h, d_out);
@@ -648,6 +658,14 @@ static bool run_ffn_workerop()
     cudaMemset(dY, 0, (size_t)M * d_model * sizeof(float));
 
     const dim3 block(16, 16);
+    cudaError_t attr_err = cudaFuncSetAttribute(
+        RunGateUpViaWorkerOp, cudaFuncAttributeMaxDynamicSharedMemorySize,
+        (int)EXPERT_FFN_GATEUP_SMEM_BYTES);
+    if (attr_err != cudaSuccess) {
+        printf("WorkerOP FFN smem opt-in failed: %s\n",
+               cudaGetErrorString(attr_err));
+        return false;
+    }
     RunGateUpViaWorkerOp<<<ntiles(M, d_ffn), block, EXPERT_FFN_GATEUP_SMEM_BYTES>>>(
         dX, dWg, dWu, dH, M, d_model, d_ffn);
     RunDownViaWorkerOp<<<ntiles(M, d_model), block, EXPERT_FFN_DOWN_SMEM_BYTES>>>(
