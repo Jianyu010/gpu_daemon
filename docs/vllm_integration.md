@@ -34,14 +34,15 @@ TAPID evolves; the only pinned surface is the pyshim ABI, which
 ## Build & run (cloud)
 
 ```bash
-# 1. Build the pyshim library (in the TAPID repo)
-cd $TAPID_REPO && make tapid-pyshim ARCH=sm_80   # pick your arch
+# 1. Build the pyshim library (in the TAPID repo; sm_80 = A100, sm_89 = L20X)
+cd $TAPID_REPO && make tapid-pyshim ARCH=sm_80
 
-# 2. Launch vLLM against it
-cd $VLLM_REPO && ./run_e2e.sh
-#    TAPID_REPO defaults to /data/ajhou/repos/vllm-tapid/tapid; override with
-#    TAPID_REPO=/path/to/gpu_daemon ./run_e2e.sh
-#    TAPID_PY_LIB overrides the .so path if you build out-of-tree.
+# 2. Launch vLLM against it (TAPID_REPO is REQUIRED, no default)
+cd $VLLM_REPO
+export TAPID_REPO=/path/to/gpu_daemon
+export CUDA_VISIBLE_DEVICES=0
+./run_e2e.sh --model /path/to/Qwen3.6-27B --max-model-len 2048 --max-tokens 1
+#    Optional env: TAPID_PY_LIB (out-of-tree .so), TAPID_PYTHON, TAPID_TIMEOUT.
 ```
 
 Sizing constraints (the runner validates them):
@@ -50,14 +51,17 @@ Sizing constraints (the runner validates them):
   and <= 10240 (`MAX_PREFILL_TOKENS`, the kernel's row buffer).
 * `--max-num-seqs 1`, `--max-tokens 1`, `--enforce-eager`, dtype bf16,
   TP=PP=1, no quant/LoRA/spec-decode.
-* `run_tapid_vllm.py` sets these defaults; prefix caching must stay off.
+* `run_tapid_vllm.py` sets these defaults (`--model` is required); prefix
+  caching must stay off.
 
-Memory: TAPID's arena (~53 GiB, BF16 weights) + vLLM skeleton (~5 GiB) +
-embeddings/activations. The arena is allocated during `load_model` (before
-vLLM's memory profiling), so KV-cache sizing automatically accounts for it.
-Host RAM peaks near 2x the checkpoint (~110 GiB) while the layout conversion
-holds raw shards and converted tensors side by side; it drops back to the
-converted bundle afterward.
+Memory (single 80GB A100, measured from config.cuh): TAPID device pools
+~15 GiB (15 token buffers + 3 work slabs + 4 recv rings of 10240x17408xF32
+= 680 MiB each) + weight arena ~50 GiB (BF16) + vLLM skeleton ~4.7 GiB +
+context/workspace ~1.5 GiB = ~71 GiB, leaving ~8 GiB for KV cache. The arena
+is allocated during `load_model` (before vLLM's memory profiling), so KV-cache
+sizing automatically accounts for it. Host RAM peaks near 2x the checkpoint
+(~110 GiB) while the layout conversion holds raw shards and converted tensors
+side by side; it drops back to the converted bundle afterward.
 
 ## Numeric configuration
 
