@@ -17,7 +17,7 @@ ARCH_FLAGS := -arch=$(ARCH)
 RDC_FLAGS := -rdc=true
 
 ifeq ($(DEBUG),1)
-  OPT_FLAGS := -O0 -g -G -lineinfo
+  OPT_FLAGS := -O0 -g -G -lineinfo -DTAPID_STAGING_DEBUG
 else
   OPT_FLAGS := -O2
 endif

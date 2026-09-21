@@ -7,12 +7,10 @@
 
 #include "tools/thread_layout.cuh"
 
-// The 16 B vector path below trusts two caller-side contracts it cannot check
-// for itself: that every valid group's kVec elements are CONTIGUOUS in global
-// memory (cp.async copies a run, it cannot gather) and that both ends are
-// 16 B aligned. Breaking either silently reads the wrong bytes — no crash.
-// Define TAPID_STAGING_DEBUG (e.g. DEBUG=1 builds) to turn those contracts
-// into live device asserts on every staged group.
+// The 16 B vector path below trusts that every valid group's kVec elements
+// are CONTIGUOUS in global memory (cp.async copies a run, it cannot gather).
+// TAPID_STAGING_DEBUG (DEBUG=1 builds) asserts that contiguity; 16 B
+// alignment is a live runtime branch, not asserted.
 #if defined(TAPID_STAGING_DEBUG)
 #define TAPID_STAGING_ASSERT(cond) assert(cond)
 #else
@@ -219,6 +217,7 @@ __device__ __forceinline__ void AsyncStageFullBTile(
 {
     constexpr uint32_t kVec = 16u / (uint32_t)sizeof(T);  // 4 (f32) / 8 (bf16)
     const uint32_t vec_groups = total / kVec;
+    TAPID_STAGING_ASSERT(total % kVec == 0u);
     for (uint32_t g = t.linear_id; g < vec_groups; g += t.stride) {
         const uint32_t i = g * kVec;
         __pipeline_memcpy_async(destination + i, source(i), 16u, 0u);

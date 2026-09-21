@@ -333,17 +333,7 @@ __device__ void GateUpSwiGLUMicroTileStridedT(
                 for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
                     const TA* pa = current_a +
                         ((t.linear_id >> 4u) * ROW_DIM_PER_THREAD + r) * BK + k4 * 4u;
-                    if constexpr (sizeof(TA) == 4u) {
-                        const float4 v = *reinterpret_cast<const float4*>(pa);
-                        a[r][0] = v.x; a[r][1] = v.y; a[r][2] = v.z; a[r][3] = v.w;
-                    } else {
-                        const uint2 v = *reinterpret_cast<const uint2*>(pa);
-                        const float2 f0 = __bfloat1622float2(
-                            *reinterpret_cast<const __nv_bfloat162*>(&v.x));
-                        const float2 f1 = __bfloat1622float2(
-                            *reinterpret_cast<const __nv_bfloat162*>(&v.y));
-                        a[r][0] = f0.x; a[r][1] = f0.y; a[r][2] = f1.x; a[r][3] = f1.y;
-                    }
+                    LoadA4(pa, a[r]);
                 }
                 #pragma unroll
                 for (uint32_t kk = 0; kk < 4u; kk++) {
