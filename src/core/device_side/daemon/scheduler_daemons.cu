@@ -51,6 +51,48 @@ __device__ void EmitPipelineTrace(
 #define TAPID_TRACE(...) ((void)0)
 #endif
 
+#if defined(TAPID_TEST_PIPELINE_TRACE) && defined(TAPID_TEST_CORE_PROFILE)
+// Issue #172 PR1: the completing worker CTA publishes a scoreboard epoch's
+// first-start / last-end as pipeline-trace records. clock_ns is the STORED
+// worker timestamp (zero-to-timestamp CAS / atomic-max in CoreScoreboardProfile),
+// not the emit-site clock, so the record lines up with StampComplete and
+// ParkPublish in the same IssueTraceRing globaltimer domain.
+__device__ void EmitEpochWorkerTrace(
+    const CoreScoreboardProfile& scoreboard, uint32_t source_dblock,
+    uint32_t pc, uint32_t pc_out, uint32_t batch_id, uint32_t output_dblock)
+{
+    IssueTraceRing* tr = d_config.trace;
+    if (tr == nullptr) return;
+    const TraceEvent events[2] = {TraceEvent::FirstJobStart, TraceEvent::LastJobEnd};
+    const uint64_t clocks[2] = {scoreboard.first_job_start_ns, scoreboard.last_job_end_ns};
+    for (uint32_t i = 0u; i < 2u; i++) {
+        if (clocks[i] == 0u) continue;
+        const uint32_t r = tr->idx.fetch_add(1u, cuda::memory_order_relaxed);
+        IssueTraceRecord& rec = tr->recs[r % N_TRACE];
+        rec.round = r;
+        rec.event = events[i];
+        rec.source_pool = 0xFFu;
+        rec.sink_pool = 0xFFu;
+        rec.reserved_n = 0u;
+        rec.source_dblock = source_dblock;
+        rec.sink_dblock = output_dblock;
+        rec.pc = pc;
+        rec.pc_out = pc_out;
+        rec.batch_id = batch_id;
+        rec.reserve_peak = 0u;
+        rec.free_before = 0xFFFFFFFFu;
+        rec.free_after = 0xFFFFFFFFu;
+        rec.node_kind = 0xFFFFu;
+        rec.layer_idx = 0xFFFFu;
+        rec.src_device = 0xFFu;
+        rec.dst_device = 0xFFu;
+        rec.clock_ns = clocks[i];
+        rec.sm_clock = 0u;
+    }
+    __threadfence();
+}
+#endif
+
 // Weight element size (issue #71). Now a lookup: the local expert map carries the dtype its
 // matrices are stored in. One call site for the size means adding a dtype is a loader change,
 // not an audit of every pointer expression below. The swap pool shares the local pool's dtype
@@ -1937,6 +1979,21 @@ __device__ void InitScoreboard(
         sb->n_jobs_finished.store(0u, cuda::memory_order_release);
     }
 
+    // Issue #172 PR1: a fresh epoch clears the per-epoch first/last worker
+    // markers before any worker can dispatch against this board.
+#ifdef TAPID_TEST_CORE_PROFILE
+    if (t.linear_id == 0) {
+        CoreProfile* profile = d_config.core_profile;
+        if (profile != nullptr) {
+            const uint16_t idx = CoreLookupScoreboardIndex(profile, sb);
+            if (idx != UINT16_MAX && idx < N_TOKEN_BUFFER) {
+                profile->scoreboards[idx].first_job_start_ns = 0u;
+                profile->scoreboards[idx].last_job_end_ns = 0u;
+            }
+        }
+    }
+#endif
+
     // Per-stage directives: 16 slots, one thread each, plain stores. This is
     // all that is left of the per-stage reset -- the completion bitmaps went
     // with the promoter (see the ScoreBoard comment in buffer_types.cuh).
@@ -3601,6 +3658,23 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                 profile_cleanup_start_ns =
                     CoreProfileCaptureActive(d_config.core_profile)
                         ? TapidGlobalClockNs() : 0u;
+#endif
+#if defined(TAPID_TEST_CORE_PROFILE) && defined(TAPID_TEST_PIPELINE_TRACE)
+                // Issue #172 PR1: the completing CTA publishes this epoch's
+                // first-start / last-end timestamps before any cleanup runs.
+                if (CoreProfileCaptureActive(d_config.core_profile) &&
+                    sb->output != nullptr) {
+                    const uint16_t epoch_idx =
+                        CoreLookupScoreboardIndex(d_config.core_profile, sb);
+                    if (epoch_idx != UINT16_MAX && epoch_idx < N_TOKEN_BUFFER) {
+                        EmitEpochWorkerTrace(
+                            d_config.core_profile->scoreboards[epoch_idx],
+                            sb->input != nullptr ? sb->input->dblock_id : 0xFFFFFFFFu,
+                            sb->input != nullptr ? sb->input->pc : 0xFFFFFFFFu,
+                            sb->output->pc, (uint32_t)sb->output->request_id,
+                            sb->output->dblock_id);
+                    }
+                }
 #endif
                 cleaning_output = sb->output;
                 cleaning_program_path = (cleaning_output != nullptr &&

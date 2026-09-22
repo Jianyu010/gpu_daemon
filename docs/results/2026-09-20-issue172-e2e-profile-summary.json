@@ -1,0 +1,858 @@
+{
+  "runs": [
+    {
+      "correctness": {
+        "cosine_similarity": 0.9999925539019348,
+        "diagnostic_policy_is_pass_fail": false,
+        "diagnostic_trigger": true,
+        "max_abs": 0.11144828796386719,
+        "mean_abs": 0.004911716399193359,
+        "ok": true,
+        "rel_max": 0.00407000511893817,
+        "rel_rms": 0.003859058477547916,
+        "rmse": 0.006768423548101239,
+        "worst_coordinate": [
+          0,
+          2955
+        ]
+      },
+      "critical_path_completeness": {
+        "complete": 128,
+        "incomplete": 1,
+        "missing": {
+          "issue_to_stamp_start_ns": 0,
+          "last_job_to_next_issue_ns": 1,
+          "last_job_to_park_publish_ns": 1,
+          "ready_to_next_issue_ns": 1,
+          "stamp_complete_to_first_job_ns": 0,
+          "stamp_ns": 0,
+          "worker_span_ns": 0
+        },
+        "total": 129
+      },
+      "critical_path_summary": {
+        "by_node_kind": {
+          "35": {
+            "count": 48,
+            "issue_to_stamp_start_ns": {
+              "count": 48,
+              "max_ns": 89024,
+              "median_ns": 88352.0,
+              "min_ns": 85312,
+              "p95_ns": 88819.2
+            },
+            "last_job_to_next_issue_ns": {
+              "count": 48,
+              "max_ns": 130336,
+              "median_ns": 102544.0,
+              "min_ns": 97824,
+              "p95_ns": 107860.8
+            },
+            "last_job_to_park_publish_ns": {
+              "count": 48,
+              "max_ns": 28608,
+              "median_ns": 24688.0,
+              "min_ns": 23264,
+              "p95_ns": 25598.4
+            },
+            "ready_to_next_issue_ns": {
+              "count": 48,
+              "max_ns": 104832,
+              "median_ns": 77488.0,
+              "min_ns": 72768,
+              "p95_ns": 83428.8
+            },
+            "stamp_complete_to_first_job_ns": {
+              "count": 48,
+              "max_ns": 6240,
+              "median_ns": 4560.0,
+              "min_ns": 3168,
+              "p95_ns": 5907.2
+            },
+            "stamp_ns": {
+              "count": 48,
+              "max_ns": 54144,
+              "median_ns": 52336.0,
+              "min_ns": 50912,
+              "p95_ns": 53696.0
+            },
+            "worker_span_ns": {
+              "count": 48,
+              "max_ns": 4194592,
+              "median_ns": 4170896.0,
+              "min_ns": 4152256,
+              "p95_ns": 4187323.2
+            }
+          },
+          "36": {
+            "count": 16,
+            "issue_to_stamp_start_ns": {
+              "count": 16,
+              "max_ns": 86784,
+              "median_ns": 85664.0,
+              "min_ns": 85216,
+              "p95_ns": 86424.0
+            },
+            "last_job_to_next_issue_ns": {
+              "count": 16,
+              "max_ns": 107808,
+              "median_ns": 100368.0,
+              "min_ns": 95936,
+              "p95_ns": 105360.0
+            },
+            "last_job_to_park_publish_ns": {
+              "count": 16,
+              "max_ns": 25760,
+              "median_ns": 24432.0,
+              "min_ns": 22880,
+              "p95_ns": 25352.0
+            },
+            "ready_to_next_issue_ns": {
+              "count": 16,
+              "max_ns": 82688,
+              "median_ns": 76080.0,
+              "min_ns": 72320,
+              "p95_ns": 81176.0
+            },
+            "stamp_complete_to_first_job_ns": {
+              "count": 16,
+              "max_ns": 6208,
+              "median_ns": 4784.0,
+              "min_ns": 4032,
+              "p95_ns": 5752.0
+            },
+            "stamp_ns": {
+              "count": 16,
+              "max_ns": 44192,
+              "median_ns": 42816.0,
+              "min_ns": 41504,
+              "p95_ns": 43880.0
+            },
+            "worker_span_ns": {
+              "count": 16,
+              "max_ns": 2233024,
+              "median_ns": 2219488.0,
+              "min_ns": 2199264,
+              "p95_ns": 2231176.0
+            }
+          },
+          "38": {
+            "count": 64,
+            "issue_to_stamp_start_ns": {
+              "count": 64,
+              "max_ns": 58368,
+              "median_ns": 57888.0,
+              "min_ns": 56960,
+              "p95_ns": 58240.0
+            },
+            "last_job_to_next_issue_ns": {
+              "count": 64,
+              "max_ns": 115488,
+              "median_ns": 107488.0,
+              "min_ns": 99616,
+              "p95_ns": 112969.59999999999
+            },
+            "last_job_to_park_publish_ns": {
+              "count": 64,
+              "max_ns": 25664,
+              "median_ns": 24384.0,
+              "min_ns": 22336,
+              "p95_ns": 25440.0
+            },
+            "ready_to_next_issue_ns": {
+              "count": 64,
+              "max_ns": 89920,
+              "median_ns": 82688.0,
+              "min_ns": 75104,
+              "p95_ns": 88470.4
+            },
+            "stamp_complete_to_first_job_ns": {
+              "count": 64,
+              "max_ns": 6336,
+              "median_ns": 4640.0,
+              "min_ns": 4032,
+              "p95_ns": 5772.799999999999
+            },
+            "stamp_ns": {
+              "count": 64,
+              "max_ns": 31168,
+              "median_ns": 30240.0,
+              "min_ns": 29344,
+              "p95_ns": 31008.0
+            },
+            "worker_span_ns": {
+              "count": 64,
+              "max_ns": 2631520,
+              "median_ns": 2605168.0,
+              "min_ns": 2584736,
+              "p95_ns": 2618452.8
+            }
+          },
+          "39": {
+            "count": 1,
+            "issue_to_stamp_start_ns": {
+              "count": 1,
+              "max_ns": 41952,
+              "median_ns": 41952,
+              "min_ns": 41952,
+              "p95_ns": 41952
+            },
+            "last_job_to_next_issue_ns": null,
+            "last_job_to_park_publish_ns": null,
+            "ready_to_next_issue_ns": null,
+            "stamp_complete_to_first_job_ns": {
+              "count": 1,
+              "max_ns": 4320,
+              "median_ns": 4320,
+              "min_ns": 4320,
+              "p95_ns": 4320
+            },
+            "stamp_ns": {
+              "count": 1,
+              "max_ns": 19616,
+              "median_ns": 19616,
+              "min_ns": 19616,
+              "p95_ns": 19616
+            },
+            "worker_span_ns": {
+              "count": 1,
+              "max_ns": 76800,
+              "median_ns": 76800,
+              "min_ns": 76800,
+              "p95_ns": 76800
+            }
+          }
+        },
+        "by_token_count": {
+          "32": {
+            "count": 129,
+            "issue_to_stamp_start_ns": {
+              "count": 129,
+              "max_ns": 89024,
+              "median_ns": 58368,
+              "min_ns": 41952,
+              "p95_ns": 88736.0
+            },
+            "last_job_to_next_issue_ns": {
+              "count": 128,
+              "max_ns": 130336,
+              "median_ns": 104304.0,
+              "min_ns": 95936,
+              "p95_ns": 112019.2
+            },
+            "last_job_to_park_publish_ns": {
+              "count": 128,
+              "max_ns": 28608,
+              "median_ns": 24480.0,
+              "min_ns": 22336,
+              "p95_ns": 25524.8
+            },
+            "ready_to_next_issue_ns": {
+              "count": 128,
+              "max_ns": 104832,
+              "median_ns": 79952.0,
+              "min_ns": 72320,
+              "p95_ns": 87614.4
+            },
+            "stamp_complete_to_first_job_ns": {
+              "count": 129,
+              "max_ns": 6336,
+              "median_ns": 4640,
+              "min_ns": 3168,
+              "p95_ns": 5824.0
+            },
+            "stamp_ns": {
+              "count": 129,
+              "max_ns": 54144,
+              "median_ns": 31168,
+              "min_ns": 19616,
+              "p95_ns": 52793.6
+            },
+            "worker_span_ns": {
+              "count": 129,
+              "max_ns": 4194592,
+              "median_ns": 2610560,
+              "min_ns": 76800,
+              "p95_ns": 4179974.4
+            }
+          }
+        }
+      },
+      "mode": "aggregate",
+      "tokens": 32,
+      "trace_count": 781,
+      "trace_dropped": 0,
+      "wall_seconds": 0.4379929439164698
+    },
+    {
+      "correctness": {
+        "cosine_similarity": 0.999992375905335,
+        "diagnostic_policy_is_pass_fail": false,
+        "diagnostic_trigger": true,
+        "max_abs": 0.11144733428955078,
+        "mean_abs": 0.005203112092749773,
+        "ok": true,
+        "rel_max": 0.004526531070732737,
+        "rel_rms": 0.003905662999636448,
+        "rmse": 0.007201855984712529,
+        "worst_coordinate": [
+          0,
+          2955
+        ]
+      },
+      "critical_path_completeness": {
+        "complete": 128,
+        "incomplete": 1,
+        "missing": {
+          "issue_to_stamp_start_ns": 0,
+          "last_job_to_next_issue_ns": 1,
+          "last_job_to_park_publish_ns": 1,
+          "ready_to_next_issue_ns": 1,
+          "stamp_complete_to_first_job_ns": 0,
+          "stamp_ns": 0,
+          "worker_span_ns": 0
+        },
+        "total": 129
+      },
+      "critical_path_summary": {
+        "by_node_kind": {
+          "35": {
+            "count": 48,
+            "issue_to_stamp_start_ns": {
+              "count": 48,
+              "max_ns": 34528,
+              "median_ns": 34176.0,
+              "min_ns": 30784,
+              "p95_ns": 34432.0
+            },
+            "last_job_to_next_issue_ns": {
+              "count": 48,
+              "max_ns": 102176,
+              "median_ns": 95488.0,
+              "min_ns": 89344,
+              "p95_ns": 100654.4
+            },
+            "last_job_to_park_publish_ns": {
+              "count": 48,
+              "max_ns": 27488,
+              "median_ns": 24256.0,
+              "min_ns": 21952,
+              "p95_ns": 25502.4
+            },
+            "ready_to_next_issue_ns": {
+              "count": 48,
+              "max_ns": 77600,
+              "median_ns": 71056.0,
+              "min_ns": 64512,
+              "p95_ns": 75508.8
+            },
+            "stamp_complete_to_first_job_ns": {
+              "count": 48,
+              "max_ns": 5760,
+              "median_ns": 4096.0,
+              "min_ns": 2016,
+              "p95_ns": 4913.599999999999
+            },
+            "stamp_ns": {
+              "count": 48,
+              "max_ns": 55456,
+              "median_ns": 53888.0,
+              "min_ns": 51712,
+              "p95_ns": 54441.6
+            },
+            "worker_span_ns": {
+              "count": 48,
+              "max_ns": 877280,
+              "median_ns": 872224.0,
+              "min_ns": 866112,
+              "p95_ns": 876881.6
+            }
+          },
+          "36": {
+            "count": 16,
+            "issue_to_stamp_start_ns": {
+              "count": 16,
+              "max_ns": 32256,
+              "median_ns": 31488.0,
+              "min_ns": 31040,
+              "p95_ns": 32256.0
+            },
+            "last_job_to_next_issue_ns": {
+              "count": 16,
+              "max_ns": 99680,
+              "median_ns": 96816.0,
+              "min_ns": 90304,
+              "p95_ns": 99680.0
+            },
+            "last_job_to_park_publish_ns": {
+              "count": 16,
+              "max_ns": 25408,
+              "median_ns": 24400.0,
+              "min_ns": 22880,
+              "p95_ns": 25096.0
+            },
+            "ready_to_next_issue_ns": {
+              "count": 16,
+              "max_ns": 75936,
+              "median_ns": 72272.0,
+              "min_ns": 66272,
+              "p95_ns": 75000.0
+            },
+            "stamp_complete_to_first_job_ns": {
+              "count": 16,
+              "max_ns": 5536,
+              "median_ns": 4272.0,
+              "min_ns": 3904,
+              "p95_ns": 5416.0
+            },
+            "stamp_ns": {
+              "count": 16,
+              "max_ns": 44128,
+              "median_ns": 43488.0,
+              "min_ns": 42624,
+              "p95_ns": 44056.0
+            },
+            "worker_span_ns": {
+              "count": 16,
+              "max_ns": 548992,
+              "median_ns": 540864.0,
+              "min_ns": 536480,
+              "p95_ns": 546808.0
+            }
+          },
+          "38": {
+            "count": 64,
+            "issue_to_stamp_start_ns": {
+              "count": 64,
+              "max_ns": 25728,
+              "median_ns": 25152.0,
+              "min_ns": 24128,
+              "p95_ns": 25568.0
+            },
+            "last_job_to_next_issue_ns": {
+              "count": 64,
+              "max_ns": 108352,
+              "median_ns": 100896.0,
+              "min_ns": 93440,
+              "p95_ns": 106568.0
+            },
+            "last_job_to_park_publish_ns": {
+              "count": 64,
+              "max_ns": 25600,
+              "median_ns": 24192.0,
+              "min_ns": 21184,
+              "p95_ns": 25147.2
+            },
+            "ready_to_next_issue_ns": {
+              "count": 64,
+              "max_ns": 83968,
+              "median_ns": 76752.0,
+              "min_ns": 70368,
+              "p95_ns": 83182.4
+            },
+            "stamp_complete_to_first_job_ns": {
+              "count": 64,
+              "max_ns": 7040,
+              "median_ns": 4352.0,
+              "min_ns": 3776,
+              "p95_ns": 5723.2
+            },
+            "stamp_ns": {
+              "count": 64,
+              "max_ns": 31360,
+              "median_ns": 30656.0,
+              "min_ns": 29824,
+              "p95_ns": 31304.0
+            },
+            "worker_span_ns": {
+              "count": 64,
+              "max_ns": 716064,
+              "median_ns": 705392.0,
+              "min_ns": 695712,
+              "p95_ns": 712840.0
+            }
+          },
+          "39": {
+            "count": 1,
+            "issue_to_stamp_start_ns": {
+              "count": 1,
+              "max_ns": 20864,
+              "median_ns": 20864,
+              "min_ns": 20864,
+              "p95_ns": 20864
+            },
+            "last_job_to_next_issue_ns": null,
+            "last_job_to_park_publish_ns": null,
+            "ready_to_next_issue_ns": null,
+            "stamp_complete_to_first_job_ns": {
+              "count": 1,
+              "max_ns": 3584,
+              "median_ns": 3584,
+              "min_ns": 3584,
+              "p95_ns": 3584
+            },
+            "stamp_ns": {
+              "count": 1,
+              "max_ns": 20352,
+              "median_ns": 20352,
+              "min_ns": 20352,
+              "p95_ns": 20352
+            },
+            "worker_span_ns": {
+              "count": 1,
+              "max_ns": 14848,
+              "median_ns": 14848,
+              "min_ns": 14848,
+              "p95_ns": 14848
+            }
+          }
+        },
+        "by_token_count": {
+          "4": {
+            "count": 129,
+            "issue_to_stamp_start_ns": {
+              "count": 129,
+              "max_ns": 34528,
+              "median_ns": 25728,
+              "min_ns": 20864,
+              "p95_ns": 34419.2
+            },
+            "last_job_to_next_issue_ns": {
+              "count": 128,
+              "max_ns": 108352,
+              "median_ns": 98608.0,
+              "min_ns": 89344,
+              "p95_ns": 105897.6
+            },
+            "last_job_to_park_publish_ns": {
+              "count": 128,
+              "max_ns": 27488,
+              "median_ns": 24256.0,
+              "min_ns": 21184,
+              "p95_ns": 25332.8
+            },
+            "ready_to_next_issue_ns": {
+              "count": 128,
+              "max_ns": 83968,
+              "median_ns": 74128.0,
+              "min_ns": 64512,
+              "p95_ns": 82254.4
+            },
+            "stamp_complete_to_first_job_ns": {
+              "count": 129,
+              "max_ns": 7040,
+              "median_ns": 4256,
+              "min_ns": 2016,
+              "p95_ns": 5593.599999999999
+            },
+            "stamp_ns": {
+              "count": 129,
+              "max_ns": 55456,
+              "median_ns": 31360,
+              "min_ns": 20352,
+              "p95_ns": 54240.0
+            },
+            "worker_span_ns": {
+              "count": 129,
+              "max_ns": 877280,
+              "median_ns": 709344,
+              "min_ns": 14848,
+              "p95_ns": 876006.4
+            }
+          }
+        }
+      },
+      "mode": "aggregate",
+      "tokens": 4,
+      "trace_count": 781,
+      "trace_dropped": 0,
+      "wall_seconds": 0.11895882803946733
+    },
+    {
+      "correctness": {
+        "cosine_similarity": 0.9999910677369116,
+        "diagnostic_policy_is_pass_fail": false,
+        "diagnostic_trigger": true,
+        "max_abs": 0.1450948715209961,
+        "mean_abs": 0.0053600497871262075,
+        "ok": true,
+        "rel_max": 0.00529875227884693,
+        "rel_rms": 0.0042287608123476525,
+        "rmse": 0.007385956308437614,
+        "worst_coordinate": [
+          49,
+          3219
+        ]
+      },
+      "critical_path_completeness": {
+        "complete": 128,
+        "incomplete": 1,
+        "missing": {
+          "issue_to_stamp_start_ns": 0,
+          "last_job_to_next_issue_ns": 1,
+          "last_job_to_park_publish_ns": 1,
+          "ready_to_next_issue_ns": 1,
+          "stamp_complete_to_first_job_ns": 0,
+          "stamp_ns": 0,
+          "worker_span_ns": 0
+        },
+        "total": 129
+      },
+      "critical_path_summary": {
+        "by_node_kind": {
+          "35": {
+            "count": 48,
+            "issue_to_stamp_start_ns": {
+              "count": 48,
+              "max_ns": 199936,
+              "median_ns": 198736.0,
+              "min_ns": 195584,
+              "p95_ns": 199688.0
+            },
+            "last_job_to_next_issue_ns": {
+              "count": 48,
+              "max_ns": 115808,
+              "median_ns": 108304.0,
+              "min_ns": 103072,
+              "p95_ns": 114046.4
+            },
+            "last_job_to_park_publish_ns": {
+              "count": 48,
+              "max_ns": 29312,
+              "median_ns": 25040.0,
+              "min_ns": 23040,
+              "p95_ns": 25684.8
+            },
+            "ready_to_next_issue_ns": {
+              "count": 48,
+              "max_ns": 89984,
+              "median_ns": 83440.0,
+              "min_ns": 78560,
+              "p95_ns": 89200.0
+            },
+            "stamp_complete_to_first_job_ns": {
+              "count": 48,
+              "max_ns": 6048,
+              "median_ns": 4576.0,
+              "min_ns": 2496,
+              "p95_ns": 5555.2
+            },
+            "stamp_ns": {
+              "count": 48,
+              "max_ns": 54048,
+              "median_ns": 52288.0,
+              "min_ns": 50848,
+              "p95_ns": 53696.0
+            },
+            "worker_span_ns": {
+              "count": 48,
+              "max_ns": 7831680,
+              "median_ns": 7791104.0,
+              "min_ns": 7766400,
+              "p95_ns": 7820017.6
+            }
+          },
+          "36": {
+            "count": 16,
+            "issue_to_stamp_start_ns": {
+              "count": 16,
+              "max_ns": 197408,
+              "median_ns": 196144.0,
+              "min_ns": 195424,
+              "p95_ns": 197096.0
+            },
+            "last_job_to_next_issue_ns": {
+              "count": 16,
+              "max_ns": 111520,
+              "median_ns": 108688.0,
+              "min_ns": 103456,
+              "p95_ns": 111520.0
+            },
+            "last_job_to_park_publish_ns": {
+              "count": 16,
+              "max_ns": 25728,
+              "median_ns": 24608.0,
+              "min_ns": 23904,
+              "p95_ns": 25320.0
+            },
+            "ready_to_next_issue_ns": {
+              "count": 16,
+              "max_ns": 87296,
+              "median_ns": 84160.0,
+              "min_ns": 78816,
+              "p95_ns": 87296.0
+            },
+            "stamp_complete_to_first_job_ns": {
+              "count": 16,
+              "max_ns": 6560,
+              "median_ns": 4768.0,
+              "min_ns": 4288,
+              "p95_ns": 6488.0
+            },
+            "stamp_ns": {
+              "count": 16,
+              "max_ns": 43456,
+              "median_ns": 42784.0,
+              "min_ns": 41568,
+              "p95_ns": 43432.0
+            },
+            "worker_span_ns": {
+              "count": 16,
+              "max_ns": 4512832,
+              "median_ns": 4497184.0,
+              "min_ns": 4469536,
+              "p95_ns": 4507840.0
+            }
+          },
+          "38": {
+            "count": 64,
+            "issue_to_stamp_start_ns": {
+              "count": 64,
+              "max_ns": 177664,
+              "median_ns": 176352.0,
+              "min_ns": 175424,
+              "p95_ns": 177268.8
+            },
+            "last_job_to_next_issue_ns": {
+              "count": 64,
+              "max_ns": 122176,
+              "median_ns": 113456.0,
+              "min_ns": 104992,
+              "p95_ns": 120006.4
+            },
+            "last_job_to_park_publish_ns": {
+              "count": 64,
+              "max_ns": 25536,
+              "median_ns": 23968.0,
+              "min_ns": 22912,
+              "p95_ns": 25147.2
+            },
+            "ready_to_next_issue_ns": {
+              "count": 64,
+              "max_ns": 97440,
+              "median_ns": 89504.0,
+              "min_ns": 80736,
+              "p95_ns": 95483.2
+            },
+            "stamp_complete_to_first_job_ns": {
+              "count": 64,
+              "max_ns": 6464,
+              "median_ns": 4752.0,
+              "min_ns": 4032,
+              "p95_ns": 6103.999999999997
+            },
+            "stamp_ns": {
+              "count": 64,
+              "max_ns": 31296,
+              "median_ns": 30208.0,
+              "min_ns": 29280,
+              "p95_ns": 31003.2
+            },
+            "worker_span_ns": {
+              "count": 64,
+              "max_ns": 5275008,
+              "median_ns": 5238896.0,
+              "min_ns": 5183616,
+              "p95_ns": 5263622.4
+            }
+          },
+          "39": {
+            "count": 1,
+            "issue_to_stamp_start_ns": {
+              "count": 1,
+              "max_ns": 65472,
+              "median_ns": 65472,
+              "min_ns": 65472,
+              "p95_ns": 65472
+            },
+            "last_job_to_next_issue_ns": null,
+            "last_job_to_park_publish_ns": null,
+            "ready_to_next_issue_ns": null,
+            "stamp_complete_to_first_job_ns": {
+              "count": 1,
+              "max_ns": 5472,
+              "median_ns": 5472,
+              "min_ns": 5472,
+              "p95_ns": 5472
+            },
+            "stamp_ns": {
+              "count": 1,
+              "max_ns": 19232,
+              "median_ns": 19232,
+              "min_ns": 19232,
+              "p95_ns": 19232
+            },
+            "worker_span_ns": {
+              "count": 1,
+              "max_ns": 135200,
+              "median_ns": 135200,
+              "min_ns": 135200,
+              "p95_ns": 135200
+            }
+          }
+        },
+        "by_token_count": {
+          "64": {
+            "count": 129,
+            "issue_to_stamp_start_ns": {
+              "count": 129,
+              "max_ns": 199936,
+              "median_ns": 177664,
+              "min_ns": 65472,
+              "p95_ns": 199468.8
+            },
+            "last_job_to_next_issue_ns": {
+              "count": 128,
+              "max_ns": 122176,
+              "median_ns": 110544.0,
+              "min_ns": 103072,
+              "p95_ns": 118998.4
+            },
+            "last_job_to_park_publish_ns": {
+              "count": 128,
+              "max_ns": 29312,
+              "median_ns": 24448.0,
+              "min_ns": 22912,
+              "p95_ns": 25577.6
+            },
+            "ready_to_next_issue_ns": {
+              "count": 128,
+              "max_ns": 97440,
+              "median_ns": 86432.0,
+              "min_ns": 78560,
+              "p95_ns": 94180.8
+            },
+            "stamp_complete_to_first_job_ns": {
+              "count": 129,
+              "max_ns": 6560,
+              "median_ns": 4672,
+              "min_ns": 2496,
+              "p95_ns": 6105.599999999999
+            },
+            "stamp_ns": {
+              "count": 129,
+              "max_ns": 54048,
+              "median_ns": 31296,
+              "min_ns": 19232,
+              "p95_ns": 53472.0
+            },
+            "worker_span_ns": {
+              "count": 129,
+              "max_ns": 7831680,
+              "median_ns": 5248992,
+              "min_ns": 135200,
+              "p95_ns": 7810694.4
+            }
+          }
+        }
+      },
+      "mode": "aggregate",
+      "tokens": 64,
+      "trace_count": 781,
+      "trace_dropped": 0,
+      "wall_seconds": 0.8385524209588766
+    }
+  ],
+  "schema": "issue172.prefill_core_profile.e2e.v1",
+  "source_dir": "/data/ljy/issue172-profile/e2e"
+}

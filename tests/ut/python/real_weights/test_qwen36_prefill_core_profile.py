@@ -65,3 +65,17 @@ def test_diagnostic_threshold_is_not_treated_as_a_correctness_failure():
     assert profiler.metrics_are_finite(metrics)
     assert profiler.compare.diagnostic_trigger(metrics)
     assert not profiler.metrics_are_finite({**metrics, "rel_rms": math.nan})
+
+
+def test_trace_dict_reports_ring_wrap_status():
+    records = [
+        type("Record", (), {
+            "round": 4096, "event": 0, "node_kind": 1, "layer_idx": 0,
+            "source_dblock": 2, "sink_dblock": 3, "pc": 4, "pc_out": 5,
+            "batch_id": 6, "clock_ns": 100, "sm_clock": 200,
+        })(),
+    ]
+    trace = profiler._trace_dict(records)
+    assert trace["wrapped"] is True
+    assert trace["overwritten_records"] == 4096
+    assert trace["dropped"] == trace["overwritten_records"]

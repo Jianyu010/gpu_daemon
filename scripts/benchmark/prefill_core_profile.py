@@ -112,9 +112,18 @@ def _trace_dict(records) -> dict:
             "clock_ns": int(record.clock_ns), "sm_clock": int(record.sm_clock),
         })
     clocks = [row["clock_ns"] for row in rows if row["clock_ns"]]
+    rounds = [row["round"] for row in rows]
+    ring_capacity = 4096  # include/core/shared/buffer_types.cuh::N_TRACE
+    highest_round = max(rounds, default=-1)
+    wrapped = highest_round >= ring_capacity
+    overwritten = max(0, highest_round + 1 - len(rows)) if wrapped else 0
     return {
         "count": len(rows),
         "span_ns": max(clocks) - min(clocks) if clocks else 0,
+        "ring_capacity": ring_capacity,
+        "wrapped": wrapped,
+        "overwritten_records": overwritten,
+        "dropped": overwritten,
         "records": rows,
     }
 
@@ -132,7 +141,7 @@ def run(args) -> list[dict]:
     from tapid.bench.abi import Abi, DTYPE_F32, N_WORK_SLABS
     from tapid.bench.core_profile import (
         CoreProfileLayout, format_profile_summary, profile_to_dict,
-        write_profile_json,
+        correlate_critical_path, write_profile_json,
     )
     from tapid.bench.session import Session
 
@@ -275,6 +284,7 @@ def run(args) -> list[dict]:
                     **metrics,
                 },
                 "pipeline_trace": _trace_dict(trace),
+                "critical_path": correlate_critical_path(trace, token_count=tokens),
                 })
                 path = args.output_dir / output_filename(tokens, mode, repeat)
                 write_profile_json(path, report)

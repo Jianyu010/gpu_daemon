@@ -81,8 +81,20 @@ __device__ uint64_t CoreWorkerOnDispatch(
                   v);
     }
 
-    if (dequeued_ns == 0u) return 0u;
     const uint64_t now = TapidGlobalClockNs();
+
+    // Issue #172 PR1: claim this epoch's first body start exactly once with a
+    // zero-to-timestamp CAS (reset by InitScoreboard).
+    const uint16_t scoreboard_index = CoreLookupScoreboardIndex(profile, job.sb);
+    if (scoreboard_index != UINT16_MAX && scoreboard_index < N_TOKEN_BUFFER) {
+        CoreScoreboardProfile& scoreboard = profile->scoreboards[scoreboard_index];
+        unsigned long long* slot = reinterpret_cast<unsigned long long*>(
+            &scoreboard.first_job_start_ns);
+        unsigned long long expected = 0ull;
+        atomicCAS(slot, expected, (unsigned long long)now);
+    }
+
+    if (dequeued_ns == 0u) return 0u;
     CoreWorkerProfile& worker = profile->workers[worker_id];
     CoreWorkerOpProfile& op = worker.op[(uint8_t)job.func_type];
     CoreDurationAdd(op.dequeue_to_dispatch,
@@ -103,8 +115,17 @@ __device__ uint64_t CoreWorkerOnBodyComplete(
             1u, cuda::memory_order_relaxed);
     }
 
-    if (body_start_ns == 0u) return 0u;
     const uint64_t now = TapidGlobalClockNs();
+
+    // Issue #172 PR1: advance this epoch's last body end (atomic-max).
+    const uint16_t scoreboard_index = CoreLookupScoreboardIndex(profile, job.sb);
+    if (scoreboard_index != UINT16_MAX && scoreboard_index < N_TOKEN_BUFFER) {
+        atomicMax(reinterpret_cast<unsigned long long*>(
+                      &profile->scoreboards[scoreboard_index].last_job_end_ns),
+                  now);
+    }
+
+    if (body_start_ns == 0u) return 0u;
     CoreWorkerProfile& worker = profile->workers[worker_id];
     CoreWorkerOpProfile& op = worker.op[(uint8_t)job.func_type];
     CoreDurationAdd(op.body, now >= body_start_ns ? now - body_start_ns : 0u);

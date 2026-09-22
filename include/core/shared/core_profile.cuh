@@ -12,7 +12,7 @@
 
 struct ScoreBoard;
 
-static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 4u;
+static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 5u;
 static constexpr uint32_t CORE_PROFILE_FUNC_CAPACITY = 256u;
 static constexpr uint32_t CORE_PROFILE_EVENT_CAPACITY = 8192u;
 static constexpr uint32_t CORE_PROFILE_SCOREBOARD_MAP_CAPACITY = 32u;
@@ -463,6 +463,15 @@ struct CoreScoreboardProfile {
     uint64_t row_ready_ns[MAX_PIPELINE_STAGES][MAX_COMPLETION_ROW_GROUPS]{};
     uint64_t col_ready_ns[MAX_PIPELINE_STAGES][MAX_COMPLETION_COL_GROUPS]{};
     uint64_t stage_ready_ns[MAX_PIPELINE_STAGES]{};
+    // Issue #172 PR1: per-epoch worker-execution markers. first_job_start_ns is
+    // claimed once by a zero-to-timestamp CAS at the first body dispatch;
+    // last_job_end_ns is advanced by atomic-max at every body completion. Both
+    // are reset in InitScoreboard when the board is claimed for a new epoch, so
+    // each scoreboard epoch carries exactly one first-start and one monotonic
+    // last-end. The completing worker CTA emits them as FirstJobStart/LastJobEnd
+    // pipeline-trace records carrying these STORED timestamps.
+    uint64_t first_job_start_ns{0};
+    uint64_t last_job_end_ns{0};
     uint64_t last_visit_ns{0};
     // Issue #122 per-SOP profile: peak number of workers simultaneously
     // active on this scoreboard (high-water mark of popcount(active_workers[])).

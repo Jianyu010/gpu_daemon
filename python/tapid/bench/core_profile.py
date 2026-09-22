@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
+import statistics
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
 
-CORE_PROFILE_SCHEMA_VERSION = 4
+CORE_PROFILE_SCHEMA_VERSION = 5
 
 ISSUER_PHASE_NAMES = (
     "source_poll", "sink_claim", "scoreboard_claim", "plan_and_bind",
@@ -32,6 +34,245 @@ EVENT_NAMES = (
     "long_issuer_wait", "long_promotion_lag", "long_worker_gap",
 )
 MODE_NAMES = {0: "off", 1: "aggregate", 2: "sampled_events"}
+
+
+_TRACE_NAMES = {
+    0: "Issue", 10: "ParkPublish", 12: "StampComplete", 14: "StampStart",
+    15: "FirstJobStart", 16: "LastJobEnd",
+}
+
+
+def _trace_value(record, name, default=None):
+    if isinstance(record, Mapping):
+        return record.get(name, default)
+    return getattr(record, name, default)
+
+
+def _trace_event_name(record):
+    event = _trace_value(record, "event")
+    if isinstance(event, str):
+        return event
+    if event is None:
+        event = _trace_value(record, "type")
+    return _TRACE_NAMES.get(int(event), f"event_{int(event)}")
+
+
+def _trace_row(record):
+    return {
+        name: int(_trace_value(record, name, 0) or 0)
+        for name in ("round", "source_dblock", "sink_dblock", "pc", "pc_out", "batch_id", "node_kind", "layer_idx", "clock_ns")
+    } | {"event": _trace_event_name(record)}
+
+
+def _critical_path_percentile(values, fraction):
+    if not values:
+        return None
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    position = (len(ordered) - 1) * fraction
+    low = math.floor(position)
+    high = math.ceil(position)
+    if low == high:
+        return ordered[low]
+    return ordered[low] + (ordered[high] - ordered[low]) * (position - low)
+
+
+def _critical_path_stats(rows):
+    fields = (
+        "issue_to_stamp_start_ns", "stamp_ns", "stamp_complete_to_first_job_ns",
+        "worker_span_ns", "last_job_to_park_publish_ns", "ready_to_next_issue_ns",
+        "last_job_to_next_issue_ns",
+    )
+    result = {}
+    for field in fields:
+        values = [int(row[field]) for row in rows if row.get(field) is not None]
+        if not values:
+            result[field] = None
+            continue
+        result[field] = {
+            "count": len(values), "min_ns": min(values),
+            "median_ns": statistics.median(values),
+            "p95_ns": _critical_path_percentile(values, 0.95),
+            "max_ns": max(values),
+        }
+    return result
+
+
+def correlate_critical_path(records, *, token_count=None):
+    """Correlate issuer, worker, and publication trace records by lineage.
+
+    The trace ring is a concurrent stream, so round order is retained only for
+    diagnostics.  All timing matches use globaltimer order plus the batch and
+    block/PC lineage carried by each record.  Unmatched boundaries stay null in
+    the raw rows and are counted in ``completeness``.
+    """
+    trace = sorted((_trace_row(record) for record in records), key=lambda row: row["clock_ns"])
+    if any(row["clock_ns"] < 0 for row in trace):
+        raise ValueError("critical-path trace contains a negative timestamp")
+
+    issues = [row for row in trace if row["event"] == "Issue"]
+    starts = [row for row in trace if row["event"] == "StampStart"]
+    completes = [row for row in trace if row["event"] == "StampComplete"]
+    first_jobs = [row for row in trace if row["event"] == "FirstJobStart"]
+    last_jobs = [row for row in trace if row["event"] == "LastJobEnd"]
+    publishes = [row for row in trace if row["event"] == "ParkPublish"]
+
+    def same_step(left, right):
+        return (
+            left["batch_id"] == right["batch_id"] and
+            left["source_dblock"] == right["source_dblock"] and
+            left["sink_dblock"] == right["sink_dblock"] and
+            left["pc"] == right["pc"] and left["pc_out"] == right["pc_out"]
+        )
+
+    invalid = 0xFFFFFFFF
+    used = {"stamp_start": set(), "stamp_complete": set(), "first_job": set(),
+            "last_job": set(), "publish": set()}
+
+    def next_match(candidates, predicate, after, kind=None):
+        for index, candidate in enumerate(candidates):
+            if kind is not None and index in used[kind]:
+                continue
+            if candidate["clock_ns"] > after and predicate(candidate):
+                if kind is not None:
+                    used[kind].add(index)
+                return candidate
+        return None
+
+    def worker_lineage(issue, item):
+        return (
+            item["batch_id"] == issue["batch_id"] and
+            item["source_dblock"] in (invalid, issue["source_dblock"]) and
+            item["sink_dblock"] in (invalid, issue["sink_dblock"]) and
+            item["pc"] in (invalid, issue["pc"]) and
+            item["pc_out"] == issue["pc_out"]
+        )
+
+    rows = []
+    for issue in issues:
+        matching_starts = [item for item in starts if same_step(issue, item)]
+        if any(item["clock_ns"] <= issue["clock_ns"] for item in matching_starts):
+            raise ValueError("critical-path trace contains a negative interval")
+        matching_completes = [item for item in completes if same_step(issue, item)]
+        if any(item["clock_ns"] <= issue["clock_ns"] for item in matching_completes):
+            raise ValueError("critical-path trace contains a negative interval")
+        start = next_match(
+            starts, lambda item: same_step(issue, item), issue["clock_ns"],
+            "stamp_start")
+        if start is not None and any(
+            item["clock_ns"] <= start["clock_ns"] for item in matching_completes
+        ):
+            raise ValueError("critical-path trace contains a negative interval")
+        complete = next_match(
+            completes,
+            lambda item: same_step(issue, item),
+            start["clock_ns"] if start else issue["clock_ns"],
+            "stamp_complete",
+        )
+        worker_candidates = [item for item in first_jobs if worker_lineage(issue, item)]
+        last_candidates = [item for item in last_jobs if worker_lineage(issue, item)]
+        publish_candidates = [item for item in publishes if (
+            item["batch_id"] == issue["batch_id"] and
+            item["sink_dblock"] == issue["sink_dblock"] and
+            item["pc_out"] == issue["pc_out"]
+        )]
+        first = next_match(
+            first_jobs,
+            lambda item: worker_lineage(issue, item),
+            complete["clock_ns"] if complete else issue["clock_ns"],
+            "first_job",
+        )
+        if complete is not None and any(
+            item["clock_ns"] <= complete["clock_ns"] for item in worker_candidates
+        ):
+            raise ValueError("critical-path trace contains a negative interval")
+        last = next_match(
+            last_jobs,
+            lambda item: worker_lineage(issue, item),
+            first["clock_ns"] if first else (complete["clock_ns"] if complete else issue["clock_ns"]),
+            "last_job",
+        )
+        if first is not None and any(
+            item["clock_ns"] <= first["clock_ns"] for item in last_candidates
+        ):
+            raise ValueError("critical-path trace contains a negative interval")
+        publish = next_match(
+            publishes,
+            lambda item: (
+                item["batch_id"] == issue["batch_id"] and
+                item["sink_dblock"] == issue["sink_dblock"] and
+                item["pc_out"] == issue["pc_out"]
+            ),
+            last["clock_ns"] if last else (first["clock_ns"] if first else issue["clock_ns"]),
+            "publish",
+        )
+        if last is not None and any(
+            item["clock_ns"] <= last["clock_ns"] for item in publish_candidates
+        ):
+            raise ValueError("critical-path trace contains a negative interval")
+        next_issue = None
+        if publish is not None:
+            next_issue = next_match(
+                issues,
+                lambda item: (
+                    item["batch_id"] == publish["batch_id"] and
+                    item["source_dblock"] == publish["sink_dblock"] and
+                    (publish["pc_out"] == invalid or item["pc"] == publish["pc_out"])
+                ),
+                publish["clock_ns"],
+                # Issue records are not consumed: one issue is the row for the
+                # next SOP and also the successor anchor for its predecessor.
+            )
+
+        def delta(left, right):
+            if left is None or right is None:
+                return None
+            value = right["clock_ns"] - left["clock_ns"]
+            if value < 0:
+                raise ValueError("critical-path trace contains a negative interval")
+            return value
+
+        row = {
+            "batch_id": issue["batch_id"], "pc": issue["pc"], "pc_out": issue["pc_out"],
+            "source_dblock": issue["source_dblock"], "sink_dblock": issue["sink_dblock"],
+            "node_kind": issue["node_kind"], "layer_idx": issue["layer_idx"],
+            "token_count": int(token_count) if token_count is not None else None,
+            "issue_clock_ns": issue["clock_ns"],
+            "issue_to_stamp_start_ns": delta(issue, start),
+            "stamp_ns": delta(start, complete),
+            "stamp_complete_to_first_job_ns": delta(complete, first),
+            "worker_span_ns": delta(first, last),
+            "last_job_to_park_publish_ns": delta(last, publish),
+            "ready_to_next_issue_ns": delta(publish, next_issue),
+            "last_job_to_next_issue_ns": delta(last, next_issue),
+            "complete": all(value is not None for value in (
+                start, complete, first, last, publish, next_issue,
+            )),
+        }
+        rows.append(row)
+
+    missing = {field: sum(row[field] is None for row in rows) for field in (
+        "issue_to_stamp_start_ns", "stamp_ns", "stamp_complete_to_first_job_ns",
+        "worker_span_ns", "last_job_to_park_publish_ns", "ready_to_next_issue_ns",
+        "last_job_to_next_issue_ns",
+    )}
+    by_node = {}
+    for node_kind in sorted({row["node_kind"] for row in rows}):
+        group = [row for row in rows if row["node_kind"] == node_kind]
+        by_node[str(node_kind)] = {"count": len(group), **_critical_path_stats(group)}
+    by_tokens = {}
+    if token_count is not None:
+        by_tokens[str(int(token_count))] = {"count": len(rows), **_critical_path_stats(rows)}
+    return {
+        "rows": rows,
+        "completeness": {
+            "total": len(rows), "complete": sum(row["complete"] for row in rows),
+            "incomplete": sum(not row["complete"] for row in rows),
+            "missing": missing,
+        },
+        "summary": {"by_node_kind": by_node, "by_token_count": by_tokens},
+    }
 
 
 @dataclass(frozen=True)
@@ -180,6 +421,8 @@ def make_core_profile_type(layout: CoreProfileLayout):
             ("col_ready_ns", (ctypes.c_uint64 * layout.max_completion_col_groups)
                              * layout.max_pipeline_stages),
             ("stage_ready_ns", ctypes.c_uint64 * layout.max_pipeline_stages),
+            ("first_job_start_ns", ctypes.c_uint64),
+            ("last_job_end_ns", ctypes.c_uint64),
             ("last_visit_ns", ctypes.c_uint64),
             ("peak_active_workers", ctypes.c_uint32),
             ("_pad", ctypes.c_uint32),
@@ -322,6 +565,8 @@ def _scoreboard_summary(profile) -> list:
             "scoreboard_index": i,
             "peak_active_workers": int(getattr(sb, "peak_active_workers", 0)),
             "last_visit_ns": int(getattr(sb, "last_visit_ns", 0)),
+            "first_job_start_ns": int(getattr(sb, "first_job_start_ns", 0)),
+            "last_job_end_ns": int(getattr(sb, "last_job_end_ns", 0)),
         })
     return out
 

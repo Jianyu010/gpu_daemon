@@ -27,6 +27,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <cuda/atomic>
@@ -41,6 +42,7 @@
 #include "tapid/registry.cuh"
 #include "tapid/worker_op.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
+#include "op_body_catalog.cuh"
 
 #define CU_OK(call)                                                            \
     do {                                                                       \
@@ -55,14 +57,19 @@
 namespace obb {
 
 using AU64 = cuda::atomic<uint64_t, cuda::thread_scope_device>;
+constexpr uint32_t kBenchmarkVersion = 1u;
 constexpr uint32_t kSmemBytes = (uint32_t)WORKER_OP_MAX_SMEM_BYTES;
 constexpr uint32_t kStride = (uint32_t)TOKEN_COL_CAP;
+constexpr uint32_t kWorkerBlockX = 16u;
+constexpr uint32_t kWorkerBlockY = 16u;
+constexpr uint32_t kRngSeed = 20260914u;
 
 struct Plan {
     FuncType op;
     uint32_t R, K, N;
     uint32_t rpg, cpj, col_groups, jobs, W;
     uint32_t weight_stride;
+    uint32_t param_metadata;
     uint8_t n_in, n_wt;
     const void* in[MAX_JOB_INPUTS];
     const void* wt[MAX_JOB_WEIGHTS];
@@ -137,6 +144,7 @@ void BodyKernel(const Plan* p)
         ctx.out_dtype = DType::F32;
         ctx.n_in = p->n_in;
         ctx.n_wt = p->n_wt;
+        ctx.params.extended.metadata = p->param_metadata;
         ctx.tl = t;
         const bool ok = body != nullptr && body(ctx);
         if (!__syncthreads_and(ok) && t.linear_id == 0u) p->failed[b] = 1u;
@@ -160,33 +168,6 @@ void BodyKernel(const Plan* p)
         p->span_ns[b] = last - first;
     }
 }
-
-struct OpSpec {
-    const char* name;
-    FuncType op;
-    uint8_t n_in, n_wt;
-    uint32_t K, N;
-    uint32_t weight_stride;
-    uint32_t wt_rows[3], wt_cols[3];   // weight shapes [K, cols]
-};
-
-constexpr uint32_t H = qwen27b::kHidden;
-constexpr uint32_t I = qwen27b::kIntermediate;
-constexpr uint32_t QKVZ = qwen27b::kLinQkvDim + qwen27b::kLinVDim;
-constexpr uint32_t BA = qwen27b::kLinValueHeads * 2u;
-constexpr uint32_t QG = 2u * qwen27b::kQDim;
-
-const OpSpec kOps[] = {
-    {"gate_up", common_op::GateUpSwiGLU, 1, 2, H, I, I, {H, H, 0}, {I, I, 0}},
-    {"down_accum", qwen27b::op::DownAccum, 2, 1, I, H, H, {I, 0, 0}, {H, 0, 0}},
-    {"gdn_input_proj", qwen27b::op::GdnInputProj, 1, 2, H, QKVZ + BA, 0, {H, H, 0}, {QKVZ, BA, 0}},
-    {"out_proj_accum", qwen27b::op::OutProjAccum, 2, 1, qwen27b::kLinVDim, H, H,
-     {qwen27b::kLinVDim, 0, 0}, {H, 0, 0}},
-    {"qkv_proj", qwen27b::op::QkvProj, 1, 3, H, QG + 2u * qwen27b::kKVDim, 0,
-     {H, H, H}, {QG, qwen27b::kKVDim, qwen27b::kKVDim}},
-    {"fa_out_proj_accum", qwen27b::op::FaOutProjAccum, 2, 1, qwen27b::kQDim, H, H,
-     {qwen27b::kQDim, 0, 0}, {H, 0, 0}},
-};
 
 std::vector<std::string> Split(const std::string& s)
 {
@@ -221,6 +202,7 @@ int main(int argc, char** argv)
     std::vector<std::string> ops_s{"gate_up", "down_accum"};
     std::vector<std::string> shapes_s{"4x256", "32x128"};   // rows x cols per job
     std::string label = "lib";
+    bool list_ops = false;
     for (int a = 1; a < argc; a++) {
         const std::string k = argv[a];
         auto val = [&]() { return a + 1 < argc ? std::string(argv[++a]) : std::string(); };
@@ -231,11 +213,57 @@ int main(int argc, char** argv)
         else if (k == "--rounds") rounds = (uint32_t)std::stoul(val());
         else if (k == "--window-ms") window_ms = (uint32_t)std::stoul(val());
         else if (k == "--label") label = val();
+        else if (k == "--list-ops") list_ops = true;
         else {
-            std::printf("usage: op_body_bench [--ops gate_up,down_accum,gdn_input_proj,"
-                        "out_proj_accum,qkv_proj,fa_out_proj_accum]\n"
-                        "  [--shapes 4x256,32x128] [--ctas 80] [--rounds 3] [--label L]\n");
+            std::printf("usage: op_body_bench [--ops gate_up,down_accum,...] "
+                        "[--shapes 4x256,32x128]\n"
+                        "  [--ctas 80] [--rounds 3] [--window-ms 1200] [--label L] "
+                        "[--list-ops]\n");
             return 2;
+        }
+    }
+
+    // --list-ops reports the catalog's legal shape rules and exits before any
+    // CUDA device initialization, so it runs on CPU-only hosts.
+    if (list_ops) {
+        std::printf("%-18s %-14s %2s %2s %8s %8s %6s %6s %s\n",
+                    "operation", "kind", "in", "wt", "K", "N", "maxrow", "align",
+                    "constraint");
+        for (uint32_t i = 0u; i < kOpCount; i++) {
+            const OpEntry& e = kOpCatalog[i];
+            const char* cstr = e.full_width ? "full-row"
+                               : (e.row_beg_zero ? "row_beg=0" : "");
+            std::printf("%-18s %-14s %2u %2u %8u %8u %6u %6u %s\n",
+                        e.name, KindName(e.kind), (unsigned)e.n_in, (unsigned)e.n_wt,
+                        e.K, e.N, e.max_rows, e.col_align, cstr);
+        }
+        return 0;
+    }
+
+    // Resolve and validate every requested op and shape before touching CUDA.
+    std::vector<const OpEntry*> entries;
+    for (const auto& op_name : ops_s) {
+        const OpEntry* e = LookupOp(op_name.c_str());
+        if (e == nullptr) { std::printf("unknown op %s\n", op_name.c_str()); return 2; }
+        entries.push_back(e);
+    }
+    std::vector<std::pair<uint32_t, uint32_t>> shapes;
+    for (const auto& sh : shapes_s) {
+        uint32_t rows = 0u, cols = 0u;
+        if (!ParseShape(sh.c_str(), &rows, &cols)) {
+            std::printf("malformed shape %s (expected ROWSxCOLS)\n", sh.c_str());
+            return 2;
+        }
+        shapes.push_back({rows, cols});
+    }
+    for (const OpEntry* e : entries) {
+        for (const auto& rc : shapes) {
+            const char* why = ValidateShape(*e, rc.first, rc.second);
+            if (why != nullptr) {
+                std::printf("invalid shape %ux%u for %s: %s\n",
+                            rc.first, rc.second, e->name, why);
+                return 2;
+            }
         }
     }
     CU_OK(cudaSetDevice(gpu));
@@ -251,9 +279,9 @@ int main(int argc, char** argv)
 
     // One stage's worth of rows: the largest shape's rows (jobs of one row group).
     uint32_t max_rows = 1u;
-    for (const auto& sh : shapes_s) max_rows = std::max(max_rows, (uint32_t)std::stoul(sh));
+    for (const auto& rc : shapes) max_rows = std::max(max_rows, rc.first);
 
-    std::mt19937 rng(20260914u);
+    std::mt19937 rng(kRngSeed);
     std::uniform_real_distribution<float> ux(-1.0f, 1.0f);
     std::uniform_real_distribution<float> uw(-0.05f, 0.05f);
 
@@ -280,13 +308,39 @@ int main(int argc, char** argv)
     float* d_out = nullptr;
     CU_OK(cudaMalloc(&d_out, act_elems * sizeof(float)));
 
-    std::printf("csv,label,op,round,rows,cols,jobs,us_job_med,stage_ms,wall_ms,failed\n");
+    // gdn_scan reads packed tail dims [NK|DK|NV|DV] from input columns K-4..K-1,
+    // so the fixture must materialize them (the scan body rejects a missing tail).
+    for (const OpEntry* e : entries) {
+        if (e->kind != FixtureKind::GdnScan) continue;
+        const uint32_t tail0 = e->K - 4u;
+        const float dims[4] = {
+            (float)kGdnDims.nk, (float)kGdnDims.dk,
+            (float)kGdnDims.nv, (float)kGdnDims.dv};
+        std::vector<float> tail((size_t)max_rows * 4u);
+        for (uint32_t r = 0u; r < max_rows; r++)
+            for (uint32_t t = 0u; t < 4u; t++)
+                tail[(size_t)r * 4u + t] = dims[t];
+        CU_OK(cudaMemcpy2D(d_in[0] + tail0, kStride * sizeof(float),
+                           tail.data(), 4u * sizeof(float),
+                           4u * sizeof(float), max_rows,
+                           cudaMemcpyHostToDevice));
+        break;
+    }
+
+    std::printf("meta,benchmark_version,%u\n", kBenchmarkVersion);
+    std::printf("meta,registered_shared_memory_bytes,%u\n", kSmemBytes);
+    std::printf("meta,worker_cta_geometry,%ux%u\n", kWorkerBlockX, kWorkerBlockY);
+    std::printf("meta,requested_ctas,%u\n", W);
+    std::printf("meta,warmup_ms,%u\n", warm_ms);
+    std::printf("meta,window_ms,%u\n", window_ms);
+    std::printf("meta,rounds,%u\n", rounds);
+    std::printf("meta,rng_seed,%u\n", kRngSeed);
+    std::printf("csv,label,operation,round,rows_per_job,columns_per_job,jobs_per_stage,"
+                "active_ctas,median_us_per_job,stage_ms,wall_ms,aggregate_cta_seconds,"
+                "failures\n");
     struct Res { std::string op; uint32_t rows, cols, jobs; double us, stage, wall; };
     std::vector<Res> results;
-    for (const auto& op_name : ops_s) {
-        const OpSpec* spec = nullptr;
-        for (const auto& o : kOps) if (op_name == o.name) spec = &o;
-        if (spec == nullptr) { std::printf("unknown op %s\n", op_name.c_str()); return 2; }
+    for (const OpEntry* spec : entries) {
         std::vector<__nv_bfloat16*> d_wt(spec->n_wt, nullptr);
         for (uint32_t w = 0; w < spec->n_wt; w++) {
             const size_t n = (size_t)spec->wt_rows[w] * spec->wt_cols[w];
@@ -296,9 +350,9 @@ int main(int argc, char** argv)
             CU_OK(cudaMemcpy(d_wt[w], hw.data(), n * sizeof(__nv_bfloat16), cudaMemcpyHostToDevice));
         }
         for (uint32_t round = 0; round < rounds; round++) {
-            for (const auto& sh : shapes_s) {
-                const uint32_t rows = (uint32_t)std::stoul(sh);
-                const uint32_t cols = (uint32_t)std::stoul(sh.substr(sh.find('x') + 1));
+            for (const auto& rc : shapes) {
+                const uint32_t rows = rc.first;
+                const uint32_t cols = rc.second;
                 std::memset(plan, 0, sizeof(Plan));
                 plan->op = spec->op;
                 plan->R = rows;
@@ -310,6 +364,7 @@ int main(int argc, char** argv)
                 plan->jobs = plan->col_groups;
                 plan->W = W;
                 plan->weight_stride = spec->weight_stride;
+                plan->param_metadata = spec->param_metadata;
                 plan->n_in = spec->n_in;
                 plan->n_wt = spec->n_wt;
                 for (uint32_t i = 0; i < spec->n_in; i++) plan->in[i] = d_in[i];
@@ -326,7 +381,7 @@ int main(int argc, char** argv)
                 std::memset(done, 0, W * sizeof(uint64_t));
                 std::memset(span, 0, W * sizeof(uint64_t));
                 std::memset(failed, 0, W * sizeof(uint32_t));
-                const dim3 block(16, 16);
+                const dim3 block(kWorkerBlockX, kWorkerBlockY);
                 BodyKernel<<<W, block, kSmemBytes>>>(plan);
                 CU_OK(cudaGetLastError());
                 CU_OK(cudaDeviceSynchronize());
@@ -345,9 +400,10 @@ int main(int argc, char** argv)
                 }
                 mean = us.empty() ? 0.0 : mean / us.size();
                 const double stage = plan->jobs * mean / 1e3;
-                std::printf("csv,%s,%s,%u,%u,%u,%u,%.1f,%.2f,%.3f,%u\n", label.c_str(),
-                            spec->name, round, rows, cols, plan->jobs, Median(us), stage, wall,
-                            n_failed);
+                const double aggregate_cta_seconds = stage / 1e3;
+                std::printf("csv,%s,%s,%u,%u,%u,%u,%u,%.1f,%.2f,%.3f,%.9f,%u\n",
+                            label.c_str(), spec->name, round, rows, cols, plan->jobs, active,
+                            Median(us), stage, wall, aggregate_cta_seconds, n_failed);
                 std::fflush(stdout);
                 results.push_back(Res{spec->name, rows, cols, plan->jobs, Median(us), stage, wall});
             }
@@ -358,9 +414,9 @@ int main(int argc, char** argv)
     std::printf("%-18s %5s %5s %5s %9s %9s %8s\n", "op", "rows", "cols", "jobs", "us/job",
                 "stage_ms", "wall_ms");
     for (const auto& op_name : ops_s) {
-        for (const auto& sh : shapes_s) {
-            const uint32_t rows = (uint32_t)std::stoul(sh);
-            const uint32_t cols = (uint32_t)std::stoul(sh.substr(sh.find('x') + 1));
+        for (const auto& rc : shapes) {
+            const uint32_t rows = rc.first;
+            const uint32_t cols = rc.second;
             std::vector<double> u, st, wa;
             uint32_t jobs = 0u;
             for (const auto& r : results) {
