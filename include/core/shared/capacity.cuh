@@ -16,7 +16,14 @@ namespace tapid::capacity {
 // runtime-derived instead of compile-time.
 inline constexpr uint32_t kWorkersPerDevice = 120u;
 inline constexpr uint32_t kThreadsPerWorker = 256u;
-inline constexpr uint32_t kMaxTokens = 10240u;
+// Carrier envelope row capacity. 2560 = 20 x 128 keeps the row count a
+// multiple of the private 128-row micro-tile used by the body
+// implementations (a non-multiple like 2500 would break the tiling).
+// Lowered from 10240 (2026-09-22): the vLLM-integration workloads stay at
+// or below ~2500 prompt tokens, and every DataBlock scales with this row
+// count (680 -> 170 MiB each; the 24-block pool drops ~12.3 GiB), which
+// matters on the nearly-full 80 GB A100.
+inline constexpr uint32_t kMaxTokens = 2560u;
 inline constexpr uint32_t kListGroupCap = kWorkersPerDevice;
 inline constexpr uint32_t kMaxStagesPerNode = 7u;
 // Dynamic-smem reservation of the persistent worker launch (omni_entry).

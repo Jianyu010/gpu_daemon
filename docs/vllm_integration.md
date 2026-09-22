@@ -91,19 +91,23 @@ done
 Sizing constraints (the runner validates them):
 
 * `--max-num-batched-tokens` >= longest prompt (chunked prefill is refused)
-  and <= 10240 (`MAX_PREFILL_TOKENS`, the kernel's row buffer).
+  and <= 2560 (`MAX_PREFILL_TOKENS`, the kernel's row buffer = capacity.cuh
+  kMaxTokens; lowered from 10240 on 2026-09-22 — workloads stay at or below
+  ~2500 prompt tokens, and 2560 = 20 x 128 keeps the 128-row micro-tile
+  multiple).
 * `--max-num-seqs 1`, `--max-tokens 1`, `--enforce-eager`, dtype bf16,
   TP=PP=1, no quant/LoRA/spec-decode.
 * `run_tapid_vllm.py` sets these defaults (`--model` is required); prefix
   caching must stay off.
 
 Memory (single 80GB A100, measured from config.cuh): TAPID device pools
-~16 GiB (8 term_in + 8 term_out + 8 work buffers of 10240x17408xF32 =
-680 MiB each; `N_TOKEN_BUFFER` is 8 — at 15 the ring alone is 20 GiB and
-the near-full device stops the persistent-kernel launch from going
-resident) + weight arena ~45 GiB (BF16) + vLLM skeleton ~3 GiB +
-context/workspace ~1.5 GiB = ~66 GiB, leaving ~13 GiB for KV cache and
-headroom. The arena is allocated during `load_model` (before vLLM's memory
+~4 GiB (8 term_in + 8 term_out + 8 work buffers of 2560x17408xF32 =
+170 MiB each; the row count is kMaxTokens=2560 since 2026-09-22 — was
+10240x680 MiB = ~16 GiB; `N_TOKEN_BUFFER` is 8 — at 15 the near-full
+device stops the persistent-kernel launch from going resident) + weight
+arena ~45 GiB (BF16) + vLLM skeleton ~3 GiB + context/workspace ~1.5 GiB
+= ~54 GiB, leaving ~25 GiB for KV cache and headroom (the auto-computed
+gpu-memory-utilization still caps the free-at-arm floor at 10 GiB). The arena is allocated during `load_model` (before vLLM's memory
 profiling), so KV-cache sizing automatically accounts for it. Host RAM
 peaks near 2x the checkpoint (~110 GiB) while the layout conversion holds
 raw shards and converted tensors side by side; it drops back to the
