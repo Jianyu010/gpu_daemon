@@ -203,6 +203,27 @@ work again: each `--prompt` prefills serially (max_num_seqs=1) and prints
 its own `door=` line — no per-prompt process or `timeout` wrapper needed
 for the measurement itself.
 
+## Fixed: hang after the first prefill, round 2 — cuBLAS lazy-loads too
+
+2026-09-22, root-caused on tong493/lirx-pd-vllm `v2-e2e` (probe commit
+65309a1ad, fix commit 1f00d2889). The argmax fix closed the torch-kernel
+class but the freeze returned, pinned by py-spy inside `sample()` between
+`compute_logits` and the next stream drain: everything before it drained,
+so the unfinished work was exactly the lm_head GEMM.
+
+Root cause, one library layer deeper: cuBLAS selects a different kernel
+per (M, N, K) and loads that kernel's module *inside the library*, which
+`CUDA_MODULE_LOADING=EAGER` does not cover (it only governs the CUDA
+runtime's module system). The real request samples M=1 rows
+(`logits_indices` = last token per request); warmup exercised a different
+M, so post-arm the first M=1 GEMM launch blocked forever on a module load
+against the resident persistent kernel.
+
+Fix: `_warm_tapid_kernels` now runs `model.compute_logits` for
+M in (1, 2, 4, 8) with a sync after each, pre-arm. Lesson: warming by
+shape must also sweep the shapes a third-party dispatch layer
+(cuBLAS/cuDNN/Triton) turns into its own lazy-loaded kernels.
+
 ## Cloud bring-up pitfall log (2026-09-21, chronological)
 
 Each item: symptom -> root cause -> fix (commit).
