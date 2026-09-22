@@ -284,3 +284,46 @@ TP workers) plus `torch.backends` toggles.
 
 Reading the numbers: `wall=` includes a few ms of engine
 scheduling/sample overhead that the TAPID `door=` line does not.
+
+## Measurement mode: lm_head bypass + concurrency bench (2026-09-22)
+
+The post-prefill sampling freeze (lm_head GEMM never executes under the
+resident persistent kernel) is UNSOLVED and closed: SM starvation was ruled
+out by a 64-worker build freezing identically, and no device-level debugger
+is available on the box. Measurement proceeds around it:
+
+* `TAPID_SKIP_LM_HEAD=1` (tapid_model_runner.py, armed only): replaces
+  `compute_logits` with a zeros tensor. Sampled tokens are meaningless; the
+  sampler/output machinery runs unmodified and the engine survives past the
+  first prefill. `_TAPID_PREFILL_LOG_EVERY` is 1, so every prefill prints its
+  `door=` line.
+* `N_WORK_SLABS` 3 -> 16 (config.cuh): covers 4 concurrent prefill pipelines
+  (per-batch slab sets x 4 in flight; ~2.7 GiB). Revert after the campaign.
+
+### Serial (vLLM path, TAPID arms once, 3 lengths x 3 reps)
+
+```bash
+cd $VLLM_REPO && source .venv/bin/activate
+TAPID_SKIP_LM_HEAD=1 CUDA_VISIBLE_DEVICES=6 \
+python run_tapid_vllm.py --model /data/models/Qwen3.6-27B \
+    --max-model-len 2048 --bench-tokens 4,64,1024 --bench-reps 3
+```
+
+Read the `TAPID prefill #N: rows=... door=...` lines (rows = length). The
+`BENCH length=... wall=` line is whole-call wall including engine overhead.
+
+### Parallel (direct TAPID, no vLLM: 4 prefills in flight)
+
+```bash
+cd $TAPID_REPO
+PYTHONPATH=$TAPID_REPO:$TAPID_REPO/python \
+python models/model_assembly/qwen3_6_27b_dense/prefill_bench.py \
+    --model /data/models/Qwen3.6-27B --lengths 4,64,1024 --reps 3 --width 4
+```
+
+Rebuild first (`make -j32 tapid-pyshim ARCH=sm_80` — N_WORK_SLABS changed).
+The script launches the persistent kernel once, then per length runs 3 serial
+prefills (`SERIAL rows=... door=`) and 3 rounds of 4 back-to-back submits
+into the terminal/input pools followed by 4 fetches (`PARALLEL w=4 ...
+per-batch=[...]`); per-batch arrival times show how much the pipelines
+actually overlap inside the kernel.
