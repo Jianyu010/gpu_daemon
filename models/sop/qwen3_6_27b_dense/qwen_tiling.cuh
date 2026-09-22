@@ -172,25 +172,46 @@ __host__ __device__ inline bool CostDrivenGemmTiling(
 // thin jobs at rows 1/2/4/8/13/16 x 256 cols, then the staged 128 x 128 job.
 // Median of three rounds of `op_body_bench` on L20X (2026-09-18), one job per
 // worker for every column tile of one row tile, BF16 weights, F32 activations.
-// Re-measured 2026-09-21 at commit a349311 (PR #178) on L20X, 5 rounds of
-// `op_body_bench --rounds 5`; supersedes the 2026-09-18 numbers above.
 #define QWEN_GEMM_TILING_FN(name, ...)                                           \
     __host__ __device__ inline bool name(                                       \
         const tapid::TileQuery& q, tapid::TileChoice* out) {                    \
         return CostDrivenGemmTiling(q, GemmTimesUs10{__VA_ARGS__}, out);        \
     }
 QWEN_GEMM_TILING_FN(GateUpTiling,
-                    2116u, 2451u, 3284u, 4160u, 7385u, 7389u, 13594u)
+                    2093u, 2394u, 2935u, 3858u, 7091u, 7103u, 17971u)
 QWEN_GEMM_TILING_FN(DownTiling,
-                    3792u, 4875u, 7232u, 12020u, 34085u, 34175u, 24351u)
+                    3708u, 5357u, 7515u, 11595u, 33072u, 33227u, 37725u)
 QWEN_GEMM_TILING_FN(GdnInputTiling,
-                    1319u, 1728u, 2594u, 3926u, 15682u, 15707u, 7145u)
+                    1498u, 1772u, 2597u, 4071u, 10761u, 10768u, 26007u)
 QWEN_GEMM_TILING_FN(OutProjTiling,
-                    1304u, 1952u, 2731u, 4550u, 14023u, 14041u, 8633u)
+                    1506u, 2020u, 2732u, 4038u, 12570u, 12608u, 22201u)
 QWEN_GEMM_TILING_FN(QkvTiling,
-                    1270u, 1683u, 2540u, 3816u, 15641u, 15666u, 7131u)
+                    1765u, 2093u, 2447u, 4077u, 12028u, 12053u, 26018u)
 QWEN_GEMM_TILING_FN(FaOutTiling,
-                    1286u, 1717u, 2828u, 4408u, 12646u, 12665u, 8711u)
+                    1515u, 1998u, 2957u, 4753u, 13454u, 13494u, 22065u)
+// NOTE (2026-09-22): the six tables above are the 2026-09-18 numbers, NOT the
+// post-#178 re-measurement. The re-measurement itself is sound and is kept in
+// docs/results/2026-09-21-issue172-gemm-cost-table-remeasure.md, but feeding it
+// into this header made things WORSE, measured A/B at the shipping 120-worker
+// setting (bit-identical rel_rms, n=4 per cell, order rotated):
+//     4 tok +0.01%   32 tok +1.94%   64 tok +20.66%   1024 tok +0.30%
+// At 64 tokens three ops flipped decision and all three lost:
+//     gdn_input_proj  jobs 24960 ->  6192   body +34.8%
+//     out_proj_accum  jobs  7680 -> 15360   body +31.3%
+//     qkv_proj        jobs  7168 ->  1792   body +35.5%
+// Note the flips go in BOTH directions (two toward staged, one toward thinner),
+// so this is not "the new staged price is too cheap" - it is the cost model
+// failing to rank either way. Two structural reasons, both in
+// CostDrivenGemmTiling rather than in these numbers:
+//   1. r128c128 is a single M-independent price for the staged 128x128 tile.
+//      At M < 128 the tile pads its rows, so its real cost per unit of useful
+//      work is much higher than the full-tile measurement says.
+//   2. cost = waves * ThinTimeUs10(...) with waves = ceil(jobs / n_workers),
+//      so every crossover moves with kWorkersPerDevice. The same table that
+//      won at 80 workers loses at 120: 64 tok was -5.07% at 80 and is +20.66%
+//      at 120. A table measured for one worker count does not transfer.
+// Until the model is M-aware, updating these numbers in isolation is not safe.
+// Tracked in issue #184.
 #undef QWEN_GEMM_TILING_FN
 
 }  // namespace qwen27b_sopdev
