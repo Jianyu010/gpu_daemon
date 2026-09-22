@@ -245,3 +245,25 @@ Each item: symptom -> root cause -> fix (commit).
    `min(free/total - 0.01, 1 - 10 GiB/total)` ~ 0.874 so ~10 GiB stays free
    at arm time.
 10. Post-prefill hang: see "Known issue" above.
+
+## Plain-vLLM baseline (no TAPID): FP32, TF32 off
+
+`run_vllm_baseline.py` in the vLLM repo (commit 457a18865) is the comparison
+point. It mirrors the TAPID door's constraints — one request per generate
+call, prefix caching off, enforce-eager, mm limits 0 — and prints a
+`BASELINE prefill: tokens=N wall=Xs (Y tok/s)` line per prompt.
+
+```bash
+cd $VLLM_REPO && source .venv/bin/activate
+export CUDA_VISIBLE_DEVICES=0,1            # 2 cards; FP32 27B (~108 GiB) cannot fit one
+python run_vllm_baseline.py --model /data/models/Qwen3.6-27B \
+    --max-model-len 2048 --max-tokens 1 \
+    --prompt "The capital of France is" \
+    --prompt "$(python -c "print('hello ' * 1020)")"
+```
+
+TF32 is killed by `NVIDIA_TF32_OVERRIDE=0` (set before CUDA init, inherited
+by every TP worker) plus `torch.backends` toggles — FP32 matmuls run at true
+FP32 on the A100. Reading the numbers: `wall=` includes a few ms of engine
+scheduling/sample overhead that the TAPID `door=` line does not; the
+baseline uses 2 cards vs TAPID's 1, so treat the comparison as conservative.
