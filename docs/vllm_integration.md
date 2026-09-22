@@ -181,33 +181,23 @@ that is the upstream route — do not graft it silently onto this zero-modificat
 integration; extend TAPID's host-side ABI instead.
 
 
-## Known issue: hang after the first prefill (does not affect measurement)
+## Fixed: hang after the first prefill
 
-Cloud status 2026-09-21: the first real request completes the TAPID door
-(`TAPID prefill #1: rows=5 door=0.1930s` in the log), then the engine hangs
-in sampling/output and must be killed. The prefill measurement is complete
-at that point — run under `timeout 900 ./run_e2e.sh ...` and read `door=`.
+2026-09-21, root-caused and fixed on tong493/lirx-pd-vllm `v2-e2e`
+(commit dabc29a7a): the engine's sampler warmup runs temperature=0.9,
+which marks the batch all_random and never exercises greedy_sample — so
+`torch.argmax` stayed lazily unloaded, and the first real request
+(temperature=0) launched it after the persistent kernel went resident.
+Under CUDA_MODULE_LOADING=LAZY that first launch blocks on a device-wide
+sync the resident kernel never allows.
 
-Diagnosis so far (commits on tong493/lirx-pd-vllm `v2-e2e`):
-
-* The obvious suspect, `kv_block_zeroer`, is **exonerated**: despite the
-  V1-only comment in `kernel_warmup.py:110`, `vllm/v1/worker/gpu/warmup.py:292`
-  warms it for the V2 runner too, and `warmup_kernels()` (gpu_worker.py:808)
-  runs full execute_model + sample_tokens (prefill + 3 decode steps) BEFORE
-  `tapid_arm` — so lm_head gemm, sampler, and zeroer kernels are all loaded
-  pre-residency.
-* Leading hypothesis: **Triton shape-specialization recompile after
-  residency**. Warmup exercises the sampling chain only at num_tokens=2 (plus
-  1-token decode steps). Triton specializes kernel args (divisible-by-16,
-  ==1); a real batch that pads to an unwarmed bucket recompiles at launch,
-  and `cuModuleLoadData` after the persistent kernel is resident needs a
-  device-wide sync that never completes. Matches: hang right after the
-  prefill log, stuck in sample(), util=100% (the resident kernel polling,
-  not compute).
-* Fix direction when needed: pre-arm, exercise the sampler/logits path at
-  every padding bucket the scheduler can produce (or pin real batch shapes
-  to warmed buckets). `_warm_tapid_kernels` already covers the door's own
-  kernels — the gap is vLLM-side shape coverage.
+Fix (two layers): `run_tapid_vllm.py` sets `CUDA_MODULE_LOADING=EAGER`
+before CUDA init so every torch kernel loads pre-arm (closes the whole
+class of missed-kernel deadlocks), and `_warm_tapid_kernels` additionally
+launches argmax on a dummy logits tensor. Multi-prompt runs in one process
+work again: each `--prompt` prefills serially (max_num_seqs=1) and prints
+its own `door=` line — no per-prompt process or `timeout` wrapper needed
+for the measurement itself.
 
 ## Cloud bring-up pitfall log (2026-09-21, chronological)
 
