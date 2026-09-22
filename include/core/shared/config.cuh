@@ -149,7 +149,7 @@ static const size_t N_TERMINAL            = N_TOKEN_BUFFER;                 // t
 #ifdef TAPID_TEST_WORK_SLABS
 static const size_t N_WORK_SLABS          = TAPID_TEST_WORK_SLABS;
 #else
-static const size_t N_WORK_SLABS          = MAX_BARRIER_FREE_DEPTH + 1;    // >= K_max*per_batch_demand floor; K_max>=1 satisfiable
+static const size_t N_WORK_SLABS          = 16;    // 4 concurrent pipelines x per-batch demand
 #endif
 // Compile-time capacity for the work-slab descriptor table (issue #187). Realized
 // work_slabs <= this; the tail of the table stays null and is never scanned.
