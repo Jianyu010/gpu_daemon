@@ -99,7 +99,7 @@ DECODER_WEIGHT_COUNT = sum(
 # Mirror of include/core/shared/capacity.cuh kMaxTokens / config.cuh
 # N_ROWS_BUFFER: the largest row count a submit may carry. The engine must
 # configure its scheduler (max_num_batched_tokens) at or below this.
-MAX_PREFILL_TOKENS = 10240
+MAX_PREFILL_TOKENS = 2560
 
 # Checkpoint-side candidate names for the skeleton tensors. The official
 # Qwen3.6-27B checkpoint keeps the VL-style "model.language_model." prefix;

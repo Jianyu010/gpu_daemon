@@ -101,9 +101,11 @@ static const size_t TOKEN_COL_CAP     = 17408;   // >= the selected model's MLP 
 // ~37 blocks of that is 20 GiB of pools before a single weight is loaded.
 //
 // The selected model's carrier is sized for the full dynamic-tiling envelope.
-// 10,240 rows gives D1 a stable capacity boundary; runtime batches use valid
-// prefixes and never allocate a per-batch slab. It remains a multiple of the
-// private 128-row micro-tile used by the current body implementations.
+// 2,560 rows (20 x 128 micro-tiles, lowered from 10,240 on 2026-09-22 —
+// vLLM-integration workloads stay at or below ~2500 prompt tokens) gives a
+// stable capacity boundary; runtime batches use valid prefixes and never
+// allocate a per-batch slab. It remains a multiple of the private 128-row
+// micro-tile used by the current body implementations.
 static const size_t N_ROWS_BUFFER     = tapid::capacity::kMaxTokens;
 // Both dimensions now come from the same two constants the substrate decodes with --
 // EXPERT_DIM_0 was the wrong width here the moment TOKEN_COL_CAP stopped aliasing it
