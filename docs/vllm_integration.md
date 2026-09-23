@@ -327,3 +327,28 @@ prefills (`SERIAL rows=... door=`) and 3 rounds of 4 back-to-back submits
 into the terminal/input pools followed by 4 fetches (`PARALLEL w=4 ...
 per-batch=[...]`); per-batch arrival times show how much the pipelines
 actually overlap inside the kernel.
+
+### Parallel (vLLM path: 4 concurrent requests, one TAPID batch EACH)
+
+The door splits a step per request: every request becomes its own TAPID
+batch with its own request_id, landing in its own input buffer / terminal
+slot. All submits are queued before any fetch waits (submit_v2 only
+enqueues), so the N pipelines overlap inside the kernel — the vLLM-level
+equivalent of the kernel-side in-flight test. Each request is still checked
+computed==0 (decode/chunked stay refused) and bounded by the 2560-row
+buffer individually. The door= log shows submit= and the cumulative
+per-request arrival list batches=[...]: if the arrivals cluster well below
+N x the serial door, the pipelines really overlapped.
+
+The scheduler budget must admit all N requests in ONE step (budget >=
+N x the largest length) — use --max-model-len 4096 for 4x1024.
+
+```bash
+cd $VLLM_REPO && source .venv/bin/activate
+TAPID_SKIP_LM_HEAD=1 CUDA_VISIBLE_DEVICES=6 python run_tapid_vllm.py --model /data/models/Qwen3.6-27B     --max-model-len 4096 --bench-tokens 4,64,1024 --bench-reps 3     --bench-parallel 4
+```
+
+Per length: 3 serial rounds (1 request each) then 3 parallel rounds (4
+concurrent requests, 4 separate terminals). Compare `BENCH serial` vs
+`BENCH parallel` wall=; rows= is the step total, batches=[...] the
+per-request arrivals.
