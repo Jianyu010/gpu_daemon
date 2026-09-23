@@ -31,8 +31,14 @@ grep -q 'TileChoice{128u, query\.cols}' "$tiling" ||
 # RowReduce tile choice is rejected, so full-row tiling cannot silently regress.
 grep -q 'shape == StageShape::RowReduce' "$stage_tiling" ||
     fail "ResolveStageShape no longer validates RowReduce tile width"
-grep -q 'choice\.tile_cols != cols' "$stage_tiling" ||
-    fail "ResolveStageShape no longer rejects partial-width RowReduce tiles"
+# The width rule itself lives in the shared ReductionWidthFits predicate, which
+# both ResolveStageShape and TileChoiceFitsWorker call.
+grep -q '!ReductionWidthFits(reduction_width, cols, choice\.tile_cols)' "$stage_tiling" ||
+    fail "ResolveStageShape no longer delegates RowReduce width to ReductionWidthFits"
+grep -q 'if (reduction_width == 0u) return tile_cols == cols;' "$stage_tiling" ||
+    fail "ReductionWidthFits no longer rejects partial-width legacy RowReduce tiles"
+grep -q 'return tile_cols % reduction_width == 0u;' "$stage_tiling" ||
+    fail "ReductionWidthFits no longer enforces reduction-unit alignment"
 
 # The host-side regression still proves RowReduce collapses to a single
 # full-width completion column, derived from the stage shape alone.
