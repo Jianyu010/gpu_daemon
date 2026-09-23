@@ -355,8 +355,23 @@ buffer individually. The door= log shows submit= and the cumulative
 per-request arrival list batches=[...]: if the arrivals cluster well below
 N x the serial door, the pipelines really overlapped.
 
-The scheduler budget must admit all N requests in ONE step (budget >=
-N x the largest length) — use --max-model-len 4096 for 4x1024.
+The scheduler budget is necessary but NOT sufficient for one step:
+V1 scheduling is greedy and never waits to batch — an idle engine runs
+a step with the FIRST request alone, so N submissions become a 1 +
+(N-1) pair of steps (measured: 4 requests -> prefill with reqs=[x]
+then prefill with reqs=[x, x, x]). To get N requests in ONE step,
+submit N+1 (the first one is sacrificed to the idle-engine race):
+--bench-parallel 5 -> a step with 4 batches. Budget must still cover
+the step: --max-model-len >= N x the largest length.
+
+Constraint on the multi-request path: after the door, the stream
+recipe must match the serial path exactly — concat on HOST (numpy),
+ONE H2D copy, ONE norm. torch.cat and back-to-back per-request H2D
+copies never ran post-arm and wedge the main stream (py-spy pinned
+the stall to the drain sync with all fetches already returned). The
+`TAPID: submitted reqs=` marker separates submit-phase from
+fetch-phase stalls; fetches heartbeat every 30s and a stalled fetch
+ends in two tapid_debug_dump device snapshots before raising.
 
 ```bash
 export TAPID_REPO=/path/to/gpu_daemon
