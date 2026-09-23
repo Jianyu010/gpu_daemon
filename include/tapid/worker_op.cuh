@@ -307,16 +307,9 @@ __host__ __device__ inline bool TileChoiceFitsWorker(
         return false;
     if (desc.max_job_cols != 0u && choice.tile_cols > desc.max_job_cols)
         return false;
-    if (desc.shape == StageShape::RowReduce) {
-        if (desc.reduction_width == 0u) {
-            if (choice.tile_cols != cols) return false;
-        } else if (desc.reduction_width > cols) {
-            // Reduced-size test fixtures may have a whole row narrower than
-            // the production reduction unit; a full-width tile is still legal.
-            if (choice.tile_cols != cols) return false;
-        } else if (choice.tile_cols % desc.reduction_width != 0u) {
-            return false;
-        }
+    if (desc.shape == StageShape::RowReduce &&
+        !ReductionWidthFits(desc.reduction_width, cols, choice.tile_cols)) {
+        return false;
     }
     const uint64_t elems =
         (uint64_t)choice.tile_rows * (uint64_t)choice.tile_cols;

@@ -39,6 +39,19 @@ __host__ __device__ constexpr uint32_t CeilDivU32(
         : (uint32_t)(((uint64_t)value + divisor - 1u) / divisor);
 }
 
+// Shared RowReduce width rule: a RowReduce tile may split the row's columns
+// only in units of reduction_width. Zero (legacy full-width contract) or a
+// width that exceeds the whole row (reduced-size fixtures) both require a
+// full-width tile. This is the single source of truth used by both
+// TileChoiceFitsWorker and ResolveStageShape.
+__host__ __device__ constexpr bool ReductionWidthFits(
+    uint32_t reduction_width, uint32_t cols, uint32_t tile_cols)
+{
+    if (reduction_width == 0u) return tile_cols == cols;
+    if (reduction_width > cols) return tile_cols == cols;
+    return tile_cols % reduction_width == 0u;
+}
+
 __host__ __device__ constexpr RuntimeStageShape ResolveStageShape(
     StageShape shape, StageDependency dep, uint32_t rows, uint32_t cols,
     TileChoice choice, uint32_t reduction_width = 0u)
@@ -59,10 +72,7 @@ __host__ __device__ constexpr RuntimeStageShape ResolveStageShape(
 
     if (choice.tile_rows == 0u || choice.tile_cols == 0u ||
         (shape == StageShape::RowReduce &&
-         ((reduction_width == 0u && choice.tile_cols != cols) ||
-          (reduction_width != 0u &&
-           ((reduction_width > cols && choice.tile_cols != cols) ||
-            (reduction_width <= cols && choice.tile_cols % reduction_width != 0u))))) ||
+         !ReductionWidthFits(reduction_width, cols, choice.tile_cols)) ||
         (shape == StageShape::Sequence && choice.tile_rows != rows)) {
         return out;
     }
