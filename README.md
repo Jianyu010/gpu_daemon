@@ -1,5 +1,40 @@
 # TAPID / gpu_daemon
 
+## Latest baseline — dev `d77242d` (2026-09-23)
+
+Qwen3.6-27B prefill on 1 × NVIDIA L20X (sm_89): TAPID uses BF16 weights, FP32 compute and
+120 workers; Transformers runs strict FP32 (`eager`, TF32 off). TAPID's `rel_rms` is
+bit-identical to the recorded reference values at every size. Protocol, raw artifacts and
+the per-PR decomposition are in
+[`docs/results/2026-09-23-baseline-d77242d.md`](docs/results/2026-09-23-baseline-d77242d.md).
+
+**Single-batch prefill latency** (median, seconds)
+
+| tokens | TAPID | Transformers FP32 | TAPID vs HF |
+|---:|---:|---:|---|
+| 4 | 0.0998 | 0.2249 | **2.25× faster** |
+| 32 | 0.3225 | 0.2276 | 1.42× slower |
+| 64 | 0.5699 | 0.2303 | 2.47× slower |
+| 1024 | 3.007 | 1.329 | 2.26× slower |
+| 10000 | 33.14 | 12.24 | 2.71× slower |
+
+**Streamed throughput**: TAPID with K = 4 concurrent batches (MPMD) vs. a single
+Transformers forward, in prefill tokens/s
+
+| tokens | TAPID (K=4) | Transformers | TAPID vs HF |
+|---:|---:|---:|---|
+| 4 | 74.8 | 17.8 | **4.20× faster** |
+| 32 | 151.3 | 140.6 | **1.08× faster** |
+| 64 | 139.0 | 277.9 | 0.50× |
+| 1024 | 405.9 | 770.4 | 0.53× |
+| 10000 | 313.6 | 816.8 | 0.38× |
+
+The MPMD numbers use a pyshim built with `TAPID_TEST_WORK_SLABS=16` (the default of 4
+admits one batch at a time). The 120-worker setting is specific to the L20X's 132 SMs; a
+92-SM L20 must use 80 (see [#184](https://github.com/Jianyu010/gpu_daemon/issues/184)).
+
+---
+
 TAPID is a **registry-driven persistent inference runtime**, not a compiler. It is a
 model-neutral runtime spine for distributed LLM inference: a host-loaded Pipeline graph
 over registered SOPs is lowered at issue time into tile jobs, those jobs execute through
