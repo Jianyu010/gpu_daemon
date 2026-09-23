@@ -121,7 +121,12 @@ SETFLAGS_sopdev := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4
 # struct) plus -fPIC, which a shared library needs on every object AND on the
 # device-link object. It rides in SETFLAGS rather than in a new rule because
 # OBJSET_RULES already threads SETFLAGS through both compile patterns.
-SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC
+# WORK_SLABS=16 (2026-09-23, vLLM concurrency bench): the -D would otherwise
+# override config.cuh's N_WORK_SLABS=16 back down to 4, so only ONE prefill
+# pipeline ever fits in the work-pool budget (budget starve at the 2nd
+# concurrent submit). TAPID_TEST_TOKEN_BUFFERS is unreferenced by the current
+# config.cuh — kept for ABI-comment history only.
+SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=16 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC
 SETFLAGS_profilepy := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_CORE_PROFILE -DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC
 # Issue #122 per-SOP profile runner: sop_gate_test rebuilt as an EXECUTABLE
 # (no -fPIC, no TOKEN_BUFFERS override) with TAPID_TEST_CORE_PROFILE on, so the
