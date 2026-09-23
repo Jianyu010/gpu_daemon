@@ -202,7 +202,7 @@ using namespace obb;
 int main(int argc, char** argv)
 {
     int gpu = 0;
-    uint32_t W = 120u, rounds = 3u;
+    uint32_t W = (uint32_t)N_WORKERS_PER_DEVICE, rounds = 3u;   // production worker count
     uint32_t warm_ms = 300u, window_ms = 1200u;
     std::vector<std::string> ops_s{"gate_up", "down_accum"};
     std::vector<std::string> shapes_s{"4x256", "32x128"};   // rows x cols per job
@@ -222,7 +222,7 @@ int main(int argc, char** argv)
         else {
             std::printf("usage: op_body_bench [--ops gate_up,down_accum,...] "
                         "[--shapes 4x256,32x128]\n"
-                        "  [--ctas 120] [--rounds 3] [--window-ms 1200] [--label L] "
+                        "  [--ctas N_WORKERS_PER_DEVICE] [--rounds 3] [--window-ms 1200] [--label L] "
                         "[--list-ops]\n");
             return 2;
         }
