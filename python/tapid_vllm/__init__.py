@@ -117,3 +117,16 @@ class TapidVllmSession(Session):
         # array's base reference.
         arr = np.ctypeslib.as_array(out)[:int(got)]
         return arr, int(out_rows.value), int(out_cols.value)
+
+    def debug_dump(self, logical_id: int = 0) -> None:
+        """Print one device's live scheduling state (the pyshim hang snapshot).
+
+        Present only in TAPID_TEST_PIPELINE_TRACE builds, which tapid-pyshim
+        always is; a silent no-op elsewhere. Call twice a few seconds apart —
+        what did not move between the two dumps is the stall.
+        """
+        self._require_open()
+        fn = getattr(self._lib, "tapid_debug_dump", None)
+        if fn is None:
+            return
+        fn(self._handle, ctypes.c_int(logical_id))
