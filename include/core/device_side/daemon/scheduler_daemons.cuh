@@ -85,8 +85,8 @@ __device__ T* FetchBuffer(T* buf[], size_t buf_size,
 
 __device__ void BufferCleaner(float* ref, ThreadLayout t);
 __device__ void ScoreBoardResetter(ScoreBoard* sb);
-// S6: the ordered completion tail, run by the worker CTA that RetireJob told
-// the batch was complete. COLLECTIVE — every thread must reach it.
+// S6: the ordered completion tail, run by the worker CTA that RetireDynamicJob
+// told the batch was complete. COLLECTIVE — every thread must reach it.
 __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t);
 __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to);
 // COLLECTIVE over the JobIssuer CTA: it ends on a __syncthreads(), so every

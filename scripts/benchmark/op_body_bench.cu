@@ -57,7 +57,7 @@
 namespace obb {
 
 using AU64 = cuda::atomic<uint64_t, cuda::thread_scope_device>;
-constexpr uint32_t kBenchmarkVersion = 1u;
+constexpr uint32_t kBenchmarkVersion = 2u;
 constexpr uint32_t kSmemBytes = (uint32_t)WORKER_OP_MAX_SMEM_BYTES;
 constexpr uint32_t kStride = (uint32_t)TOKEN_COL_CAP;
 constexpr uint32_t kWorkerBlockX = 16u;
@@ -79,6 +79,7 @@ struct Plan {
     uint64_t* done;
     uint64_t* span_ns;
     uint32_t* failed;
+    uint32_t* peak_ctas;
 };
 
 __device__ __forceinline__ uint64_t Now()
@@ -110,6 +111,10 @@ void BodyKernel(const Plan* p)
     t.stride = blockDim.x * blockDim.y;
     const uint32_t b = blockIdx.x;
     if (b >= p->jobs) return;
+    // Persistent launch: every resident CTA enters once and never leaves, so the
+    // running count is monotonically increasing and its final value equals the
+    // concurrent-CTA peak for this shape (min(requested CTAs, jobs, residency)).
+    if (t.linear_id == 0u) atomicAdd((unsigned int*)p->peak_ctas, 1u);
     const tapid::WorkerBodyFn body = WorkerBodyFor(p->op);
 
     uint64_t win_beg = 0u, win_end = 0u;
@@ -197,7 +202,7 @@ using namespace obb;
 int main(int argc, char** argv)
 {
     int gpu = 0;
-    uint32_t W = 80u, rounds = 3u;
+    uint32_t W = (uint32_t)N_WORKERS_PER_DEVICE, rounds = 3u;   // production worker count
     uint32_t warm_ms = 300u, window_ms = 1200u;
     std::vector<std::string> ops_s{"gate_up", "down_accum"};
     std::vector<std::string> shapes_s{"4x256", "32x128"};   // rows x cols per job
@@ -217,7 +222,7 @@ int main(int argc, char** argv)
         else {
             std::printf("usage: op_body_bench [--ops gate_up,down_accum,...] "
                         "[--shapes 4x256,32x128]\n"
-                        "  [--ctas 80] [--rounds 3] [--window-ms 1200] [--label L] "
+                        "  [--ctas N_WORKERS_PER_DEVICE] [--rounds 3] [--window-ms 1200] [--label L] "
                         "[--list-ops]\n");
             return 2;
         }
@@ -277,6 +282,26 @@ int main(int argc, char** argv)
     CU_OK(cudaFuncSetAttribute(BodyKernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                (int)kSmemBytes));
 
+    // Theoretical residency ceiling for the body kernel at its fixed smem
+    // reservation: per-SM CTA count x SM count. Every body runs through the same
+    // BodyKernel with the same dynamic-smem reservation, so this is one number
+    // for the whole run; it is the "can this tile fill the machine" ceiling.
+    int blocks_per_sm = 0;
+    CU_OK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+        &blocks_per_sm, BodyKernel, (int)(kWorkerBlockX * kWorkerBlockY),
+        (size_t)kSmemBytes));
+    int sm_count = 0;
+    CU_OK(cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, gpu));
+    const uint32_t occupancy_ctas = (uint32_t)blocks_per_sm * (uint32_t)sm_count;
+    if (occupancy_ctas == 0u) {
+        std::printf("FATAL: occupancy query returned zero resident CTAs\n");
+        return 1;
+    }
+    if (W > occupancy_ctas) {
+        std::printf("meta,requested_ctas_clamped,%u->%u\n", W, occupancy_ctas);
+        W = occupancy_ctas;
+    }
+
     // One stage's worth of rows: the largest shape's rows (jobs of one row group).
     uint32_t max_rows = 1u;
     for (const auto& rc : shapes) max_rows = std::max(max_rows, rc.first);
@@ -290,11 +315,13 @@ int main(int argc, char** argv)
     uint64_t* done = nullptr;
     uint64_t* span = nullptr;
     uint32_t* failed = nullptr;
+    uint32_t* peak_ctas = nullptr;
     CU_OK(cudaMallocManaged(&plan, sizeof(Plan)));
     CU_OK(cudaMallocManaged(&epoch, sizeof(AU64)));
     CU_OK(cudaMallocManaged(&done, W * sizeof(uint64_t)));
     CU_OK(cudaMallocManaged(&span, W * sizeof(uint64_t)));
     CU_OK(cudaMallocManaged(&failed, W * sizeof(uint32_t)));
+    CU_OK(cudaMallocManaged(&peak_ctas, sizeof(uint32_t)));
 
     // Two activation blocks (input, residual) and one output, DataBlock-shaped.
     const size_t act_elems = (size_t)max_rows * kStride;
@@ -331,13 +358,16 @@ int main(int argc, char** argv)
     std::printf("meta,registered_shared_memory_bytes,%u\n", kSmemBytes);
     std::printf("meta,worker_cta_geometry,%ux%u\n", kWorkerBlockX, kWorkerBlockY);
     std::printf("meta,requested_ctas,%u\n", W);
+    std::printf("meta,occupancy_blocks_per_sm,%d\n", blocks_per_sm);
+    std::printf("meta,multi_processor_count,%d\n", sm_count);
+    std::printf("meta,occupancy_ctas,%u\n", occupancy_ctas);
     std::printf("meta,warmup_ms,%u\n", warm_ms);
     std::printf("meta,window_ms,%u\n", window_ms);
     std::printf("meta,rounds,%u\n", rounds);
     std::printf("meta,rng_seed,%u\n", kRngSeed);
     std::printf("csv,label,operation,round,rows_per_job,columns_per_job,jobs_per_stage,"
-                "active_ctas,median_us_per_job,stage_ms,wall_ms,aggregate_cta_seconds,"
-                "failures\n");
+                "active_ctas,peak_concurrent_ctas,occupancy_ctas,median_us_per_job,"
+                "stage_ms,wall_ms,aggregate_cta_seconds,failures\n");
     struct Res { std::string op; uint32_t rows, cols, jobs; double us, stage, wall; };
     std::vector<Res> results;
     for (const OpEntry* spec : entries) {
@@ -377,14 +407,17 @@ int main(int argc, char** argv)
                 plan->done = done;
                 plan->span_ns = span;
                 plan->failed = failed;
+                plan->peak_ctas = peak_ctas;
                 epoch->store(0u, cuda::memory_order_relaxed);
                 std::memset(done, 0, W * sizeof(uint64_t));
                 std::memset(span, 0, W * sizeof(uint64_t));
                 std::memset(failed, 0, W * sizeof(uint32_t));
+                *peak_ctas = 0u;
                 const dim3 block(kWorkerBlockX, kWorkerBlockY);
                 BodyKernel<<<W, block, kSmemBytes>>>(plan);
                 CU_OK(cudaGetLastError());
                 CU_OK(cudaDeviceSynchronize());
+                const uint32_t peak = *peak_ctas;
                 std::vector<double> us;
                 double wall = 0.0, mean = 0.0;
                 uint32_t n_failed = 0u;
@@ -401,8 +434,9 @@ int main(int argc, char** argv)
                 mean = us.empty() ? 0.0 : mean / us.size();
                 const double stage = plan->jobs * mean / 1e3;
                 const double aggregate_cta_seconds = stage / 1e3;
-                std::printf("csv,%s,%s,%u,%u,%u,%u,%u,%.1f,%.2f,%.3f,%.9f,%u\n",
+                std::printf("csv,%s,%s,%u,%u,%u,%u,%u,%u,%u,%.1f,%.2f,%.3f,%.9f,%u\n",
                             label.c_str(), spec->name, round, rows, cols, plan->jobs, active,
+                            peak, occupancy_ctas,
                             Median(us), stage, wall, aggregate_cta_seconds, n_failed);
                 std::fflush(stdout);
                 results.push_back(Res{spec->name, rows, cols, plan->jobs, Median(us), stage, wall});

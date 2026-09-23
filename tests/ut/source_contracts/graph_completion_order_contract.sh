@@ -72,18 +72,15 @@ check "no legacy completion predicate survives" sh -c '
     ! grep -REq "CheckJobDone\(ScoreBoard|StageDependencySatisfied\(|IsWaitingJobReady\(|IsStageTileDone\(" src include
 '
 
-# 3. Worker cache is stale across a board change AND across a batch on one board.
-check "AcquireJob invalidates its cache on board or epoch change" awk '
-    /__device__ bool AcquireJob\(/ { in_fn = 1 }
-    in_fn && /w\.current_sb != sb/ { board = 1 }
-    in_fn && /w\.current_epoch != inst\.epoch_id/ { epoch = 1 }
-    in_fn && /w\.current_list = nullptr;/ && board && epoch { clear = 1 }
-    in_fn && /^}/ { if (in_fn) exit }
-    END { exit !(board && epoch && clear) }
-' src/core/device_side/daemon/graph_orchestration.cu
-
-check "WorkerCtx carries the owning board and batch" grep -Eq 'ScoreBoard\* current_sb;' include/core/device_side/daemon/graph_orchestration.cuh
-check "WorkerCtx carries the owning epoch" grep -Eq 'int32_t current_epoch;' include/core/device_side/daemon/graph_orchestration.cuh
+# 3. The per-worker list cache is gone with the retired per-tile CSR runtime.
+#    AcquireDynamicJob pops fresh from the frontier on every call, so a worker
+#    can never resume on a stale list across a board or batch boundary: the
+#    structural hazard WorkerCtx existed to fix cannot arise any more.
+check "acquisition is stateless: no WorkerCtx cache survives" sh -c '
+    ! grep -REq "WorkerCtx" src include
+'
+check "workers acquire through the stateless dynamic path" \
+    grep -Eq 'AcquireDynamicJob\(' src/core/device_side/worker/workers.cu
 
 if [ "$fail" -ne 0 ]; then
     echo "graph completion-order contract: FAIL" >&2

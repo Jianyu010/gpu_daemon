@@ -200,7 +200,7 @@ __device__ bool ShouldRun()
 
 // One atomic. The four per-stage completion counters this used to bump existed
 // for the promoter's readiness test; the graph resolves dependencies through
-// DependencyList::deps instead, so they were being paid for on every job and
+// DynamicListState::deps instead, so they were being paid for on every job and
 // read by nobody. The batch counter stays: CleanupTail's trigger is checked
 // against it and SampleHealth samples it.
 __device__ void MarkJobFinished(const Job& job)

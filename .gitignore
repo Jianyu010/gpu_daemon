@@ -14,6 +14,7 @@ package-lock.json
 
 app
 build/
+.scratch/
 
 data/*
 

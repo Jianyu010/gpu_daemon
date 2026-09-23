@@ -566,8 +566,8 @@ main()
         JobIssuer (role 0)
           reads the frontier Step, SopFor(step.node_kind) → SOP descriptor
           claims n_pingpong scratch blocks against N_WORK_SLABS
-          per stage: the registered tile strategy plans/decodes tiles
-                     (Uniform, or a REGISTER_TILE_STRATEGY directive)
+          per stage: the SOP tiling policy plans/decodes tiles
+                     (Uniform, RowReduce, or Sequence)
                      extents from KernelDimRule / stage params
                      weight pointer stamped when weight_src == RoutedExpert
           enqueues ready tiles to JobQueue, not-yet-ready tiles to the WaitList
@@ -671,7 +671,7 @@ python -m tapid.bench --gpus 0 [case...]
 | `WorkerBodyFor()` / registered body table | ✅ | ✅ | ✅ |
 | `TileCtx` construction | hand-built literal | `BuildTileCtx` in the worker | `BuildTileCtx` in the worker |
 | `SopFor(node_kind)` | ❌ | ✅ | ✅ |
-| Tile strategy (`Uniform` / `REGISTER_TILE_STRATEGY`) | ❌ | ✅ | ✅ |
+| SOP tiling policy (`Uniform` / `RowReduce` / `Sequence`) | ❌ | ✅ | ✅ |
 | `KernelDimRule` per-stage extents | ❌ | ✅ | ✅ |
 | Scratch claim/release vs `N_WORK_SLABS` | ❌ | ✅ | ✅ |
 | `StageDependency` edges, `WaitList` → `PromotionQueue` | ❌ | ✅ | ✅ |
@@ -849,8 +849,8 @@ the GDN SOP is exactly this shape.
 1. Write each body as in §9.1, under `models/workerop/qwen3_6_27b_dense/`, registered against a
    contract op id.
 2. `models/sop/qwen3_6_27b_dense/<your>_sop.cu` includes `models/model_assembly/qwen3_6_27b_dense/model_spec.cuh` and
-   names those op ids in `stage[i].func`. It registers only the `SOP` (and any
-   `REGISTER_TILE_STRATEGY` it needs) — the bodies are already registered by their
+   names those op ids in `stage[i].func`. It registers the `SOP` and its
+   `REGISTER_SOP_TILING` policy — the bodies are already registered by their
    own TUs.
 3. Both directories are linked into `sop_gate_test` and `libtapid_py.so`, so the
    ids resolve in both. **This is the arrangement that required commit `9937076`;
@@ -858,9 +858,9 @@ the GDN SOP is exactly this shape.
 4. Each body now has two independent gates: `kdev` proves its math, `sdev`/`pdev`
    prove the stage plan around it.
 
-A non-`Uniform` tiling needs `REGISTER_TILE_STRATEGY(tag, directive_id, plan,
-decode)` and a `StageShape` id (GDN uses `202` and `203`); the strategy is
-registered independently and `JobIssuer` is never edited.
+A non-`Uniform` tiling supplies the corresponding stage callbacks through
+`REGISTER_SOP_TILING`; `JobIssuer` consumes the resulting `TileChoice` and is
+never edited for a new SOP.
 
 ### 9.4 A C++ `sdev` oracle
 
@@ -1041,7 +1041,7 @@ Some failures are not localizations at all:
 | `tests/st/models/pipeline_cases/*.py` | `pdev` cases (drop-in, no rebuild) |
 | `python/tapid/phase5b/cases_dev/*.py` | golden generators (drop-in) |
 | `include/tapid/worker_op.cuh` | `TileCtx`, `KernelDescriptor`, `REGISTER_WORKER_OP` |
-| `include/tapid/sop.cuh` | `SOP`, `REGISTER_SOP`, `REGISTER_TILE_STRATEGY` |
+| `include/tapid/sop.cuh` | `SOP`, `REGISTER_SOP`, `REGISTER_SOP_TILING` |
 | `include/tapid/registry.cuh` | `Registrar`, `RegistryList()`, `InitRegistries()` |
 | `models/model_assembly/qwen3_6_27b_dense/model_spec.cuh` | frozen op/node ids, dims, descriptors |
 | `tests/common/golden_loader.cuh` | host-only `.tapidgold` reader |

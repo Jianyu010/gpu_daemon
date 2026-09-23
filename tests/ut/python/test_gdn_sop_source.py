@@ -50,8 +50,8 @@ def test_fused_gdn_weight_extents_are_explicitly_op_defined():
 def test_gdn_sop_has_two_scratch_slabs_real_dependencies_and_test_fixture():
     source = (ROOT / "models/sop/qwen3_6_27b_dense/gdn_sop.cu").read_text(encoding="utf-8")
 
-    assert "REGISTER_TILE_STRATEGY(qwen27b_gdn_full_row" in source
-    assert "REGISTER_TILE_STRATEGY(qwen27b_gdn_sequence_scan" in source
+    assert "REGISTER_SOP_TILING" in source
+    assert "qwen27b_sopdev::GdnScanTiling" in source
     assert "s.n_pingpong = 2u" in source
     assert "s.weight_src = WeightSource::DenseWeight" in source
     for role in (

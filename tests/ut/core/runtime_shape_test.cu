@@ -53,21 +53,21 @@ int main()
     Check("SDK default strategy preserves 128x128 Uniform geometry",
           tapid::DefaultStageTiling(
               tapid::TileQuery{StageShape::Uniform, StageDependency::RowStripe,
-                               81u, 17408u, 5120u, 80u},
+                               81u, 17408u, 5120u, tapid::capacity::kWorkersPerDevice},
               &default_uniform) &&
               default_uniform.tile_rows == 128u &&
               default_uniform.tile_cols == 128u);
     Check("SDK default strategy makes RowReduce full width",
           tapid::DefaultStageTiling(
               tapid::TileQuery{StageShape::RowReduce, StageDependency::RowStripe,
-                               81u, 17408u, 17408u, 80u},
+                               81u, 17408u, 17408u, tapid::capacity::kWorkersPerDevice},
               &default_reduce) &&
               default_reduce.tile_rows == 128u &&
               default_reduce.tile_cols == 17408u);
     Check("SDK default strategy makes Sequence span all rows",
           tapid::DefaultStageTiling(
               tapid::TileQuery{StageShape::Sequence, StageDependency::RowStripe,
-                               81u, 6144u, 6144u, 80u},
+                               81u, 6144u, 6144u, tapid::capacity::kWorkersPerDevice},
               &default_sequence) &&
               default_sequence.tile_rows == 81u &&
               default_sequence.tile_cols == 128u);
@@ -188,14 +188,17 @@ int main()
           !tapid::ResolveStageShape(
                StageShape::RowReduce, StageDependency::RowStripe,
                8u, 5120u, tapid::TileChoice{8u, 256u}).valid);
+    // Arbitrary partial-row Sequence: tile_rows (7) != rows (8) must be
+    // rejected regardless of the list cap, so these literals are not the cap.
     Check("Sequence rejects a partial-row choice",
           !tapid::ResolveStageShape(
                StageShape::Sequence, StageDependency::RowStripe,
-               81u, 5120u, tapid::TileChoice{80u, 128u}).valid);
+               8u, 5120u, tapid::TileChoice{7u, 128u}).valid);
     Check("row-tiled strategy rejects more than the list cap",
           !tapid::ResolveStageShape(
                StageShape::Uniform, StageDependency::RowStripe,
-               81u, 5120u, tapid::TileChoice{1u, 256u}).valid);
+               tapid::capacity::kListGroupCap + 1u, 5120u,
+               tapid::TileChoice{1u, 256u}).valid);
 
     Check("null data rejected",
           ValidateTensorShape(nullptr, 1u, 1u, 1u) ==
@@ -262,40 +265,7 @@ int main()
               gemm_desc, tapid::KernelExtent{129u, 257u, 81u},
               129u, 80u, (uint32_t)N_ROWS_BUFFER, (uint32_t)TOKEN_COL_CAP));
 
-    const tapid::StageTilePlan square = tapid::PlanRect2D(129u, 257u, 128u, 128u);
-    const tapid::StageTilePlan wide = tapid::PlanRect2D(129u, 257u, 64u, 256u);
-    Check("128x128 strategy derives six jobs",
-          square.job_count == 6u && square.completion_rows == 2u &&
-              square.completion_cols == 3u);
-    Check("64x256 strategy derives six differently grouped jobs",
-          wide.job_count == 6u && wide.completion_rows == 3u &&
-              wide.completion_cols == 2u);
-
-    const tapid::StageTilePlan fa_production =
-        qwen27b::fa_e2e::PlanFullHeadAttention(
-            1024u,
-            qwen27b::fa_e2e::Dims{qwen27b::kNumQHeads,
-                                  qwen27b::kNumKVHeads,
-                                  qwen27b::kHeadDim});
-    Check("FA plan owns one full head per 128-row job",
-          fa_production.job_count == 192u &&
-              fa_production.completion_rows == 8u &&
-              fa_production.completion_cols == qwen27b::kNumQHeads &&
-              fa_production.tile_rows == 128u &&
-              fa_production.tile_cols == qwen27b::kHeadDim);
-
-    tapid::DecodedTile fa_head{};
-    Check("FA decode preserves exact head boundaries",
-          qwen27b::fa_e2e::DecodeFullHeadAttention(
-              1024u,
-              qwen27b::fa_e2e::Dims{qwen27b::kNumQHeads,
-                                    qwen27b::kNumKVHeads,
-                                    qwen27b::kHeadDim},
-              fa_production, 25u, &fa_head) &&
-              fa_head.row_beg == 128u && fa_head.row_end == 256u &&
-              fa_head.col_beg == qwen27b::kHeadDim &&
-              fa_head.col_end == 2u * qwen27b::kHeadDim);
-
+    // FA-specific e2e invariants, independent of the retired per-tile geometry.
     Check("FA body retains a 16-row register chunk inside each scheduled tile",
           qwen27b::fa_e2e::kQueryRowsPerChunk == 16u);
 
@@ -304,103 +274,12 @@ int main()
                   16u * 1024u &&
               WORKER_OP_MAX_SMEM_BYTES == EXPERT_FFN_GATEUP_SMEM_BYTES);
 
-    StageDirective fa_stage{};
-    fa_stage.dep = qwen27b::fa_e2e::kFullAttnOutputDependency;
-    tapid::DecodedTile out_proj_tile{};
-    out_proj_tile.row_beg = 0u;
-    out_proj_tile.row_end = 128u;
-    out_proj_tile.col_beg = 0u;
-    out_proj_tile.col_end = 128u;
-    Check("FA completion edge admits a 128-row output-projection consumer",
-          fa_stage.dep == StageDependency::RowStripe &&
-              tapid::ResolveRectDependencies(
-                  &fa_production, &fa_stage, &out_proj_tile));
-
     Check("FA causal skip rejects a key block wholly above the tile diagonal",
           qwen27b::fa_e2e::CausalTileKeyCount(32u, 32u, 16u) == 0u);
     Check("FA causal skip clips a diagonal key block once per query row",
           qwen27b::fa_e2e::CausalRowKeyCount(19u, 16u, 16u) == 4u);
     Check("FA causal skip retains a key block wholly below the diagonal",
           qwen27b::fa_e2e::CausalRowKeyCount(40u, 16u, 16u) == 16u);
-
-    tapid::DecodedTile last{};
-    Check("wide strategy decodes ragged final bounds",
-          tapid::DecodeRect2D(129u, 257u, 64u, 256u, wide, 5u, &last) &&
-              last.row_beg == 128u && last.row_end == 129u &&
-              last.col_beg == 256u && last.col_end == 257u &&
-              last.completion_row == 2u && last.completion_col == 1u);
-
-    tapid::RectTopologyValidator topology{};
-    bool topology_ok = tapid::BeginRectTopologyValidation(topology, wide);
-    for (uint32_t i = 0u; topology_ok && i < wide.job_count; i++) {
-        tapid::DecodedTile tile{};
-        topology_ok = tapid::DecodeRect2D(
-                          129u, 257u, 64u, 256u, wide, i, &tile) &&
-                      tapid::AddRectTopologyTile(topology, wide, tile);
-    }
-    Check("decoded jobs exactly cover the advertised completion rectangle",
-          topology_ok && tapid::FinishRectTopologyValidation(
-                             topology, wide, 129u, 257u));
-
-    tapid::RectTopologyValidator duplicate_topology{};
-    tapid::DecodedTile first{};
-    tapid::DecodeRect2D(129u, 257u, 64u, 256u, wide, 0u, &first);
-    Check("duplicate completion cells are rejected",
-          tapid::BeginRectTopologyValidation(duplicate_topology, wide) &&
-              tapid::AddRectTopologyTile(duplicate_topology, wide, first) &&
-              !tapid::AddRectTopologyTile(duplicate_topology, wide, first));
-
-    tapid::RectTopologyValidator gap_topology{};
-    bool gap_added = tapid::BeginRectTopologyValidation(gap_topology, wide);
-    for (uint32_t i = 0u; gap_added && i < wide.job_count; i++) {
-        tapid::DecodedTile tile{};
-        gap_added = tapid::DecodeRect2D(
-                        129u, 257u, 64u, 256u, wide, i, &tile);
-        if (tile.completion_col == 1u) tile.col_beg = 255u;
-        gap_added = gap_added &&
-                    tapid::AddRectTopologyTile(gap_topology, wide, tile);
-    }
-    Check("overlapping or gapped completion partitions are rejected",
-          gap_added && !tapid::FinishRectTopologyValidation(
-                           gap_topology, wide, 129u, 257u));
-
-    StageDirective previous_stage{};
-    previous_stage.dep = StageDependency::RowStripe;
-    tapid::DecodedTile dependent{};
-    const bool dependency_decoded =
-        tapid::DecodeRect2D(129u, 257u, 64u, 256u, wide, 4u, &dependent) &&
-        tapid::ResolveRectDependencies(&square, &previous_stage, &dependent);
-    Check("dependency keys map into the previous strategy plan",
-          dependency_decoded && dependent.dependency_row == 1u &&
-              dependent.dependency_col == 0u && dependent.dependency_tile == 3u);
-
-    const tapid::StageTilePlan too_tall =
-        tapid::PlanRect2D(256u, 257u, 256u, 128u);
-    tapid::DecodedTile crossing{};
-    const bool crossing_decoded =
-        tapid::DecodeRect2D(256u, 257u, 256u, 128u, too_tall, 0u, &crossing);
-    Check("incompatible cross-plan row dependency is rejected",
-          crossing_decoded &&
-              !tapid::ResolveRectDependencies(&square, &previous_stage, &crossing));
-
-    tapid::DecodedTile widened{};
-    widened.row_beg = 0u;
-    widened.row_end = 64u;
-    widened.col_beg = 256u;
-    widened.col_end = 512u;
-    Check("RowStripe dependency ignores widened column groups",
-          tapid::ResolveRectDependencies(&square, &previous_stage, &widened) &&
-              tapid::DependencyKeysInPlan(previous_stage.dep, square, widened));
-
-    previous_stage.dep = StageDependency::FullBarrier;
-    tapid::DecodedTile reshaped{};
-    reshaped.row_beg = 0u;
-    reshaped.row_end = 129u;
-    reshaped.col_beg = 0u;
-    reshaped.col_end = 1024u;
-    Check("FullBarrier dependency ignores tile axes after shape changes",
-          tapid::ResolveRectDependencies(&square, &previous_stage, &reshaped) &&
-              tapid::DependencyKeysInPlan(previous_stage.dep, square, reshaped));
 
     std::printf("runtime_shape_test: %d failure(s)\n", failures);
     return failures == 0 ? 0 : 1;

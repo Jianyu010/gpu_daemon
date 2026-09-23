@@ -8,13 +8,17 @@
 // them and static_asserts that its own shapes fit inside them.
 namespace tapid::capacity {
 
-inline constexpr uint32_t kWorkersPerDevice = 80u;
+// Persistent worker CTAs per device. The launch grid is this plus
+// N_DAEMON_BLOCKS, and it must stay strictly below the device SM count:
+// measured on gpu_node (L20X, 132 SMs), 80/120/122/124 all run, while 126
+// (grid == 132 == SM count) and 132 hang. See the residency guard in
+// src/core/host_side/device_agent.cu, and issue #184 for making this
+// runtime-derived instead of compile-time.
+inline constexpr uint32_t kWorkersPerDevice = 120u;
 inline constexpr uint32_t kThreadsPerWorker = 256u;
 inline constexpr uint32_t kMaxTokens = 10240u;
 inline constexpr uint32_t kListGroupCap = kWorkersPerDevice;
 inline constexpr uint32_t kMaxStagesPerNode = 7u;
-inline constexpr uint32_t kMaxListsPerNode =
-    kMaxStagesPerNode * kListGroupCap;
 // Dynamic-smem reservation of the persistent worker launch (omni_entry).
 // The value is OWNED by the models tree: it must equal the largest dynamic
 // smem demand of any registered WorkerOP body, and that body's static_assert
@@ -25,7 +29,6 @@ inline constexpr uint32_t kMaxListsPerNode =
 inline constexpr uint32_t kWorkerSmemBytes = 57344u;
 inline constexpr uint64_t kMaxDataBlockBytes = 1ull << 30;
 inline constexpr uint32_t kMaxJobsPerStage = 10880u;
-inline constexpr uint32_t kMaxEdgesPerNode = kMaxStagesPerNode * kListGroupCap;
 
 }  // namespace tapid::capacity
 

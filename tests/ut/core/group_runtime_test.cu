@@ -102,15 +102,25 @@ int main()
                program, 10240u, qwen27b::kHidden, &instance) ==
            tapid::graph::DynamicInitStatus::Ok);
     assert(instance.n_groups == 3u);
-    assert(instance.n_lists == 161u);
-    assert(instance.groups[0].shape.row_tiles == 80u);
-    assert(instance.groups[0].shape.jobs_per_row_tile == 1u);
-    assert(instance.groups[1].shape.row_tiles == 80u);
-    assert(instance.groups[1].shape.jobs_per_row_tile == 136u);
-    assert(instance.groups[2].shape.lists_used == 1u);
-    assert(instance.lists[0].jobs_expected == 1u);
-    assert(instance.lists[80u].deps.load(cuda::memory_order_relaxed) == 1u);
-    assert(instance.lists[160u].deps.load(cuda::memory_order_relaxed) == 80u);
+
+    const tapid::graph::DynamicGroupState& norm = instance.groups[0];
+    const tapid::graph::DynamicGroupState& gate = instance.groups[1];
+    const tapid::graph::DynamicGroupState& down = instance.groups[2];
+    assert(norm.list_count == norm.shape.row_tiles);
+    assert(gate.list_count == gate.shape.row_tiles);
+    assert(down.list_count == 1u);
+    assert(instance.n_lists ==
+           norm.list_count + gate.list_count + down.list_count);
+
+    assert(norm.shape.jobs_per_row_tile == 1u);
+    assert(gate.shape.jobs_per_row_tile == 136u);
+    assert(down.shape.lists_used == 1u);
+    assert(instance.lists[norm.list_base].jobs_expected == 1u);
+    assert(instance.lists[gate.list_base].deps.load(
+               cuda::memory_order_relaxed) ==
+           tapid::CeilDivU32(gate.shape.tile_rows, norm.shape.tile_rows));
+    assert(instance.lists[down.list_base].deps.load(
+               cuda::memory_order_relaxed) == gate.list_count);
     assert((instance.frontier.ready[0].load(cuda::memory_order_relaxed) & 1u) != 0u);
 
     uint32_t rotation = 0u;
@@ -131,9 +141,13 @@ int main()
 
     tapid::StageJobRect last{};
     assert(tapid::DecodeStageJob(
-               instance.groups[1].shape, 79u, 135u, &last));
-    assert(last.row_beg == 10112u && last.row_end == 10240u);
-    assert(last.col_beg == 17280u && last.col_end == 17408u);
+               gate.shape, gate.shape.row_tiles - 1u,
+               gate.shape.jobs_per_row_tile - 1u, &last));
+    assert(last.row_beg == (gate.shape.row_tiles - 1u) * gate.shape.tile_rows &&
+           last.row_end == gate.shape.rows);
+    assert(last.col_beg ==
+               (gate.shape.jobs_per_row_tile - 1u) * gate.shape.tile_cols &&
+           last.col_end == gate.shape.cols);
 
     TestMidBarrierUnlocksEveryRow(4u);
     TestMidBarrierUnlocksEveryRow(1024u);

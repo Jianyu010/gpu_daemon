@@ -47,8 +47,6 @@ extern __device__ uint8_t                 g_worker_desc_available[MAX_WORKER_OP]
 // builtins included (drop-in WorkerOP without a core edit). A null entry is an
 // op with no body in this binary; dispatching it fails the job explicitly.
 extern __device__ tapid::WorkerBodyFn     g_worker_fn_table[MAX_WORKER_OP];
-extern __device__ tapid::TileStrategy     g_tile_strategy_table[MAX_TILE_STRATEGY];
-extern __device__ uint8_t                 g_tile_strategy_available[MAX_TILE_STRATEGY];
 extern __device__ tapid::SopTiling        g_sop_tiling_table[MAX_BLOCK_CLASS];
 extern __device__ uint8_t                 g_sop_tiling_available[MAX_BLOCK_CLASS];
 
@@ -100,23 +98,8 @@ __device__ inline SopTilingLookup SopTilingFor(BlockClass c)
     return SopTilingLookup{g_sop_tiling_table[id], true};
 }
 
-struct TileStrategyLookup {
-    tapid::TileStrategy strategy;
-    bool available;
-};
-
-__device__ inline TileStrategyLookup TileStrategyFor(StageShape directive)
-{
-    const uint16_t id = (uint16_t)directive;
-    if (id >= (uint16_t)MAX_TILE_STRATEGY ||
-        g_tile_strategy_available[id] == 0u) {
-        return TileStrategyLookup{tapid::TileStrategy{}, false};
-    }
-    return TileStrategyLookup{g_tile_strategy_table[id], true};
-}
-
 // Topology support is independent of tiling. Fetch/fanout controls block
-// movement; StageDirective.directive selects the registered tiling strategy.
+// movement; the node's SopTiling entry selects each stage's TileChoice.
 __host__ __device__ inline bool SopTopologySupported(FetchRule fetch, FanoutRule fanout)
 {
     if (fetch == FetchRule::Single && fanout == FanoutRule::SingleSink) {

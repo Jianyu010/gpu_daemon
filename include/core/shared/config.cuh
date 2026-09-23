@@ -26,15 +26,36 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 
 // --- Worker / Thread layout ---
 // The persistent omni kernel consumes one CTA per SM at its current register
-// footprint. On gpu_l20 (92 SMs), 89 workers + 8 daemons deadlocks the Qwen GDN
-// FullBarrier path; even the exact-capacity 84 + 8 setting hangs in practice.
-// Keep four SMs of scheduling headroom: 80 workers + 8 daemons = 88 CTAs.
-// gpu_node's L20X reports 132 SMs, so this conservative count works there too.
+// footprint (omni_entry is REG:255 x 256 threads = 65,280 of the 65,536
+// register file, so exactly one CTA is resident per SM). The launch grid is
+// N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS and must stay strictly below the
+// device SM count, with at least N_OMNI_LAUNCH_SM_HEADROOM SMs left idle --
+// a grid that merely equals the SM count deadlocks the Qwen GDN FullBarrier
+// path rather than running.
+//
 // N_DAEMON_BLOCKS is 6: S5c removed the JobPromoter (workers take work off
 // the graph ready frontier) and S6 the ScoreBoardWatcher (the completing
 // worker CTA owns the ordered cleanup).
+//
+// THIS VALUE IS DEVICE-SPECIFIC AND IS NOT PORTABLE. 120 is sized for
+// gpu_node (1x L20X, 132 SMs): 120 + 6 = 126 CTAs, measured working, and
+// worth -11% to -33% end-to-end against 80. It does NOT fit gpu_l20
+// (2x L20, 92 SMs), where 126 CTAs exceed the SM count -- on that node this
+// constant must go back to 80 (80 + 6 = 86 CTAs). The residency guard in
+// DeviceAgent::LaunchKernels turns that mismatch into a fail-fast error
+// instead of a hang, so a wrong value is loud, not silent. Issue #184 tracks
+// deriving this from the device at runtime.
 static const size_t N_WORKERS_PER_DEVICE =
-    tapid::capacity::kWorkersPerDevice;   // 80 + 6 daemons = 86 (L20=92 SMs)
+    tapid::capacity::kWorkersPerDevice;   // 120 + 6 daemons = 126 (L20X=132 SMs)
+// Minimum number of SMs the omni_entry launch grid must leave idle.
+// DeviceAgent::LaunchKernels enforces grid <= occupancy-derived resident
+// capacity - this margin before the persistent kernel starts. Measured on
+// gpu_node (1x L20X, 132 SMs, sm_89): 124 workers / 130 CTAs works, but
+// 126 workers / 132 CTAs (grid == SM count) HANGS, as does 132 workers /
+// 138 CTAs. One CTA fits per SM at the current REG:255 footprint, so even a
+// grid that exactly fills the SM count deadlocks in practice; at least two
+// SMs of scheduling headroom are required.
+static constexpr size_t N_OMNI_LAUNCH_SM_HEADROOM = 2;
 static constexpr int N_THREADS_PER_WORKER =
     (int)tapid::capacity::kThreadsPerWorker;  // also used as __launch_bounds__
 // Issue #122: 20d4caf widened COL_DIM_PER_BLOCK 128→256 (reshaping the block
@@ -55,7 +76,8 @@ static const size_t COL_DIM_PER_THREAD   = 8;
 static const size_t N_MAX_SWAP_EXPERT = 8;
 // S5c: JOBQUEUE_CAPACITY / WAITLIST_OCCUPANCY_WORDS are gone with the queues.
 // Work is claimed from the graph's ready frontier, whose capacity is the node's
-// list count (tapid::capacity::kMaxListsPerNode), not a per-worker ring depth.
+// group-realized list count (kListGroupCap * kMaxStagesPerNode), not a
+// per-worker ring depth.
 static constexpr uint32_t WAITLIST_DIRECT_PROBE_LIMIT = 8u;
 // Issue #122: raised from 128 to 1024. The JobWaitingList (per-scoreboard)
 // shares this capacity. GDN's 7-stage SOP produces 1+129+129+129+129+48+40
@@ -162,11 +184,8 @@ static const size_t MAX_BLOCK_CLASS       = 64;
 // changes JobQueue slot layout → full rebuild.
 static const size_t MAX_JOB_INPUTS  = 2;
 static const size_t MAX_JOB_WEIGHTS = 3;
-// StageShape is uint8_t; tiling strategies cover that entire compiled
-// vocabulary. Availability is runtime-initialized from linked registrations.
-static const size_t MAX_TILE_STRATEGY = 256;
 // Scoreboard storage caps are independent ABI capacities. Active completion
-// groups come from each strategy's StageTilePlan and are validated before use.
+// groups come from each stage's tiling choice and are validated before use.
 static const size_t MAX_JOBS_PER_STAGE =
     tapid::capacity::kMaxJobsPerStage;
 static const size_t MAX_COMPLETION_ROW_GROUPS = tapid::capacity::kListGroupCap;

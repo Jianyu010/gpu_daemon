@@ -1065,10 +1065,9 @@ struct ScoreBoard {
     volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
 
-    // Graph-orchestration instance (design §5). Every legacy field above stays
-    // live through S4: this is written in shadow from S1 and only becomes the
-    // acquisition authority at S5, when the queues and stage_* are deleted.
-    tapid::graph::GraphInstance graph{};
+    // Graph-orchestration instance (design §5). The retired per-tile CSR
+    // instance (GraphInstance) is gone; the group-realized dynamic graph is the
+    // acquisition authority and is embedded by pointer.
     tapid::graph::DynamicGraphInstance* dynamic_graph{nullptr};
 };
 

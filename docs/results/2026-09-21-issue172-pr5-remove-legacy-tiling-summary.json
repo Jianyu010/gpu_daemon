@@ -1,0 +1,32 @@
+{
+  "schema": "issue172.pr5_remove_legacy_tiling.v1",
+  "date": "2026-09-21",
+  "branch": "codex/issue-172-remove-legacy-tiling",
+  "base_branch": "codex/issue-172-gdn-chunked-scan",
+  "cuda": "13.0",
+  "build_arch": "sm_80",
+  "local_tests": {
+    "python_passed": 183,
+    "python_skipped": 7,
+    "phase5a_step3_source_contract": "PASS",
+    "legacy_tiling_plane_source_contract": "PASS",
+    "diff_check": "PASS"
+  },
+  "gpu_tests": {
+    "graph_builder": "PASS",
+    "runtime_shape": "PASS",
+    "core_profile": "PASS",
+    "graph_runtime": {"passed": 8, "failed": 0},
+    "qwen27b_kernel": {"passed": 15, "failed": 0, "skipped": 0},
+    "sop_test": {"passed": 43, "failed": 0},
+    "sdk_dropin_sop": {"passed": 9, "failed": 0},
+    "sdk_dropin_workerop": {"passed": 6, "failed": 0},
+    "sdk_dropin_coord": {"passed": 9, "failed": 0},
+    "sdk_dropin_layer_shape": {"passed": 14, "failed": 0},
+    "bench_abi": {"passed": 7, "failed": 0},
+    "sop_gate_dump_graph_gdn": "PASS",
+    "tapid_profile_pyshim_build": "PASS"
+  },
+  "legacy_source_scan": "PASS",
+  "performance_claim": "none"
+}

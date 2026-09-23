@@ -66,7 +66,7 @@ if awk '
 fi
 
 # S5c: PromoteReadyWaitingJobs is gone with the promoter daemon. What replaced
-# it — RetireJob resolving dependencies at completion — is pinned by
+# it — RetireDynamicJob resolving dependencies at completion — is pinned by
 # tests/ut/source_contracts/graph_completion_order_contract.sh and the graph runtime gate.
 
 if ! awk '

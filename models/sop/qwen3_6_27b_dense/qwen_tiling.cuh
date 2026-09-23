@@ -189,6 +189,29 @@ QWEN_GEMM_TILING_FN(QkvTiling,
                     1765u, 2093u, 2447u, 4077u, 12028u, 12053u, 26018u)
 QWEN_GEMM_TILING_FN(FaOutTiling,
                     1515u, 1998u, 2957u, 4753u, 13454u, 13494u, 22065u)
+// NOTE (2026-09-22): the six tables above are the 2026-09-18 numbers, NOT the
+// post-#178 re-measurement. The re-measurement itself is sound and is kept in
+// docs/results/2026-09-21-issue172-gemm-cost-table-remeasure.md, but feeding it
+// into this header made things WORSE, measured A/B at the shipping 120-worker
+// setting (bit-identical rel_rms, n=4 per cell, order rotated):
+//     4 tok +0.01%   32 tok +1.94%   64 tok +20.66%   1024 tok +0.30%
+// At 64 tokens three ops flipped decision and all three lost:
+//     gdn_input_proj  jobs 24960 ->  6192   body +34.8%
+//     out_proj_accum  jobs  7680 -> 15360   body +31.3%
+//     qkv_proj        jobs  7168 ->  1792   body +35.5%
+// Note the flips go in BOTH directions (two toward staged, one toward thinner),
+// so this is not "the new staged price is too cheap" - it is the cost model
+// failing to rank either way. Two structural reasons, both in
+// CostDrivenGemmTiling rather than in these numbers:
+//   1. r128c128 is a single M-independent price for the staged 128x128 tile.
+//      At M < 128 the tile pads its rows, so its real cost per unit of useful
+//      work is much higher than the full-tile measurement says.
+//   2. cost = waves * ThinTimeUs10(...) with waves = ceil(jobs / n_workers),
+//      so every crossover moves with kWorkersPerDevice. The same table that
+//      won at 80 workers loses at 120: 64 tok was -5.07% at 80 and is +20.66%
+//      at 120. A table measured for one worker count does not transfer.
+// Until the model is M-aware, updating these numbers in isolation is not safe.
+// Tracked in issue #184.
 #undef QWEN_GEMM_TILING_FN
 
 }  // namespace qwen27b_sopdev

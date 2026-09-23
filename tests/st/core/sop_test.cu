@@ -294,7 +294,7 @@ __global__ void SopRegistryProbe(uint32_t* out) {
     out[4] = b.available ? (uint32_t)b.sop->n_stages : 0u;            // 2
     out[5] = b.available ? (uint32_t)b.sop->stage[0].dep : 99u;       // RowStripe
     out[6] = b.available ? (uint32_t)b.sop->n_pingpong : 99u;         // 1
-    out[7] = TileStrategyFor(StageShape::Uniform).available ? 1u : 0u;
+    out[7] = SopTilingFor(sop_test_node::TestB).available ? 1u : 0u;
     WorkerDescLookup dl = WorkerDescFor(sop_test_op::StageTag);
     out[8] = (dl.available && dl.desc->n_weights == 0u) ? 1u : 0u;
     out[9] = (WorkerBodyFor(sop_test_op::StageTag) != nullptr) ? 1u : 0u;
@@ -759,7 +759,7 @@ static void gate_b_probe(int gpu0) {
            e == cudaSuccess && h_out[0] == 1u && h_out[1] == 1u && h_out[2] == 0u && h_out[3] == 0u);
     report("B2 device SOP contents: TestB n_stages=2, stage0 dep=RowStripe, n_pingpong=1",
            h_out[4] == 2u && h_out[5] == (uint32_t)StageDependency::RowStripe && h_out[6] == 1u);
-    report("B3 device strategy + worker tables: Uniform available; StageTag desc(nw=0) + Tier-2 body",
+    report("B3 device SOP tiling + worker tables: TestB available; StageTag desc(nw=0) + Tier-2 body",
            h_out[7] == 1u && h_out[8] == 1u && h_out[9] == 1u);
     report("B4 device SopWorkDemand(TestB)=3 (matches host mirror)", h_out[10] == 3u);
 }

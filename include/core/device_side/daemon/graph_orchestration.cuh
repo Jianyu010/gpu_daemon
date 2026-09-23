@@ -8,7 +8,6 @@
 #include "core/shared/buffer_types.cuh"
 #include "core/shared/capacity.cuh"
 #include "core/shared/graph_instance.cuh"
-#include "tapid/sop.cuh"
 #include "tapid/stage_tiling.cuh"
 
 namespace tapid::graph {
@@ -196,18 +195,13 @@ __host__ __device__ inline bool RetireDynamicJob(
     return total == graph.jobs_expected_total.load(cuda::memory_order_acquire);
 }
 
-// A ListTemplate slot that names no logical buffer (a stage with no residual).
+// A template slot that names no logical buffer (a stage with no residual).
 inline constexpr uint16_t kInvalidSlabSlot = 0xFFFFu;
 
-// ListTemplate::flags
+// ListGroupTemplate::flags — a group is a root when its stage is the node's
+// first, and terminal when its stage is the node's last.
 inline constexpr uint16_t kListRootFlag = 1u << 0u;
 inline constexpr uint16_t kListTerminalFlag = 1u << 1u;
-// This stage's column width is inherited from the node's INPUT BLOCK rather
-// than declared by the SOP, so its column-group count is only knowable at
-// issue time. The topology is unaffected — a column group never creates a
-// list — so this changes n_jobs_expected and nothing else. Exactly parallel
-// to how row groups are resolved against the runtime row count.
-inline constexpr uint16_t kListColsFromInput = 1u << 2u;
 
 // Immutable dynamic representation: one compact group per SOP stage. Runtime
 // row-tile lists are realized inside the ScoreBoard-owned DynamicGraphInstance.
@@ -233,52 +227,11 @@ struct GroupNodeTemplate {
     uint16_t _pad;
 };
 
-// Immutable, load-built description of one dependency list. Successors live in
-// GraphProgram::succ_pool as a compact CSR range [succ_off, succ_off+n_succ).
-struct ListTemplate {
-    uint16_t tmpl_id;
-    uint16_t stage_idx;
-    uint16_t row_group;
-    uint16_t col_group;
-    uint16_t n_deps;
-    uint16_t n_succ;
-    uint32_t succ_off;
-    uint16_t input_slot;
-    uint16_t output_slot;
-    uint16_t residual_slot;
-    uint16_t flags;
-    tapid::StageTilePlan plan;
-};
-
-// DependencyList / GraphFrontier / GraphInstance and the frontier primitives
-// live in graph_instance.cuh — ScoreBoard embeds them, so they must not depend
-// on this header's SOP/DataBlock surface. See that file for the split rationale.
-
-// One unrolled program step owns contiguous template and successor ranges.
-struct GraphNodeTemplate {
-    uint32_t list_off;
-    uint32_t list_count;
-    uint32_t succ_off;
-    uint32_t succ_count;
-    uint16_t n_slabs;
-    // Of those slabs, how many are the fan-out's EXTRA sinks (the primary sink
-    // is the last stage's output_slot, and is not counted here). They are the
-    // final `n_fanout_slabs` colours by construction — see AssignStaticSlabs.
-    uint16_t n_fanout_slabs;
-    uint16_t layer_idx;
-    uint16_t node_kind;
-    uint16_t flags;
-};
-
 // Device ABI is a shallow immutable view. S1 owns the backing allocations and
-// publishes this header transactionally with PipelineProgram.
+// publishes this header transactionally with PipelineProgram. The runtime
+// graph is group-authoritative: one immutable ListGroupTemplate per SOP stage,
+// realized into per-tile lists inside each ScoreBoard's DynamicGraphInstance.
 struct GraphProgram {
-    const GraphNodeTemplate* nodes;
-    const ListTemplate* lists;
-    const uint16_t* succ_pool;
-    uint32_t n_nodes;
-    uint32_t n_lists;
-    uint32_t n_edges;
     uint32_t entry_pc;
     const GroupNodeTemplate* group_nodes;
     const ListGroupTemplate* groups;
@@ -338,46 +291,20 @@ __host__ __device__ inline bool ReadNodeSlabSlots(
     return true;
 }
 
-struct WorkerCtx {
-    DependencyList* current_list;
-    // current_list points into one ScoreBoard's embedded lists[] arena.  A
-    // persistent worker scans multiple boards, so the owner travels with the
-    // cached pointer and AcquireJob can discard it before crossing arenas.
-    ScoreBoard* current_sb;
-    // ...and the board itself is recycled. A cached list survives InitBatch —
-    // same address, same board, reset counters — so next_tile < expected reads
-    // true again for the NEXT batch and the work-first path would continue on a
-    // list that batch has not unlocked yet. The epoch is what makes the cache
-    // stale at a batch boundary.
-    int32_t current_epoch;
-};
-
-enum class Retire : uint8_t {
-    Continue = 0,
-    SopComplete = 1,
-};
-
-
 // ---- S1: per-batch instantiation -----------------------------------------
 
-// Why InitBatch takes resolved slab pointers instead of the ReservedSet itself
-// (design §4 shows `const ReservedSet&`): BlockRef -> DataBlock* resolution
-// lives in the scheduler TU and needs d_config's pool tables. Handing in the
-// already-resolved array keeps this TU free of the daemon surface, which is
-// also what lets graph_runtime_test drive InitBatch without a live daemon.
-// The information content is identical.
+// The dynamic initializer is the only runtime path: the retired per-tile CSR
+// runtime (InitBatch / AcquireJob / RetireJob on GraphInstance) is gone.
 
 enum class GraphInitStatus : uint8_t {
     Ok = 0,
     NoGraph,          // no graph published for this device
-    PcOutOfRange,     // pc >= n_nodes: program and graph disagree
-    ListCapacity,     // node list_count > kMaxListsPerNode (build bug)
-    EdgeOutOfRange,   // CSR successor outside its node's list range
-    BackEdge,         // successor index <= source: cascade order broken
+    PcOutOfRange,     // pc >= n_group_nodes: program and graph disagree
+    ListCapacity,     // realized group/list count exceeds a capacity bound
 };
 
-// Written by thread 0 of the initializing CTA; valid after InitBatch returns
-// (it ends on a __syncthreads()).
+// Written by thread 0 of the initializing CTA; valid after the initializer
+// returns (it ends on a __syncthreads()).
 struct GraphBatchStats {
     GraphInitStatus status;
     uint32_t n_lists;
@@ -387,46 +314,6 @@ struct GraphBatchStats {
     uint32_t n_unbound_slots;   // header slots with no live ReservedSet slab
 };
 
-// Number of row groups a stage's plan actually covers at `rows`. The template
-// is built at the carrier maximum (N_ROWS_BUFFER), so a smaller batch leaves a
-// suffix of row groups with zero jobs rather than a differently shaped graph.
-__host__ __device__ inline uint32_t ActiveRowGroups(
-    const tapid::StageTilePlan& plan, uint32_t rows)
-{
-    if (plan.tile_rows == 0u || plan.completion_rows == 0u) return 0u;
-    const uint32_t groups = (rows + plan.tile_rows - 1u) / plan.tile_rows;
-    return groups < (uint32_t)plan.completion_rows
-               ? groups : (uint32_t)plan.completion_rows;
-}
-
-// Column groups this list actually covers. Declared widths are load-time
-// constants and the template already holds the answer; an inherited width is
-// resolved against the node's runtime input width the same way rows are.
-__host__ __device__ inline uint32_t ActiveColGroups(
-    const ListTemplate& tmpl, uint32_t input_cols)
-{
-    if ((tmpl.flags & kListColsFromInput) == 0u)
-        return (uint32_t)tmpl.plan.completion_cols;
-    if (tmpl.plan.tile_cols == 0u) return 0u;
-    return (input_cols + tmpl.plan.tile_cols - 1u) / tmpl.plan.tile_cols;
-}
-
-// Jobs this list owns: one tile per active column group while the row group is
-// inside the batch, zero once the batch runs out of rows.
-__host__ __device__ inline uint32_t ListJobsExpected(
-    const ListTemplate& tmpl, uint32_t rows, uint32_t input_cols)
-{
-    return tmpl.row_group < ActiveRowGroups(tmpl.plan, rows)
-               ? ActiveColGroups(tmpl, input_cols) : 0u;
-}
-
-// COLLECTIVE over the calling CTA: `tid`/`stride` must cover [0, blockDim) and
-// every thread must reach the call (two internal __syncthreads()).
-//
-// Order is load-bearing (design §5): every list's n_jobs_expected, deps and
-// header pointers are written and fenced BEFORE any dependency is released or
-// any root bit is published, so a consumer that observes a frontier bit always
-// observes a fully formed list.
 // ---- S3: bounded, read-only health sweep ---------------------------------
 //
 // Pure ordinary loads over the scoreboards; no CAS, no contended atomic, no
@@ -452,14 +339,9 @@ __device__ void SampleHealth(
 // This keeps the address-decode / mechanical-execute split intact: the issuer
 // still resolves every pointer, the worker still only consumes.
 struct StageRuntime {
-    tapid::StageTilePlan plan;
-    tapid::StageTilePlan prev_plan;
-    tapid::TileStrategy strategy;
     StageDirective stage;
-    StageDirective prev_stage;
     uint32_t rows;
     uint32_t cols;
-    uint32_t has_prev;
     // The SOP tiling strategy's answer for this batch. The issuer calls the
     // strategy once; InitDynamicBatch derives the stage shape from this copy.
     tapid::TileChoice choice;
@@ -467,10 +349,6 @@ struct StageRuntime {
     // graph realization can revalidate partial RowReduce tiles without
     // changing StageDirective's fixed ABI.
     uint32_t reduction_width;
-    // The strategy's own input, captured rather than read from d_config: it
-    // keeps this TU free of the daemon surface, which is what lets the runtime
-    // gate drive DeriveJob without a live daemon.
-    BatchContext* batch_ctx;
 };
 
 struct NodeRuntime {
@@ -479,57 +357,6 @@ struct NodeRuntime {
     uint32_t n_stages;
     uint32_t _pad[3];
 };
-
-// Rebuild the Job for (list, tile). `tile` is LOCAL to the list; the strategy
-// decodes against the stage-global index, which is what the completion bitmaps
-// and dependency keys are expressed in.
-__device__ bool DeriveJob(
-    ScoreBoard* sb, const GraphProgram* graph, const NodeRuntime* rt,
-    uint32_t list_idx, uint32_t tile, Job* out);
-
-// ---- S5: acquisition from the ready frontier ------------------------------
-//
-// fetch_frontier and fetch_one_job are ONE call. Split, the list a worker just
-// popped can be drained by someone else before it claims a tile, and the worker
-// has to loop back on its own. Merged, the graph does pop -> probe-exhausted ->
-// claim -> derive internally, and `w.current_list` means a worker draining one
-// list never touches the frontier at all.
-//
-// There is no separate "check dependencies" call: a list on the frontier is by
-// definition unlocked, so an acquired tile is always runnable.
-//
-// Returns the claimed list and tile through `out_list` / `out_tile`; the caller
-// derives the Job from the immutable template plus the list header.
-__device__ bool AcquireJob(
-    ScoreBoard* sb, const GraphProgram* graph, uint32_t worker_rotation,
-    WorkerCtx& w, uint32_t* out_list, uint32_t* out_tile);
-
-// ---- S4: completion-driven dependency resolution --------------------------
-//
-// The "finished" transition and the successor resolution are two halves of the
-// SAME fetch_add verdict; splitting them into separate calls would give the
-// second half a chance to be skipped or re-entered, and exactly-once dies with
-// it. Exactly one CTA per list observes prev + 1 == expected and runs the
-// successor walk.
-//
-// Called by a single thread of the completing worker CTA.
-__device__ Retire RetireJob(
-    ScoreBoard* sb, const GraphProgram* graph, uint32_t list_idx, WorkerCtx& w);
-
-// (stage, row group) -> list index within this node. kInvalidTmplId when the
-// batch has no graph instance or the pair is outside it.
-__device__ __host__ inline uint32_t ListIndexFor(
-    const GraphInstance& inst, uint32_t stage_idx, uint32_t row_group)
-{
-    if (inst.n_lists == 0u || stage_idx >= inst.stage_count) return kInvalidTmplId;
-    const uint32_t idx = (uint32_t)inst.stage_list_off[stage_idx] + row_group;
-    return idx < inst.n_lists ? idx : kInvalidTmplId;
-}
-
-__device__ void InitBatch(
-    ScoreBoard* sb, const GraphProgram* graph, uint32_t pc, uint32_t rows,
-    uint32_t input_cols, int32_t epoch_id, DataBlock* const* slabs,
-    uint32_t n_slabs, uint32_t tid, uint32_t stride, GraphBatchStats* stats);
 
 // Production dynamic initializer. The immutable graph contributes topology
 // and shape declarations; NodeRuntime contributes the issue-time resolved

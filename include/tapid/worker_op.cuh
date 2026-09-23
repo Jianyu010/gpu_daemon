@@ -275,14 +275,27 @@ struct KernelDescriptor {
     // uniformly-strided packed matrices [gate | up | down | ...]), weight `wi`
     // binds packed matrix `expert_matrix_base + wi`. 0 for every other op (and
     // 0 is also the correct value for a routed-expert op that starts at the
-    // first packed matrix, e.g. GateUpSwiGLU). Must stay the LAST field: every
-    // existing positional aggregate initializer of KernelDescriptor relies on
-    // trailing fields it omits being zero-initialized.
+    // first packed matrix, e.g. GateUpSwiGLU). Nothing in the ABI is "last":
+    // existing positional aggregate initializers rely on the trailing fields
+    // they OMIT being zero-initialized, so new fields must be APPENDED after
+    // the current last field — never inserted into the middle, or every
+    // positional initializer silently shifts.
     uint8_t expert_matrix_base;
     // RowReduce may be split only on an integer number of these units. Zero
-    // preserves the legacy full-width reduction contract.
-    uint32_t reduction_width;
+    // preserves the legacy full-width reduction contract. uint16_t (the legal
+    // unit is a column width <= TOKEN_COL_CAP == 17408 < 65536) so it packs
+    // into the pad bytes after expert_matrix_base and leaves
+    // sizeof(KernelDescriptor) at the pre-PR180 28 (see the static_assert).
+    uint16_t reduction_width;
 };
+
+// ABI freeze (issue #172 review H1): pre-PR180 this struct was 28 bytes.
+// reduction_width lives in the former tail padding, so a drop-in WorkerOP
+// compiled against the pre-PR180 header still reports payload_bytes ==
+// sizeof(KernelDescriptor) and registers (its reduction_width reads back 0
+// from what used to be padding — the legacy full-width contract).
+static_assert(sizeof(KernelDescriptor) == 28u,
+              "KernelDescriptor ABI: do not grow this struct without a migration plan");
 
 __host__ __device__ constexpr bool WorkerDescriptorFitsModel(
     const KernelDescriptor& desc)
@@ -307,16 +320,9 @@ __host__ __device__ inline bool TileChoiceFitsWorker(
         return false;
     if (desc.max_job_cols != 0u && choice.tile_cols > desc.max_job_cols)
         return false;
-    if (desc.shape == StageShape::RowReduce) {
-        if (desc.reduction_width == 0u) {
-            if (choice.tile_cols != cols) return false;
-        } else if (desc.reduction_width > cols) {
-            // Reduced-size test fixtures may have a whole row narrower than
-            // the production reduction unit; a full-width tile is still legal.
-            if (choice.tile_cols != cols) return false;
-        } else if (choice.tile_cols % desc.reduction_width != 0u) {
-            return false;
-        }
+    if (desc.shape == StageShape::RowReduce &&
+        !ReductionWidthFits(desc.reduction_width, cols, choice.tile_cols)) {
+        return false;
     }
     const uint64_t elems =
         (uint64_t)choice.tile_rows * (uint64_t)choice.tile_cols;

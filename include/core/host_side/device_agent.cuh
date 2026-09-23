@@ -28,8 +28,6 @@ struct WeightPoolPlan;
 namespace graph {
 struct GraphProgram;
 struct GraphProgramHost;
-struct GraphNodeTemplate;
-struct ListTemplate;
 struct GroupNodeTemplate;
 struct ListGroupTemplate;
 struct DynamicGraphInstance;
@@ -444,9 +442,6 @@ private:
     // a running kernel. Two arenas: the device reads one while set_program
     // stages into the other; d_graph_ is the header that names the live one.
     tapid::graph::GraphProgram*       d_graph_{nullptr};
-    tapid::graph::GraphNodeTemplate*  d_graph_nodes_[2]{nullptr, nullptr};
-    tapid::graph::ListTemplate*       d_graph_lists_[2]{nullptr, nullptr};
-    uint16_t*                         d_graph_succ_[2]{nullptr, nullptr};
     tapid::graph::GroupNodeTemplate*  d_graph_group_nodes_[2]{nullptr, nullptr};
     tapid::graph::ListGroupTemplate*  d_graph_groups_[2]{nullptr, nullptr};
     uint32_t                          graph_live_slot_{1};   // next stage = ^1 = 0
@@ -455,9 +450,6 @@ private:
     // header's fields rather than the header itself: GraphProgram is only
     // forward-declared here, and this file is included where it stays that way.
     uint32_t                          graph_pending_slot_{0};
-    uint32_t                          graph_pending_n_nodes_{0};
-    uint32_t                          graph_pending_n_lists_{0};
-    uint32_t                          graph_pending_n_edges_{0};
     uint32_t                          graph_pending_n_group_nodes_{0};
     uint32_t                          graph_pending_n_groups_{0};
     uint32_t                          graph_pending_entry_pc_{0};

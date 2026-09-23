@@ -7,7 +7,8 @@ from scripts.benchmark.op_body_report import parse_report
 
 CSV_HEADER = (
     "csv,label,operation,round,rows_per_job,columns_per_job,jobs_per_stage,"
-    "active_ctas,median_us_per_job,stage_ms,wall_ms,aggregate_cta_seconds,failures"
+    "active_ctas,peak_concurrent_ctas,occupancy_ctas,median_us_per_job,stage_ms,"
+    "wall_ms,aggregate_cta_seconds,failures"
 )
 
 
@@ -20,6 +21,8 @@ def csv_row(
     columns_per_job: int = 256,
     jobs_per_stage: int = 64,
     active_ctas: int = 32,
+    peak_concurrent_ctas: int = 32,
+    occupancy_ctas: int = 264,
     median_us_per_job: float = 12.5,
     stage_ms: float = 0.8,
     wall_ms: float = 0.4,
@@ -28,8 +31,9 @@ def csv_row(
 ) -> str:
     return (
         f"csv,{label},{operation},{round_},{rows_per_job},{columns_per_job},"
-        f"{jobs_per_stage},{active_ctas},{median_us_per_job},{stage_ms},{wall_ms},"
-        f"{aggregate_cta_seconds},{failures}"
+        f"{jobs_per_stage},{active_ctas},{peak_concurrent_ctas},{occupancy_ctas},"
+        f"{median_us_per_job},{stage_ms},{wall_ms},{aggregate_cta_seconds},"
+        f"{failures}"
     )
 
 
@@ -45,6 +49,8 @@ def test_parse_valid_csv_row_with_explicit_schema() -> None:
             "columns_per_job": 256,
             "jobs_per_stage": 64,
             "active_ctas": 32,
+            "peak_concurrent_ctas": 32,
+            "occupancy_ctas": 264,
             "median_us_per_job": 12.5,
             "stage_ms": 0.8,
             "wall_ms": 0.4,
@@ -99,7 +105,7 @@ def test_reject_missing_csv_columns() -> None:
 def test_reject_sample_with_missing_value() -> None:
     missing_failures = csv_row().rsplit(",", maxsplit=1)[0]
 
-    with pytest.raises(ValueError, match="CSV row has 11 values; expected 12"):
+    with pytest.raises(ValueError, match="CSV row has 13 values; expected 14"):
         parse_report([CSV_HEADER, missing_failures])
 
 
@@ -166,6 +172,8 @@ def test_aggregate_medians_by_operation_and_shape() -> None:
             "columns_per_job": 128,
             "jobs_per_stage": 48,
             "active_ctas": 48,
+            "peak_concurrent_ctas": 32,
+            "occupancy_ctas": 264,
             "rounds": 1,
             "median_us_per_job": 40.0,
             "stage_ms": 1.92,
@@ -180,6 +188,8 @@ def test_aggregate_medians_by_operation_and_shape() -> None:
             "columns_per_job": 256,
             "jobs_per_stage": 64,
             "active_ctas": 32,
+            "peak_concurrent_ctas": 32,
+            "occupancy_ctas": 264,
             "rounds": 3,
             "median_us_per_job": 20.0,
             "stage_ms": 1.28,
