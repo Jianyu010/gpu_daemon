@@ -76,7 +76,8 @@ static const size_t COL_DIM_PER_THREAD   = 8;
 static const size_t N_MAX_SWAP_EXPERT = 8;
 // S5c: JOBQUEUE_CAPACITY / WAITLIST_OCCUPANCY_WORDS are gone with the queues.
 // Work is claimed from the graph's ready frontier, whose capacity is the node's
-// list count (tapid::capacity::kMaxListsPerNode), not a per-worker ring depth.
+// group-realized list count (kListGroupCap * kMaxStagesPerNode), not a
+// per-worker ring depth.
 static constexpr uint32_t WAITLIST_DIRECT_PROBE_LIMIT = 8u;
 // Issue #122: raised from 128 to 1024. The JobWaitingList (per-scoreboard)
 // shares this capacity. GDN's 7-stage SOP produces 1+129+129+129+129+48+40

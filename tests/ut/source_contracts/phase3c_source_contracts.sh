@@ -19,7 +19,7 @@ if search 'd_config\.(pq|jq)\[worker_id\]' src/core/device_side/worker/workers.c
     exit 1
 fi
 # S5c: the per-ScoreBoard WaitList is gone; dependencies are resolved by
-# RetireJob against the graph, not by scanning a list of waiting jobs.
+# RetireDynamicJob against the graph, not by scanning a list of waiting jobs.
 search 'StageDependency::RowStripe' src/core/device_side/daemon/scheduler_daemons.cu
 if search 'StageDependency::CrossStripe' include src tests python \
         --glob '!phase3c_source_contracts.sh'; then

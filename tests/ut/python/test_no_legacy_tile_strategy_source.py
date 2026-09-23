@@ -13,6 +13,25 @@ def test_legacy_tile_strategy_plane_is_removed_from_active_source():
         "HostTileStrategyFor",
         "Plane::TileStrategy",
         "g_tile_strategy",
+        # PR #183 renamed rather than removed these; the follow-up cleanup
+        # deleted them outright. They must never reappear in the SDK surface.
+        "StageTilePlan",
+        "DecodedTile",
+        "PlanRect2D",
+        "RectTopologyValidator",
+        "LegacyStageGeometry",
+        "LegacyStageTileInput",
+        "LegacyStagePlanFn",
+        "LegacyStageDecodeFn",
+        "DefaultLegacyPlan",
+        "DefaultLegacyDecode",
+        "LegacyGeometryFor",
+        "BeginRectTopologyValidation",
+        "AddRectTopologyTile",
+        "FinishRectTopologyValidation",
+        "DecodeRect2D",
+        "ResolveRectDependencies",
+        "DependencyKeysInPlan",
     )
     hits = []
     for root in roots:

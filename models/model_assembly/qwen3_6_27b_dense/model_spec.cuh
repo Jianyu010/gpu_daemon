@@ -98,11 +98,11 @@ __host__ __device__ inline bool IsFullAttentionLayer(uint32_t layer_idx) {
 }
 
 // Graph-orchestration capacity envelope is now core-owned: it lives in
-// capacity.cuh (tapid::capacity::*) so the per-ScoreBoard graph instance can
-// size its arrays without a cycle back through buffer_types.cuh, AND without
-// core including this (or any) model header. Every consumer spells it
-// tapid::capacity::kMaxListsPerNode directly; nothing is re-exported into the
-// qwen27b namespace any more.
+// capacity.cuh (tapid::capacity::*) so the per-ScoreBoard dynamic graph
+// instance can size its arrays without a cycle back through buffer_types.cuh,
+// AND without core including this (or any) model header. Every consumer
+// spells it tapid::capacity::kListGroupCap directly; nothing is re-exported
+// into the qwen27b namespace any more.
 
 // ---------------------------------------------------------------------
 // 2. Carrier sizing preconditions

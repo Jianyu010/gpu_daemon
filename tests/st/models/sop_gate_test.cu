@@ -575,7 +575,7 @@ static SetProgramPayload BuildProgram(const std::vector<BlockClass>& kinds)
 // from the SOP and its TileChoice callbacks, with no scheduler, devices or
 // weights.
 //
-// `rows` is the batch shape to evaluate ListJobsExpected at; the TEMPLATE is
+// `rows` is the batch shape to evaluate the runtime jobs at; the TEMPLATE is
 // always built at the carrier envelope, which is exactly the distinction that
 // makes a row-group suffix go to zero jobs.
 static void DumpCaseGraph(const SopCase& c, uint32_t rows)

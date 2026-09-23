@@ -28,7 +28,7 @@ search 'ResolveStageShape' src/core/device_side/daemon/scheduler_daemons.cu
 search 'DecodeStageJob' src/core/device_side/daemon/scheduler_daemons.cu
 absent 'HostSopTilingFor' src/core/device_side/daemon/scheduler_daemons.cu || {
     echo "JobIssuer must derive jobs arithmetically, not through a host tiling registry" >&2; exit 1; }
-absent 'stage_tile_strategy|stage_tile_plan|RectTopologyValidator' src/core/device_side/daemon/scheduler_daemons.cu || {
+absent 'stage_tile_strategy|stage_tile_plan' src/core/device_side/daemon/scheduler_daemons.cu || {
     echo "JobIssuer still carries legacy tile-strategy planning state" >&2; exit 1; }
 absent 'ROW_DIM_PER_BLOCK.*stage_tile' src/core/device_side/daemon/scheduler_daemons.cu || {
     echo "JobIssuer still derives tile grids from worker constants" >&2; exit 1; }

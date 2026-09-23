@@ -51,9 +51,9 @@ static_assert(std::is_same<decltype(((Job*)nullptr)->stage_idx), uint8_t>::value
 
 static_assert(std::is_same<decltype(((ScoreBoard*)nullptr)->n_stages), uint32_t>::value,
               "ScoreBoard must carry the per-token pipeline stage count");
-static_assert(std::is_same<decltype(((ScoreBoard*)nullptr)->graph),
-                           tapid::graph::GraphInstance>::value,
-              "Each ScoreBoard owns the graph instance that replaced its WaitList");
+static_assert(std::is_same<decltype(((ScoreBoard*)nullptr)->dynamic_graph),
+                           tapid::graph::DynamicGraphInstance*>::value,
+              "Each ScoreBoard owns the group-realized graph instance that replaced its WaitList");
 static_assert(std::is_same<
                   typename std::remove_reference<decltype(((ScoreBoard*)nullptr)->stage_directive[0])>::type,
                   StageDirective>::value,

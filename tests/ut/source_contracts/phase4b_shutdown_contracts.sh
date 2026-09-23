@@ -7,15 +7,17 @@ if ! grep -q 'void StopAllThreads();' include/core/host_side/device_agent.cuh; t
 fi
 
 # The acquisition path must not reintroduce an unbounded wait: a worker that
-# spins inside AcquireJob instead of returning to the ShouldRun() test cannot
-# be shut down.
+# spins inside acquisition instead of returning to the ShouldRun() test cannot
+# be shut down. The retired AcquireJob is gone; the dynamic AcquireDynamicJob
+# (host/device inline in graph_orchestration.cuh) must stay a single bounded
+# pop with no retry loop.
 if ! awk '
-  /__device__ bool AcquireJob\(/ { in_fn = 1 }
+  /AcquireDynamicJob\(/ { in_fn = 1 }
   in_fn && /while *\(/ { bad = 1 }
   in_fn && /^}/ { if (in_fn) exit }
   END { exit bad ? 1 : 0 }
-' src/core/device_side/daemon/graph_orchestration.cu; then
-    echo "AcquireJob must be a bounded scan; the only wait is PersistentCore's ShouldRun() loop" >&2
+' include/core/device_side/daemon/graph_orchestration.cuh; then
+    echo "AcquireDynamicJob must be a bounded scan; the only wait is PersistentCore's ShouldRun() loop" >&2
     exit 1
 fi
 

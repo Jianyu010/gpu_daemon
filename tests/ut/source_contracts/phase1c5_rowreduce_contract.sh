@@ -6,7 +6,7 @@ registries="$root/src/core/shared/registries.cu"
 boundary="$root/tests/ut/source_contracts/core_model_boundary.sh"
 tiling="$root/include/tapid/tiling.cuh"
 stage_tiling="$root/include/tapid/stage_tiling.cuh"
-host_test="$root/tests/ut/core/graph_builder_test.cu"
+host_test="$root/tests/ut/core/runtime_shape_test.cu"
 
 fail() {
     echo "phase1c5_rowreduce_contract: FAIL: $*" >&2
@@ -40,12 +40,13 @@ grep -q 'if (reduction_width == 0u) return tile_cols == cols;' "$stage_tiling" |
 grep -q 'return tile_cols % reduction_width == 0u;' "$stage_tiling" ||
     fail "ReductionWidthFits no longer enforces reduction-unit alignment"
 
-# The host-side regression still proves RowReduce collapses to a single
-# full-width completion column, derived from the stage shape alone.
-grep -q 'TestLegacyGeometryUsesStageShape' "$host_test" ||
+# The host-side regression still proves RowReduce gets full-width tiles derived
+# from the stage shape alone: the SDK default returns a full-width tile column,
+# and a RowReduce choice resolves to exactly one job per row tile.
+grep -q 'SDK default strategy makes RowReduce full width' "$host_test" ||
     fail "host test no longer exercises shape-derived full-row geometry"
-grep -q 'completion_cols == 1u' "$host_test" ||
-    fail "host test no longer proves RowReduce is a single full-width column group"
+grep -q 'jobs_per_row_tile == 1u' "$host_test" ||
+    fail "host test no longer proves RowReduce is a single full-width job"
 
 if grep -qE 'kernels/op_ids\.cuh|common_op::Softmax' "$registries"; then
     fail "registries.cu still names the common Softmax vocabulary"

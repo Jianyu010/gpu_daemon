@@ -2,14 +2,19 @@
 #define GRAPH_INSTANCE_CUH
 
 // ====================================================================
-// graph_instance.cuh — the MUTABLE half of the graph split (design §5).
+// graph_instance.cuh — per-ScoreBoard graph state + device-local watchdog.
 //
-// The immutable half (ListTemplate / GraphNodeTemplate / GraphProgram)
-// lives in graph_orchestration.cuh and is one read-only copy per device.
-// This header holds only what varies per ScoreBoard per batch, because
-// ScoreBoard embeds it: buffer_types.cuh includes this file, so nothing
-// here may include buffer_types.cuh, tapid/sop.cuh or auxiliary.cuh.
-// DataBlock is used through a pointer only and is forward declared.
+// The retired per-tile CSR instance (DependencyList / GraphFrontier /
+// GraphInstance and the SS3–SS5 acquire/retire machinery) lived here through
+// the S5 transition and has since been removed. What remains is the mutable,
+// ScoreBoard-owned state the dynamic graph path and health sweep still need:
+// the batch-gating flags and the wide watchdog record. The dynamic runtime
+// (DynamicGraphInstance / DynamicListState / DynamicFrontier) lives in
+// graph_orchestration.cuh; ScoreBoard embeds it by pointer.
+//
+// This header still must not include buffer_types.cuh, tapid/sop.cuh or
+// auxiliary.cuh — buffer_types.cuh includes it, and DataBlock is used through
+// a pointer only and is forward declared.
 // ====================================================================
 
 #include <cstdint>
@@ -23,68 +28,13 @@ struct DataBlock;
 
 namespace tapid::graph {
 
-// A DependencyList slot outside the live node prefix.
-inline constexpr uint16_t kInvalidTmplId = 0xFFFFu;
-
-// GraphInstance::flags — this batch cannot finish on local work alone: it is
-// gathering rows another device (or a later submission) still has to deliver.
-// Locally that is indistinguishable from a wedge, so the device-local watchdog
-// declines to judge it. The movement gate leans on this: one arm of a sequence
-// sleeps 2 s on dev1 while dev0's board sits with its consume list owing work
-// and no worker of its own to blame.
+// DynamicGraphInstance::flags — this batch cannot finish on local work alone:
+// it is gathering rows another device (or a later submission) still has to
+// deliver. Locally that is indistinguishable from a wedge, so the device-local
+// watchdog declines to judge it. The movement gate leans on this: one arm of a
+// sequence sleeps 2 s on dev1 while dev0's board sits with its consume list
+// owing work and no worker of its own to blame.
 inline constexpr uint16_t kInstanceAwaitsArrival = 1u << 0u;
-
-// Per-ScoreBoard mutable instance of one ListTemplate. Only counters and
-// resolved DataBlock pointers vary per batch; topology stays in the template.
-struct DependencyList {
-    cuda::atomic<uint32_t, cuda::thread_scope_device> deps;
-    cuda::atomic<uint32_t, cuda::thread_scope_device> next_tile;
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished;
-    uint32_t n_jobs_expected;
-    uint16_t tmpl_id;                 // index into GraphProgram::lists (global)
-    uint16_t _pad;
-    DataBlock* in[MAX_JOB_INPUTS];
-    DataBlock* out;
-};
-
-inline constexpr uint32_t kFrontierWords =
-    (tapid::capacity::kMaxListsPerNode + 31u) / 32u;
-inline constexpr uint32_t kFrontierSummaryWords =
-    (kFrontierWords + 31u) / 32u;
-
-// Two-level ready bitmap: one bit per list, one summary bit per ready word.
-struct GraphFrontier {
-    cuda::atomic<uint32_t, cuda::thread_scope_device> ready[kFrontierWords];
-    cuda::atomic<uint32_t, cuda::thread_scope_device> summary[kFrontierSummaryWords];
-};
-
-// Everything one ScoreBoard needs to run one graph node. `pc` names the
-// GraphNodeTemplate this instance was initialized from; `n_lists` is that
-// node's exact list count, so nothing scans the full capacity at runtime.
-struct GraphInstance {
-    DependencyList lists[tapid::capacity::kMaxListsPerNode];
-    GraphFrontier frontier;
-    uint32_t pc{INVALID_PC};
-    uint32_t n_lists{0};
-    int32_t  epoch_id{-1};
-    // The batch shape this instance was initialized for. Row and column groups
-    // past these are the zero-job suffix; S5's DeriveJob also clamps the last
-    // tile of each axis against them.
-    uint32_t rows{0};
-    uint32_t input_cols{0};
-    // First list index of each stage, so a completing worker can map its
-    // (stage_idx, completion_row) to a list with one load instead of a scan or
-    // a wider Job ABI. Lists are emitted stage-major, so this is exact.
-    uint16_t stage_list_off[MAX_PIPELINE_STAGES];
-    uint16_t stage_count{0};
-    // See kInstanceAwaitsArrival.
-    uint16_t flags{0};
-    uint16_t _pad{0};
-    // Exact graph-side progress. Kept beside (not merged into) the legacy
-    // ScoreBoard counters until S5, so a shadow run can compare them.
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_expected{0};
-    cuda::atomic<uint32_t, cuda::thread_scope_device> n_jobs_finished{0};
-};
 
 // ---- device-local watchdog (design §9) -----------------------------------
 //
@@ -127,78 +77,6 @@ struct HealthTracker {
     uint64_t last_change_ns[N_SCORE_BOARD];
     int32_t  last_epoch[N_SCORE_BOARD];
 };
-
-// ---- frontier primitives -------------------------------------------------
-// Producers publish with release; the consumer side (S5 AcquireJob) acquires.
-
-__host__ __device__ inline void FrontierClearWord(
-    GraphFrontier& f, uint32_t word)
-{
-    if (word < kFrontierWords) f.ready[word].store(0u, cuda::memory_order_relaxed);
-    if (word < kFrontierSummaryWords)
-        f.summary[word].store(0u, cuda::memory_order_relaxed);
-}
-
-__host__ __device__ inline void FrontierPublish(
-    GraphFrontier& f, uint32_t list_idx)
-{
-    const uint32_t word = list_idx >> 5u;
-    if (word >= kFrontierWords) return;
-    f.ready[word].fetch_or(1u << (list_idx & 31u), cuda::memory_order_release);
-    const uint32_t sw = word >> 5u;
-    f.summary[sw].fetch_or(1u << (word & 31u), cuda::memory_order_release);
-}
-
-// Clears one list's ready bit and returns the word as it was just before.
-__host__ __device__ inline uint32_t FrontierClearReadyBit(
-    GraphFrontier& f, uint32_t list_idx)
-{
-    const uint32_t word = list_idx >> 5u;
-    if (word >= kFrontierWords) return 0u;
-    return f.ready[word].fetch_and(~(1u << (list_idx & 31u)),
-                                   cuda::memory_order_acq_rel);
-}
-
-// Drops the summary bit of a word its caller saw go empty, then re-checks the
-// word. The re-check is the whole point: a FrontierPublish into the same word
-// can land between the caller's ready fetch_and and this summary fetch_and, and
-// clearing on the stale snapshot hides that list from FrontierPop for good --
-// ready bit set, deps 0, never acquired, every worker idle (the 1024-token hang
-// found during #161). Any publish either lands before the load below (and the
-// bit is restored here) or sets the summary bit itself after the clear.
-__host__ __device__ inline void FrontierSettleEmptyWord(
-    GraphFrontier& f, uint32_t word)
-{
-    if (word >= kFrontierWords) return;
-    const uint32_t sw = word >> 5u;
-    const uint32_t sbit = 1u << (word & 31u);
-    f.summary[sw].fetch_and(~sbit, cuda::memory_order_release);
-    if (f.ready[word].load(cuda::memory_order_acquire) != 0u)
-        f.summary[sw].fetch_or(sbit, cuda::memory_order_release);
-}
-
-// Clears one list's ready bit. Returns true for the caller that actually
-// cleared it, so an exhausted list retires exactly once (S5).
-__host__ __device__ inline bool FrontierRetire(
-    GraphFrontier& f, uint32_t list_idx)
-{
-    const uint32_t word = list_idx >> 5u;
-    if (word >= kFrontierWords) return false;
-    const uint32_t bit = 1u << (list_idx & 31u);
-    const uint32_t prev = FrontierClearReadyBit(f, list_idx);
-    if ((prev & bit) == 0u) return false;
-    if ((prev & ~bit) == 0u) FrontierSettleEmptyWord(f, word);
-    return true;
-}
-
-__host__ __device__ inline bool FrontierReady(
-    const GraphFrontier& f, uint32_t list_idx)
-{
-    const uint32_t word = list_idx >> 5u;
-    if (word >= kFrontierWords) return false;
-    return (f.ready[word].load(cuda::memory_order_acquire) &
-            (1u << (list_idx & 31u))) != 0u;
-}
 
 }  // namespace tapid::graph
 

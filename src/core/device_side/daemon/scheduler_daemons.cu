@@ -3580,8 +3580,8 @@ __device__ bool ShouldZeroCompletedInput(ScoreBoard* sb)
 }
 
 // S6: nothing polls a ScoreBoard for completion any more.  The batch's
-// completion transition is the completing worker's own RetireJob, and the
-// per-stage completion bitmaps that used to answer "may this job start" are
+// completion transition is the completing worker's own RetireDynamicJob, and
+// the per-stage completion bitmaps that used to answer "may this job start" are
 // gone with the promoter -- a list on the frontier is unlocked by construction.
 // CheckJobDone / IsStageTileDone / StageDependencySatisfied / IsWaitingJobReady
 // were the last readers of that bookkeeping and had no callers left; the two
@@ -3633,7 +3633,7 @@ __device__ uint64_t CoreDependencyReadyNs(ScoreBoard* sb, const Job& job)
 // memset that stays spread across all 256 threads — which is the whole reason
 // this moves to a worker CTA rather than staying on a single daemon.
 //
-// Entered exactly once per batch: RetireJob hands out Retire::SopComplete on a
+// Entered exactly once per batch: RetireDynamicJob hands out completion on a
 // node-level counter that exactly one CTA observes reaching its expected value.
 __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
 {

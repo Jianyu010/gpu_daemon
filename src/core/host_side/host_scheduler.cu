@@ -55,16 +55,8 @@ bool BuildPipelineGraph(
 
     tapid::graph::GraphProgramHost candidate;
     candidate.entry_pc = 0u;
-    // Production acquisition is group-authoritative. Keep one node header for
-    // the graph ABI, but do not materialize the retired per-tile list/edge
-    // topology for a pipeline compatibility graph.
-    tapid::graph::GraphNodeTemplate node{};
-    node.layer_idx = step.layer_idx;
-    node.node_kind = (uint16_t)step.node_kind;
-    node.flags = step.flags;
-    node.n_slabs = group_node.node.n_slabs;
-    node.n_fanout_slabs = group_node.node.n_fanout_slabs;
-    candidate.nodes.push_back(node);
+    // Production acquisition is group-authoritative; the group node is the
+    // only device header published.
     candidate.group_nodes.push_back(group_node.node);
     for (uint32_t i = 0u; i < group_node.node.group_count; ++i) {
         candidate.groups.push_back(group_node.groups[i]);
@@ -722,9 +714,9 @@ HostCommandResult HostScheduler::set_program(
     //
     //      Built at the carrier envelope (N_ROWS_BUFFER rows, TOKEN_COL_CAP
     //      entry width), not at a batch shape: row groups beyond the actual
-    //      batch get zero jobs at InitBatch time (design §5), and every stage's
-    //      real column width comes from its own dimension rule, so the entry
-    //      width only has to be an upper bound.
+    //      batch get zero jobs at InitDynamicBatch time (design §5), and every
+    //      stage's real column width comes from its own dimension rule, so the
+    //      entry width only has to be an upper bound.
     //
     //      Before the quiesce, so a rejected program costs nothing: no
     //      admission block, no drain, no device touched, previous program live.
@@ -742,9 +734,8 @@ HostCommandResult HostScheduler::set_program(
     if (!tapid::graph::GraphFitsDeviceEnvelope(graph_host)) {
         fprintf(stderr,
                 "[Host] set_program: graph exceeds the device template envelope "
-                "(%zu nodes, %zu lists, %zu edges) — rejected\n",
-                graph_host.nodes.size(), graph_host.lists.size(),
-                graph_host.succ_pool.size());
+                "(%zu group nodes, %zu groups) — rejected\n",
+                graph_host.group_nodes.size(), graph_host.groups.size());
         return HostCommandResult::InvalidPayload;
     }
 

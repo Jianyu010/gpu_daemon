@@ -162,9 +162,6 @@ DeviceAgent::~DeviceAgent()
     if (d_health_) cudaFree(d_health_);
     if (d_health_tracker_) cudaFree(d_health_tracker_);
     for (int slot = 0; slot < 2; slot++) {
-        if (d_graph_nodes_[slot]) cudaFree(d_graph_nodes_[slot]);
-        if (d_graph_lists_[slot]) cudaFree(d_graph_lists_[slot]);
-        if (d_graph_succ_[slot])  cudaFree(d_graph_succ_[slot]);
         if (d_graph_group_nodes_[slot]) cudaFree(d_graph_group_nodes_[slot]);
         if (d_graph_groups_[slot]) cudaFree(d_graph_groups_[slot]);
     }
@@ -447,38 +444,35 @@ void DeviceAgent::DebugDump()
         const auto* sb = reinterpret_cast<const ScoreBoard*>(sb_bytes.get());
         const uint32_t in_use = sb->in_use.load(cuda::memory_order_relaxed);
         if (in_use == 0u) continue;
-        const tapid::graph::GraphInstance& g = sb->graph;
         uint32_t active = 0u;
         for (uint32_t w = 0; w < (uint32_t)N_WORKERS_PER_DEVICE; w++) active += sb->active_workers[w] != 0u;
-        printf("[dump gpu%d] sb[%d]=%p in_use=%u epoch=%d jobs exp=%u pub=%u fin=%u | graph pc=%u lists=%u epoch=%d rows=%u flags=0x%x exp=%u fin=%u | active_workers=%u in=%p out=%p\n",
+        printf("[dump gpu%d] sb[%d]=%p in_use=%u epoch=%d jobs exp=%u pub=%u fin=%u | active_workers=%u in=%p out=%p dyn=%p\n",
                gpu_, i, (void*)d_sb_container_[i], in_use, sb->epoch_id,
                sb->n_jobs_expected.load(cuda::memory_order_relaxed),
                sb->n_jobs_published.load(cuda::memory_order_relaxed),
-               sb->n_jobs_finished.load(cuda::memory_order_relaxed),
-               g.pc, g.n_lists, g.epoch_id, g.rows, (uint32_t)g.flags,
-               g.n_jobs_expected.load(cuda::memory_order_relaxed),
-               g.n_jobs_finished.load(cuda::memory_order_relaxed), active,
-               (void*)sb->input, (void*)sb->output);
-        for (uint32_t w = 0; w < tapid::graph::kFrontierWords; w++) {
-            printf("[dump gpu%d]   frontier ready[%u]=0x%08x summary_bit=%u\n", gpu_, w,
-                   g.frontier.ready[w].load(cuda::memory_order_relaxed),
-                   (g.frontier.summary[w >> 5u].load(cuda::memory_order_relaxed) >> (w & 31u)) & 1u);
-        }
-        uint32_t printed = 0u;
-        for (uint32_t l = 0; l < g.n_lists && l < tapid::capacity::kMaxListsPerNode; l++) {
-            const tapid::graph::DependencyList& dl = g.lists[l];
-            const uint32_t fin = dl.n_jobs_finished.load(cuda::memory_order_relaxed);
-            if (fin >= dl.n_jobs_expected) continue;
-            const uint32_t word = l / 32u;
-            const bool ready = (g.frontier.ready[word].load(cuda::memory_order_relaxed) >> (l % 32u)) & 1u;
-            if (printed++ < 24u) {
-                printf("[dump gpu%d]   list[%u] tmpl=%u deps=%u next_tile=%u fin=%u/%u frontier=%d\n",
-                       gpu_, l, (uint32_t)dl.tmpl_id, dl.deps.load(cuda::memory_order_relaxed),
-                       dl.next_tile.load(cuda::memory_order_relaxed), fin, dl.n_jobs_expected,
-                       (int)ready);
+               sb->n_jobs_finished.load(cuda::memory_order_relaxed), active,
+               (void*)sb->input, (void*)sb->output, (void*)sb->dynamic_graph);
+        if (sb->dynamic_graph != nullptr) {
+            tapid::graph::DynamicGraphInstance dyn_host{};
+            cudaMemcpy(&dyn_host, sb->dynamic_graph, sizeof(tapid::graph::DynamicGraphInstance),
+                       cudaMemcpyDeviceToHost);
+            printf("[dump gpu%d]   dynamic pc=%u groups=%u lists=%u rows=%u exp=%u fin=%u\n",
+                   gpu_, dyn_host.pc, dyn_host.n_groups, dyn_host.n_lists, dyn_host.rows,
+                   dyn_host.jobs_expected_total.load(cuda::memory_order_relaxed),
+                   dyn_host.jobs_finished_total.load(cuda::memory_order_relaxed));
+            uint32_t printed = 0u;
+            for (uint32_t l = 0u; l < dyn_host.n_lists && l < tapid::graph::kDynamicMaxLists; ++l) {
+                const tapid::graph::DynamicListState& list = dyn_host.lists[l];
+                const uint32_t fin = list.jobs_finished.load(cuda::memory_order_relaxed);
+                if (fin >= list.jobs_expected) continue;
+                if (printed++ < 24u) {
+                    printf("[dump gpu%d]   list[%u] group=%u deps=%u next_job=%u fin=%u/%u\n",
+                           gpu_, l, list.group_id, list.deps.load(cuda::memory_order_relaxed),
+                           list.next_job.load(cuda::memory_order_relaxed), fin, list.jobs_expected);
+                }
             }
+            printf("[dump gpu%d]   unfinished lists=%u\n", gpu_, printed);
         }
-        printf("[dump gpu%d]   unfinished lists=%u\n", gpu_, printed);
     }
     fflush(stdout);
 }
@@ -1109,23 +1103,11 @@ bool DeviceAgent::DeviceMemAlloc()
 
     // Graph-orchestration templates (design §5). Sized to the program envelope
     // so republishing never reallocates under a running persistent kernel:
-    // 512 steps x 56 lists x 36 B ~ 1.0 MiB per arena, two arenas per device.
+    // one compact group per SOP stage, two arenas per device.
     {
         constexpr size_t kNodeCap = tapid::graph::kDeviceGraphNodeCap;
-        constexpr size_t kListCap = tapid::graph::kDeviceGraphListCap;
-        constexpr size_t kEdgeCap = tapid::graph::kDeviceGraphEdgeCap;
         constexpr size_t kGroupCap = tapid::graph::kDeviceGraphGroupCap;
         for (int slot = 0; slot < 2; slot++) {
-            CUDA_CHECK(cudaMalloc(&d_graph_nodes_[slot],
-                                  kNodeCap * sizeof(tapid::graph::GraphNodeTemplate)));
-            CUDA_CHECK(cudaMemset(d_graph_nodes_[slot], 0,
-                                  kNodeCap * sizeof(tapid::graph::GraphNodeTemplate)));
-            CUDA_CHECK(cudaMalloc(&d_graph_lists_[slot],
-                                  kListCap * sizeof(tapid::graph::ListTemplate)));
-            CUDA_CHECK(cudaMemset(d_graph_lists_[slot], 0,
-                                  kListCap * sizeof(tapid::graph::ListTemplate)));
-            CUDA_CHECK(cudaMalloc(&d_graph_succ_[slot], kEdgeCap * sizeof(uint16_t)));
-            CUDA_CHECK(cudaMemset(d_graph_succ_[slot], 0, kEdgeCap * sizeof(uint16_t)));
             CUDA_CHECK(cudaMalloc(&d_graph_group_nodes_[slot],
                                   kNodeCap * sizeof(tapid::graph::GroupNodeTemplate)));
             CUDA_CHECK(cudaMemset(d_graph_group_nodes_[slot], 0,
@@ -1147,8 +1129,8 @@ bool DeviceAgent::DeviceMemAlloc()
         CUDA_CHECK(cudaMemset(d_health_, 0, sizeof(tapid::graph::DeviceHealth)));
         CUDA_CHECK(cudaMalloc(&d_health_tracker_, sizeof(tapid::graph::HealthTracker)));
         CUDA_CHECK(cudaMemset(d_health_tracker_, 0, sizeof(tapid::graph::HealthTracker)));
-        printf("[DeviceMemAlloc] Graph template arenas set (%zu nodes, %zu lists, %zu edges x2)\n",
-               kNodeCap, kListCap, kEdgeCap);
+        printf("[DeviceMemAlloc] Graph template arenas set (%zu group nodes, %zu groups x2)\n",
+               kNodeCap, kGroupCap);
     }
     printf("[DeviceMemAlloc] pc-program allocated (HBM + host mirror)\n");
 
@@ -1429,21 +1411,8 @@ bool DeviceAgent::StageGraphProgram(
     CUDA_CHECK(cudaSetDevice(gpu_));
     const uint32_t slot = graph_live_slot_ ^ 1u;
 
-    cudaError_t rc = cudaMemcpy(
-        d_graph_nodes_[slot], host.nodes.data(),
-        host.nodes.size() * sizeof(tapid::graph::GraphNodeTemplate),
-        cudaMemcpyHostToDevice);
-    if (rc == cudaSuccess && !host.lists.empty()) {
-        rc = cudaMemcpy(d_graph_lists_[slot], host.lists.data(),
-                        host.lists.size() * sizeof(tapid::graph::ListTemplate),
-                        cudaMemcpyHostToDevice);
-    }
-    if (rc == cudaSuccess && !host.succ_pool.empty()) {
-        rc = cudaMemcpy(d_graph_succ_[slot], host.succ_pool.data(),
-                        host.succ_pool.size() * sizeof(uint16_t),
-                        cudaMemcpyHostToDevice);
-    }
-    if (rc == cudaSuccess && !host.group_nodes.empty()) {
+    cudaError_t rc = cudaSuccess;
+    if (!host.group_nodes.empty()) {
         rc = cudaMemcpy(d_graph_group_nodes_[slot], host.group_nodes.data(),
                         host.group_nodes.size() *
                             sizeof(tapid::graph::GroupNodeTemplate),
@@ -1462,9 +1431,6 @@ bool DeviceAgent::StageGraphProgram(
     }
 
     graph_pending_slot_ = slot;
-    graph_pending_n_nodes_ = (uint32_t)host.nodes.size();
-    graph_pending_n_lists_ = (uint32_t)host.lists.size();
-    graph_pending_n_edges_ = (uint32_t)host.succ_pool.size();
     graph_pending_n_group_nodes_ = (uint32_t)host.group_nodes.size();
     graph_pending_n_groups_ = (uint32_t)host.groups.size();
     graph_pending_entry_pc_ = host.entry_pc;
@@ -1483,12 +1449,6 @@ bool DeviceAgent::CommitGraphProgram(std::string& error)
     }
     CUDA_CHECK(cudaSetDevice(gpu_));
     tapid::graph::GraphProgram header{};
-    header.nodes = d_graph_nodes_[graph_pending_slot_];
-    header.lists = d_graph_lists_[graph_pending_slot_];
-    header.succ_pool = d_graph_succ_[graph_pending_slot_];
-    header.n_nodes = graph_pending_n_nodes_;
-    header.n_lists = graph_pending_n_lists_;
-    header.n_edges = graph_pending_n_edges_;
     header.entry_pc = graph_pending_entry_pc_;
     header.group_nodes = d_graph_group_nodes_[graph_pending_slot_];
     header.groups = d_graph_groups_[graph_pending_slot_];
