@@ -63,6 +63,13 @@ make -j32 tapid-pyshim ARCH=sm_80        # produces build/libtapid_py.so
 If a `config.cuh` change was made but behavior is stale, see the pitfall log
 item 7: check `TAPID_PY_LIB` for a stale path and `make clean` first.
 
+Second override layer (b82260b): `SETFLAGS_pyshim` in the Makefile
+hard-codes `-DTAPID_TEST_WORK_SLABS=...`, which beats the `config.cuh`
+value via its `#ifdef`. It must match the intended pool (16 for the
+concurrency bench). And since make does not recompile objects when only
+a `-D` flag changed, a bump requires `make clean && make -j32
+tapid-pyshim ARCH=sm_80`, not just `make`.
+
 ### 3. Single-GPU functional check (1 of the 8 cards)
 
 ```bash
@@ -364,3 +371,11 @@ Per length: 3 serial rounds (1 request each) then 3 parallel rounds (4
 concurrent requests, 4 separate terminals). Compare `BENCH serial` vs
 `BENCH parallel` wall=; rows= is the step total, batches=[...] the
 per-request arrivals.
+
+Failure signature: `[gpu0] budget starve: pc=0 req=N want=4 free=0`
+at the 2nd concurrent submit means the work-pool budget is 4, i.e. the
+loaded libtapid_py.so predates b82260b (Makefile `SETFLAGS_pyshim`
+overrode N_WORK_SLABS back down; serial prefills still work because a
+finished batch returns its reserved set, so the run degrades to one
+pipeline at a time). Fix: pull, `make clean && make -j32 tapid-pyshim
+ARCH=sm_80`, unset a stale `TAPID_PY_LIB`.
