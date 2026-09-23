@@ -23,6 +23,8 @@ CSV_FIELDS = (
     "columns_per_job",
     "jobs_per_stage",
     "active_ctas",
+    "peak_concurrent_ctas",
+    "occupancy_ctas",
     "median_us_per_job",
     "stage_ms",
     "wall_ms",
@@ -36,6 +38,8 @@ INTEGER_FIELDS = {
     "columns_per_job",
     "jobs_per_stage",
     "active_ctas",
+    "peak_concurrent_ctas",
+    "occupancy_ctas",
     "failures",
 }
 FLOAT_FIELDS = {
@@ -49,6 +53,8 @@ POSITIVE_INTEGER_FIELDS = {
     "columns_per_job",
     "jobs_per_stage",
     "active_ctas",
+    "peak_concurrent_ctas",
+    "occupancy_ctas",
 }
 
 
@@ -110,9 +116,17 @@ def _aggregate(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
         group = groups[key]
         jobs_per_stage = {sample["jobs_per_stage"] for sample in group}
         active_ctas = {sample["active_ctas"] for sample in group}
-        if len(jobs_per_stage) != 1 or len(active_ctas) != 1:
+        peak_concurrent_ctas = {sample["peak_concurrent_ctas"] for sample in group}
+        occupancy_ctas = {sample["occupancy_ctas"] for sample in group}
+        if (
+            len(jobs_per_stage) != 1
+            or len(active_ctas) != 1
+            or len(peak_concurrent_ctas) != 1
+            or len(occupancy_ctas) != 1
+        ):
             raise ValueError(
-                "inconsistent jobs_per_stage or active_ctas for "
+                "inconsistent jobs_per_stage, active_ctas, peak_concurrent_ctas, "
+                "or occupancy_ctas for "
                 f"label={key[0]!r}, operation={key[1]!r}, "
                 f"shape={key[2]}x{key[3]}"
             )
@@ -124,6 +138,8 @@ def _aggregate(samples: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "columns_per_job": key[3],
                 "jobs_per_stage": jobs_per_stage.pop(),
                 "active_ctas": active_ctas.pop(),
+                "peak_concurrent_ctas": peak_concurrent_ctas.pop(),
+                "occupancy_ctas": occupancy_ctas.pop(),
                 "rounds": len(group),
                 "median_us_per_job": statistics.median(
                     sample["median_us_per_job"] for sample in group
