@@ -541,7 +541,8 @@ inline GraphBuildStatus ResolveSopChoicesAtRows(
         if (!tiling.stage[stage_idx](query, &choice))
             return GraphBuildStatus::TilingStrategyRejected;
         const RuntimeStageShape shape = ResolveStageShape(
-            query.shape, query.dep, query.rows, query.cols, choice);
+            query.shape, query.dep, query.rows, query.cols, choice,
+            desc->reduction_width);
         if (!shape.valid) return GraphBuildStatus::InvalidTileChoice;
         if (!TileChoiceFitsWorker(*desc, choice, query.rows, query.cols))
             return GraphBuildStatus::WorkerTileCapacityExceeded;
@@ -625,7 +626,7 @@ inline GraphBuildStatus BuildNodeGroupsWithTiling(
         logical_cols = extent.cols;
         if (!ResolveStageShape(
                  StageDirectiveShape(stage), stage.dep, rows, logical_cols,
-                 actual_choices[stage_idx]).valid) {
+                 actual_choices[stage_idx], desc->reduction_width).valid) {
             return GraphBuildStatus::ListCapacityExceeded;
         }
 
@@ -722,10 +723,12 @@ inline DynamicInitStatus InitializeDynamicGraph(
 
     for (uint32_t group_idx = 0u; group_idx < candidate.n_groups; ++group_idx) {
         const ListGroupTemplate& tmpl = program.groups[group_idx];
+        const KernelDescriptor* desc = HostWorkerDescriptorFor(tmpl.stage.func);
+        if (desc == nullptr) return DynamicInitStatus::InvalidShape;
         const uint32_t width = tmpl.output_cols;
         const RuntimeStageShape shape = ResolveStageShape(
             StageDirectiveShape(tmpl.stage), tmpl.stage.dep, rows, width,
-            program.choices[group_idx]);
+            program.choices[group_idx], desc->reduction_width);
         if (!shape.valid) return DynamicInitStatus::InvalidShape;
         DynamicGroupState& group = candidate.groups[group_idx];
         group.group_id = tmpl.group_id;

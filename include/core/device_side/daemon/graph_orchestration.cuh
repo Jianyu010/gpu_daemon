@@ -463,6 +463,10 @@ struct StageRuntime {
     // The SOP tiling strategy's answer for this batch. The issuer calls the
     // strategy once; InitDynamicBatch derives the stage shape from this copy.
     tapid::TileChoice choice;
+    // WorkerOP reduction contract copied with the runtime choice so dynamic
+    // graph realization can revalidate partial RowReduce tiles without
+    // changing StageDirective's fixed ABI.
+    uint32_t reduction_width;
     // The strategy's own input, captured rather than read from d_config: it
     // keeps this TU free of the daemon surface, which is what lets the runtime
     // gate drive DeriveJob without a live daemon.

@@ -41,7 +41,7 @@ __host__ __device__ constexpr uint32_t CeilDivU32(
 
 __host__ __device__ constexpr RuntimeStageShape ResolveStageShape(
     StageShape shape, StageDependency dep, uint32_t rows, uint32_t cols,
-    TileChoice choice)
+    TileChoice choice, uint32_t reduction_width = 0u)
 {
     RuntimeStageShape out{};
     out.rows = rows;
@@ -58,7 +58,11 @@ __host__ __device__ constexpr RuntimeStageShape ResolveStageShape(
     }
 
     if (choice.tile_rows == 0u || choice.tile_cols == 0u ||
-        (shape == StageShape::RowReduce && choice.tile_cols != cols) ||
+        (shape == StageShape::RowReduce &&
+         ((reduction_width == 0u && choice.tile_cols != cols) ||
+          (reduction_width != 0u &&
+           ((reduction_width > cols && choice.tile_cols != cols) ||
+            (reduction_width <= cols && choice.tile_cols % reduction_width != 0u))))) ||
         (shape == StageShape::Sequence && choice.tile_rows != rows)) {
         return out;
     }

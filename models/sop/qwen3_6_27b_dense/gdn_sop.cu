@@ -184,8 +184,8 @@ REGISTER_SOP(qwen27b_gdn_e2e_bf16,
 #define REGISTER_GDN_TILING(tag, kind)                                           \
     REGISTER_SOP_TILING(tag, kind,                                               \
         qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GdnInputTiling,                \
-        qwen27b_sopdev::D1Tiling, qwen27b_sopdev::D1Tiling,                      \
-        qwen27b_sopdev::D1Tiling, qwen27b_sopdev::D1Tiling,                      \
+        qwen27b_sopdev::GdnConvTiling, qwen27b_sopdev::GdnScanPrepTiling,        \
+        qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GdnGateNormTiling,              \
         qwen27b_sopdev::OutProjTiling)
 REGISTER_GDN_TILING(qwen27b_gdn_tiling, qwen27b::node::LinearMixer);
 REGISTER_GDN_TILING(qwen27b_gdn_bf16_tiling, qwen27b_sopdev::kGdnBf16NodeKind);
