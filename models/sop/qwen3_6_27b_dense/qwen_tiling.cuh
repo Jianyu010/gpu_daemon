@@ -7,6 +7,21 @@
 
 namespace qwen27b_sopdev {
 
+// GDN scan: keep full rows (the recurrence is sequential in row order) and
+// narrow the column tile to one value head. DV is 128 (kLinValueHeadDim), so
+// a 256-wide tile packed two value heads into a single job and halved the
+// heavy-tile parallelism; 128 columns gives exactly one value head per job.
+__host__ __device__ inline bool GdnScanTiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    if (out == nullptr || q.cols == 0u || q.shape != StageShape::Sequence)
+        return false;
+    const uint32_t tile_cols =
+        q.cols < qwen27b::kLinValueHeadDim ? q.cols : qwen27b::kLinValueHeadDim;
+    *out = tapid::TileChoice{q.rows, tile_cols};
+    return true;
+}
+
 // PR #169's D1 policy, retained explicitly for Qwen non-GEMM stages so the
 // Step-A A/B changes only GEMM-family geometry.
 __host__ __device__ inline bool D1Tiling(
