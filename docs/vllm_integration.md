@@ -302,24 +302,32 @@ is available on the box. Measurement proceeds around it:
 
 ### Serial (vLLM path, TAPID arms once, 3 lengths x 3 reps)
 
+Launch through run_e2e.sh: it sets PYTHONPATH
+($VLLM_REPO:$TAPID_REPO:$TAPID_REPO/python), TAPID_PY_LIB and
+VLLM_LOGGING_LEVEL=INFO (without it the door= lines are swallowed).
+run_tapid_vllm.py re-derives those from $TAPID_REPO when invoked directly,
+and fails fast if TAPID_REPO is unset.
+
 ```bash
+export TAPID_REPO=/path/to/gpu_daemon   # the vllm_integration checkout
 cd $VLLM_REPO && source .venv/bin/activate
 TAPID_SKIP_LM_HEAD=1 CUDA_VISIBLE_DEVICES=6 \
-python run_tapid_vllm.py --model /data/models/Qwen3.6-27B \
+./run_e2e.sh --model /data/models/Qwen3.6-27B \
     --max-model-len 2048 --bench-tokens 4,64,1024 --bench-reps 3
 ```
 
 Read the `TAPID prefill #N: rows=... door=...` lines (rows = length). The
-`BENCH length=... wall=` line is whole-call wall including engine overhead.
+`BENCH serial length=... wall=` line is whole-call wall including engine
+overhead.
 
 ### Parallel (direct TAPID, no vLLM: 4 prefills in flight)
 
 ```bash
 cd $TAPID_REPO
-PYTHONPATH=$TAPID_REPO:$TAPID_REPO/python \
 python models/model_assembly/qwen3_6_27b_dense/prefill_bench.py \
     --model /data/models/Qwen3.6-27B --lengths 4,64,1024 --reps 3 --width 4
 ```
+(no PYTHONPATH needed: the script locates the repo from its own path)
 
 Rebuild first (`make -j32 tapid-pyshim ARCH=sm_80` — N_WORK_SLABS changed).
 The script launches the persistent kernel once, then per length runs 3 serial
@@ -344,8 +352,12 @@ The scheduler budget must admit all N requests in ONE step (budget >=
 N x the largest length) — use --max-model-len 4096 for 4x1024.
 
 ```bash
+export TAPID_REPO=/path/to/gpu_daemon
 cd $VLLM_REPO && source .venv/bin/activate
-TAPID_SKIP_LM_HEAD=1 CUDA_VISIBLE_DEVICES=6 python run_tapid_vllm.py --model /data/models/Qwen3.6-27B     --max-model-len 4096 --bench-tokens 4,64,1024 --bench-reps 3     --bench-parallel 4
+TAPID_SKIP_LM_HEAD=1 CUDA_VISIBLE_DEVICES=6 \
+./run_e2e.sh --model /data/models/Qwen3.6-27B \
+    --max-model-len 4096 --bench-tokens 4,64,1024 --bench-reps 3 \
+    --bench-parallel 4
 ```
 
 Per length: 3 serial rounds (1 request each) then 3 parallel rounds (4
