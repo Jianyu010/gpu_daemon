@@ -7,11 +7,11 @@ reuses it. Concurrency is real kernel-level pipelining: --width batches are
 submitted back-to-back into the terminal/input pools before any fetch, so up
 to --width pipelines are resident in the device simultaneously.
 
-Requires (same environment run_e2e.sh sets):
-    PYTHONPATH=$TAPID_REPO:$TAPID_REPO/python:$VLLM_REPO
-    build/libtapid_py.so on $TAPID_PY_LIB or the default path.
+Requires build/libtapid_py.so in the checkout (TAPID_PY_LIB defaults to it
+in-process). No PYTHONPATH setup needed — the script locates the repo from
+its own path.
 
-Run (from $TAPID_REPO):
+Run (from anywhere, with the vLLM venv or any python that has numpy):
     python models/model_assembly/qwen3_6_27b_dense/prefill_bench.py \
         --model /path/to/Qwen3.6-27B --lengths 4,64,1024 \
         --reps 3 --width 4
@@ -20,7 +20,21 @@ Run (from $TAPID_REPO):
 from __future__ import annotations
 
 import argparse
+import os
+import sys
 import time
+from pathlib import Path
+
+# Self-locating: this file lives at $TAPID_REPO/models/model_assembly/
+# qwen3_6_27b_dense/, so the repo root and its python/ dir are derivable —
+# no PYTHONPATH needed (run_e2e.sh-style env setup, done in-process).
+_TAPID_REPO = Path(__file__).resolve().parents[3]
+for _p in (str(_TAPID_REPO), str(_TAPID_REPO / "python")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+os.environ.setdefault(
+    "TAPID_PY_LIB", str(_TAPID_REPO / "build" / "libtapid_py.so")
+)
 
 import numpy as np
 
