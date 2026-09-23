@@ -144,6 +144,14 @@ runtime_shape_test: 0 failure(s)                     (EXIT 0)
 === sop gate: 12 passed, 0 failed                    (EXIT 0; Gates B/C/D skipped — need 4 devices, 1 given)
 ```
 
+> Note on the 4-card sweep: the full `bash scripts/run_gates.sh --arch sm_89`
+> needs 4 GPUs (sop B/C/D and the `maxdev` coord runner). This run used a single
+> `gpu run --gpus 1`; all five required binaries pass there. `sop_test` device
+> gates B/C/D self-skip at 1 device (they are 4-device cases) — an environment
+> fact, not a code failure. If 4 cards become available the whole sweep should be
+> re-run as `gpu run --gpus 4 --wait 60m --timeout 90m --idle-timeout 0 -- bash
+> scripts/run_gates.sh --arch sm_89`.
+
 ### 5.3 Source contracts
 
 ```
