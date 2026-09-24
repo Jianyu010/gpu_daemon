@@ -552,9 +552,10 @@ def test_full_attention_uses_transformers_sigmoid_output_gate():
 def test_required_tensor_names_cover_all_layers_and_final_norm():
     common = _common()
     names = common.required_tensor_names()
-    assert len(names) == 849
-    assert len(set(names)) == 849
-    assert names[-1] == common.FINAL_NORM_NAME
+    assert len(names) == 850
+    assert len(set(names)) == 850
+    assert names[-1] == common.LM_HEAD_NAME
+    assert names[-2] == common.FINAL_NORM_NAME
     assert "model.language_model.layers.62.linear_attn.in_proj_qkv.weight" in names
     assert "model.language_model.layers.63.self_attn.q_proj.weight" in names
 

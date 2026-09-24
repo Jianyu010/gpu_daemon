@@ -95,6 +95,7 @@ def required_tensor_names() -> list[str]:
         )
         names.extend(layer_tensor_names(layer, layer_type).values())
     names.append(FINAL_NORM_NAME)
+    names.append(LM_HEAD_NAME)
     return names
 
 
