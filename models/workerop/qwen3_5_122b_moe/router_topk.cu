@@ -74,7 +74,7 @@ __device__ __forceinline__ void RouterTopkRow(
     }
 
     // ---- router GEMM (3072 -> 256) + streaming top-8 by logit ----
-    float top_val[kTopK], top_id[kTopK];
+    float top_val[kTopK]; uint32_t top_id[kTopK];
     #pragma unroll
     for (uint32_t i = 0; i < kTopK; i++) { top_val[i] = -CUDART_INF_F; top_id[i] = 0u; }
     for (uint32_t e = 0; e < kNumExperts; e++) {
