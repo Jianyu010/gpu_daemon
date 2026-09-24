@@ -87,3 +87,4 @@ build（gpu_node `ARCH=sm_89 make -j32`）→ 该步测试 → 本地 commit（c
 |---|---|---|---|
 | 2026-09-24 | E1 | — | checkpoint `dc4d348…` 已下载 `/data/models/Qwen3.5-122B-A10B`（234G/39 shard），config 逐项核实（hidden 3072/48L/256e/top8/moe_inter 1024/shared 1024/vocab 248320/BF16） |
 | 2026-09-24 | E2 | 3755f6b | TOKEN_COL_CAP 20480 + MAX_BLOCK_CLASS 128；27B 4-token prefill `rel_rms=0.003905662999636448`（expected 相同，`rel_rms_relative_delta=0.0`，`--expect-rel-rms strict` correct=true） |
+| 2026-09-24 | E3 | 1409e2c | ExpertWeightTable{local_slot[64][257]+entry[4096]}+`bind_expert_weights`(runtime/host/pyshim 链路)+`ResolveExpertWeightEntry`(device)+DeviceConfig.expert_weights；`expert_weights_test` "2 passed, 0 failed"。JobDecoder 按 segment 填 wt 推到 E5（需 C-EP3 分段视图） |
