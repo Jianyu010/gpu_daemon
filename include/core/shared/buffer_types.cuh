@@ -815,6 +815,12 @@ struct DataBlock {
     // the non-program path the installed PipelineDescriptor — never a per-block fallback.
     uint64_t request_id{0};
 
+    // Issue #187 (I3): host-stamped monotone feed sequence of a terminal-input
+    // block. Under TP every rank receives the same request with the same
+    // feed_seq, and each JobIssuer admits strictly feed_seq == next, so all
+    // ranks admit batches in one order. 0 on every non-terminal block.
+    uint64_t feed_seq{0};
+
     cuda::atomic<BufferStatus, cuda::thread_scope_system> status{B_STALED};
 };
 

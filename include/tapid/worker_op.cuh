@@ -25,6 +25,7 @@
 #include "core/shared/buffer_types.cuh"
 #include "core/shared/auxiliary.cuh"      // ThreadLayout (block-parallel loop coordinates)
 #include "core/shared/data_substrate.cuh"
+#include "core/shared/parallel_plan.cuh"   // issue #187: installed TP plan (rank, residual owner)
 #include "tapid/registry.cuh"
 #include "tapid/stage_tiling.cuh"
 #include "tapid/tiling.cuh"
@@ -66,6 +67,12 @@ struct TileCtx {
     // A multi-input reduction orders its operands by this, not by arrival order,
     // so every TP rank computes a bit-identical sum.
     uint32_t in_src_dev_[MAX_JOB_INPUTS];
+    // Issue #187: this device's place in the installed TP plan. A tensor-parallel
+    // body computes on its own weight shard; only the residual owner adds the
+    // residual into its partial, so the ordered sum of N partials carries it once.
+    uint32_t tp_degree_;       // 1 outside TP
+    uint32_t tp_rank_;         // rank within the TP group (0 outside TP)
+    bool     adds_residual_;   // true outside TP, and on the residual owner under TP
     TokenId* token_out_;
     uint8_t* valid;
     uint8_t  n_in;
@@ -109,6 +116,9 @@ struct TileCtx {
     // garbage with no signal at all (issue #71 T7). nullptr instead of a device assert:
     // bodies already null-check their operands, so the failure surfaces through the path
     // they have, at no cost on the hot path.
+    __device__ uint32_t tp_degree() const { return tp_degree_; }
+    __device__ uint32_t tp_rank() const { return tp_rank_; }
+    __device__ bool adds_residual() const { return adds_residual_; }
     __device__ uint32_t input_src_device(uint32_t i) const
     {
         return (i < (uint32_t)MAX_JOB_INPUTS) ? in_src_dev_[i] : 0xFFFFFFFFu;
@@ -457,6 +467,15 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.transpose_b = j.transpose_b;
     ctx.stage_idx   = j.stage_idx;
     ctx.device_id   = d_config.self_device_id;
+    {
+        const tapid::ps::ParallelPlan plan = tapid::ps::LoadPlan(&tapid::ps::g_plan_installed);
+        const bool tp = tapid::ps::IsTp(plan);
+        const uint32_t self = d_config.self_device_id;
+        ctx.tp_degree_ = tp ? (uint32_t)plan.tp_degree : 1u;
+        ctx.tp_rank_ = tp ? tapid::ps::PopcountDevices(
+                                (uint8_t)(plan.tp_group & ((1u << self) - 1u))) : 0u;
+        ctx.adds_residual_ = !tp || self == (uint32_t)plan.residual_owner;
+    }
     ctx.params      = params;   // issue #33: body-visible stage parameter words
     ctx.tl          = t;
     return ctx;

@@ -75,6 +75,7 @@ __device__ HostCommandResult ApplySetProgram(const SetProgramPayload& payload)
     program->entry_pc = unroll.entry_pc;
     program->n_steps  = unroll.n_steps;
     tapid::ps::g_plan_installed = plan;   // readers see it with the new program version
+    tapid::ps::ResetEntryAdmission();     // old program drained: feed_seq / in-flight restart
     for (uint32_t i = 0; i < unroll.n_steps; i++) {
         program->steps[i] = unroll.staging[i];
         program->reserve_peak[i] = unroll.reserve_peak[i];

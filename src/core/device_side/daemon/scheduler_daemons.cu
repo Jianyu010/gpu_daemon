@@ -964,6 +964,8 @@ __device__ bool FetchCandidateReady(
     DataBlock** pool_b, size_t n_b)
 {
     if (blk == nullptr) return false;
+    // Issue #187: a NEW batch enters only in plan order and under the quota.
+    if (!tapid::ps::EntryAdmissible(blk)) return false;
     Step step;
     if (!ReadProgramStep(blk->pc, step)) return true;
     SopLookup lk = SopFor(step.node_kind);
@@ -2483,6 +2485,9 @@ __device__ void JobIssuer()
                         (frontier.reserve_peak == 0u)
                             ? false
                             : TryReserveWorkBudget(frontier.reserve_peak, &free_before);
+                    if (frontier.budget_admitted) {
+                        tapid::ps::NoteEntryAdmitted(this_buffer_in);   // #187 order + quota
+                    }
                     if (!frontier.budget_admitted) {
                         if (frontier.reserve_peak == 0u) {
                             // Zero-budget side-effect issue (retained-sink consume). It still
@@ -3703,6 +3708,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                                          cleaning_output->pc != INVALID_PC);
                 cleaning_terminal_output =
                     cleaning_program_path && cleaning_output->pool_id == POOL_TERMINAL;
+                if (cleaning_terminal_output) tapid::ps::NoteTerminalReached();   // #187 quota
                 ready_n = 0u;
                 remote_n = 0u;
                 window_sink = nullptr;

@@ -35,9 +35,17 @@ struct TensorResult {
 // Each result is consumed once — Fetch removes the entry on success.
 class ResultStore {
 public:
+    // from_device: logical device that produced the result. Under TP every rank
+    // of the group publishes the same request (issue #187); see SetReplicaPolicy.
     void Put(uint64_t request_id, std::vector<float> result,
              uint32_t rows, uint32_t cols,
-             std::vector<TokenId> token_ids = {});
+             std::vector<TokenId> token_ids = {},
+             uint32_t from_device = 0u);
+
+    // Issue #187: how many copies of each request to expect (1 outside TP), which
+    // device's copy to return, and whether to bitwise-compare the replicas first
+    // (a mismatch fails the fetch loudly). Set by set_program on a full install.
+    void SetReplicaPolicy(uint32_t copies, uint32_t owner_device, bool verify);
 
     // Blocks until request_id is ready or timeout elapses.
     // On timeout returns {ok=false, empty payload, 0, 0}.
@@ -59,10 +67,17 @@ private:
         std::vector<TokenId> token_ids;   // empty when no identity witness was requested
         uint32_t             rows;
         uint32_t             cols;
+        uint32_t             device;
     };
+    // Pick the returned replica once `copies_` have arrived; false on a
+    // VERIFY mismatch. Caller holds mu_.
+    bool TakeLocked(uint64_t request_id, Entry& out);
     std::mutex              mu_;
     std::condition_variable cv_;
-    std::unordered_map<uint64_t, Entry> store_;
+    std::unordered_map<uint64_t, std::vector<Entry>> store_;
+    uint32_t                copies_{1u};
+    uint32_t                owner_{0u};
+    bool                    verify_{false};
 };
 
 #endif // RESULT_STORE_CUH
