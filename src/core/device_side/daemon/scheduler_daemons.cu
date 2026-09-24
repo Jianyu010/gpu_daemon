@@ -499,12 +499,12 @@ __device__ uint32_t SopGatherSourceCount(const SOP* sop, BlockClass kind)
 {
     if (sop == nullptr || sop->fetch != FetchRule::GatherByKeyWindow) return 1u;
     // Issue #187: core_tp_sum reduces one partial per TP rank of the INSTALLED
-    // plan; its SOP declares no static arity. Above MAX_JOB_INPUTS the whole-block
-    // gather cannot bind it (N-way gather table is issue #187 S4) -> 0 = refuse.
+    // plan; its SOP declares no static arity. The scoreboard gather table is
+    // sized independently from Job's fixed operand array.
     if (kind == tapid::ps::kCoreTpSumKind) {
         const tapid::ps::ParallelPlan plan = tapid::ps::LoadPlan(&tapid::ps::g_plan_installed);
         const uint32_t n = tapid::ps::GatherArityFor(plan, kind, 0u);
-        return (n == 0u || n > (uint32_t)MAX_JOB_INPUTS) ? 0u : n;
+        return (n == 0u || n > (uint32_t)MAX_GATHER_INPUTS) ? 0u : n;
     }
     // #34: the per-sequence window recipe consumes contributions ON ARRIVAL — one source
     // per issue, no K-whole-block barrier (that barrier is exactly what parked ring slots).
@@ -964,6 +964,8 @@ __device__ bool FetchCandidateReady(
     DataBlock** pool_b, size_t n_b)
 {
     if (blk == nullptr) return false;
+    // Issue #187: a NEW batch enters only in plan order and under the quota.
+    if (!tapid::ps::EntryAdmissible(blk)) return false;
     Step step;
     if (!ReadProgramStep(blk->pc, step)) return true;
     SopLookup lk = SopFor(step.node_kind);
@@ -1637,7 +1639,7 @@ __device__ bool ClaimMaskedFanoutOutputs(
 
 __device__ void ReleaseClaimedGatherInputs(DataBlock** inputs, uint32_t n_inputs)
 {
-    for (uint32_t i = 1u; i < n_inputs && i < (uint32_t)MAX_JOB_INPUTS; i++) {
+    for (uint32_t i = 1u; i < n_inputs && i < (uint32_t)MAX_GATHER_INPUTS; i++) {
         if (inputs[i] != nullptr) {
             inputs[i]->status.store(B_READY, cuda::memory_order_release);
             inputs[i] = nullptr;
@@ -1647,9 +1649,9 @@ __device__ void ReleaseClaimedGatherInputs(DataBlock** inputs, uint32_t n_inputs
 
 __device__ bool ClaimGatherInputs(DataBlock* first, uint32_t expected, DataBlock** inputs)
 {
-    if (first == nullptr || expected == 0u || expected > (uint32_t)MAX_JOB_INPUTS) return false;
+    if (first == nullptr || expected == 0u || expected > (uint32_t)MAX_GATHER_INPUTS) return false;
     inputs[0] = first;
-    for (uint32_t i = 1u; i < (uint32_t)MAX_JOB_INPUTS; i++) inputs[i] = nullptr;
+    for (uint32_t i = 1u; i < (uint32_t)MAX_GATHER_INPUTS; i++) inputs[i] = nullptr;
 
     uint32_t got = 1u;
     for (size_t i = 0; i < d_config.work_pool_size && got < expected; i++) {
@@ -1981,7 +1983,7 @@ __device__ void InitScoreboard(
         sb->epoch_id = epoch_id;
         sb->input = input;
         sb->output = output;
-        for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
+        for (uint32_t i = 0; i < MAX_GATHER_INPUTS; i++) sb->input_blocks[i] = nullptr;
         sb->input_blocks[0] = input;
         sb->n_input_blocks = 1u;
         for (uint32_t i = 0; i < MAX_DEVICES; i++) {
@@ -2069,7 +2071,7 @@ __device__ void JobIssuer()
     __shared__ PipelineFrontier frontier;
     __shared__ uint32_t pc_out;
     // Step 3: SOP-selected issue state for the parallel stamp loop.
-    __shared__ DataBlock* gather_inputs[MAX_JOB_INPUTS];
+    __shared__ DataBlock* gather_inputs[MAX_GATHER_INPUTS];
     __shared__ uint32_t   gather_n_inputs;
     __shared__ DataBlock* fanout_outputs[MAX_DEVICES];
     __shared__ BlockRef   fanout_refs[MAX_DEVICES];      // Step 4.5 (#30/#31)
@@ -2191,7 +2193,7 @@ __device__ void JobIssuer()
             graph_slots.valid = false;
             for (uint32_t i = 0; i < (uint32_t)M_MAX; i++) graph_slabs[i] = nullptr;
             gather_n_inputs = 1u;
-            for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) gather_inputs[i] = nullptr;
+            for (uint32_t i = 0; i < MAX_GATHER_INPUTS; i++) gather_inputs[i] = nullptr;
             fanout_n_outputs = 1u;
             fanout_mask = 0u;
             sop_fanout = FanoutRule::SingleSink;   // default; overwritten on the program path
@@ -2350,7 +2352,7 @@ __device__ void JobIssuer()
                 if (!b_exit && frontier.program_path && sop != nullptr &&
                     sop->fetch == FetchRule::GatherByKeyWindow) {
                     gather_n_inputs = SopGatherSourceCount(sop, frontier.step.node_kind);
-                    if (gather_n_inputs == 0u || gather_n_inputs > (uint32_t)MAX_JOB_INPUTS ||
+                    if (gather_n_inputs == 0u || gather_n_inputs > (uint32_t)MAX_GATHER_INPUTS ||
                         !ClaimGatherInputs(this_buffer_in, gather_n_inputs, gather_inputs)) {
                         this_buffer_in->status.store(B_READY, cuda::memory_order_release);
                         // Issue #162: release the entry source back to B_READY in
@@ -2483,6 +2485,9 @@ __device__ void JobIssuer()
                         (frontier.reserve_peak == 0u)
                             ? false
                             : TryReserveWorkBudget(frontier.reserve_peak, &free_before);
+                    if (frontier.budget_admitted) {
+                        tapid::ps::NoteEntryAdmitted(this_buffer_in);   // #187 order + quota
+                    }
                     if (!frontier.budget_admitted) {
                         if (frontier.reserve_peak == 0u) {
                             // Zero-budget side-effect issue (retained-sink consume). It still
@@ -3078,7 +3083,7 @@ __device__ void JobIssuer()
         if (t.linear_id == 0 && frontier.program_path) {
             // Overwrites the InitScoreboard defaults, so it has to follow it.
             this_sb->n_input_blocks = (uint8_t)gather_n_inputs;
-            for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) {
+            for (uint32_t i = 0; i < MAX_GATHER_INPUTS; i++) {
                 this_sb->input_blocks[i] =
                     (i < gather_n_inputs) ? gather_inputs[i] : nullptr;
             }
@@ -3246,7 +3251,12 @@ __device__ void JobIssuer()
 	                        j.weight_stride = (uint32_t)EXPERT_DIM_1;
 	                    }
 		                    const uint8_t needed_weights = wdl.available ? wdesc->n_weights : 0u;
-		                    j.n_in = (wdl.available && wdesc->n_inputs > 0u) ? wdesc->n_inputs : 0u;
+                    const bool tp_whole_block_gather = frontier.program_path &&
+                        frontier.step.node_kind == tapid::ps::kCoreTpSumKind;
+                    j.n_in = tp_whole_block_gather
+                                 ? this_sb->n_input_blocks
+                                 : ((wdl.available && wdesc->n_inputs > 0u)
+                                        ? wdesc->n_inputs : 0u);
 		                    j.n_wt = needed_weights;
 		                    // Residual carrier (issue #68): a multi-stage SOP's source block is
 		                    // held B_INUSE for the SOP's whole duration, but stages > 0 receive
@@ -3266,7 +3276,9 @@ __device__ void JobIssuer()
 		                                                   : this_buffer_in->matrix;
 		                    }
 		                    if (stage == 0 && frontier.program_path) {
-		                        for (uint32_t ii = 0; ii < j.n_in; ii++) {
+                                for (uint32_t ii = 0;
+                                     ii < j.n_in && ii < (uint32_t)MAX_JOB_INPUTS;
+                                     ii++) {
 		                            DataBlock* src_blk = (ii < this_sb->n_input_blocks)
 		                                                     ? this_sb->input_blocks[ii]
 		                                                     : nullptr;
@@ -3557,7 +3569,7 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
     sb->n_stages = 0u;
     sb->input = nullptr;
     sb->output = nullptr;
-    for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
+        for (uint32_t i = 0; i < MAX_GATHER_INPUTS; i++) sb->input_blocks[i] = nullptr;
     sb->n_input_blocks = 0u;
     for (uint32_t i = 0; i < MAX_DEVICES; i++) {
         sb->recv_blocks[i] = nullptr;
@@ -3578,7 +3590,7 @@ __device__ void ScoreBoardParkBound(ScoreBoard* sb)
     sb->n_stages = 0u;
     sb->input = nullptr;
     sb->output = nullptr;
-    for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) sb->input_blocks[i] = nullptr;
+    for (uint32_t i = 0; i < MAX_GATHER_INPUTS; i++) sb->input_blocks[i] = nullptr;
     sb->n_input_blocks = 0u;
     for (uint32_t i = 0; i < MAX_DEVICES; i++) {
         sb->recv_blocks[i] = nullptr;
@@ -3703,6 +3715,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                                          cleaning_output->pc != INVALID_PC);
                 cleaning_terminal_output =
                     cleaning_program_path && cleaning_output->pool_id == POOL_TERMINAL;
+                if (cleaning_terminal_output) tapid::ps::NoteTerminalReached();   // #187 quota
                 ready_n = 0u;
                 remote_n = 0u;
                 window_sink = nullptr;
@@ -3822,7 +3835,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     // device — release everything (the receiver re-admits, land != run).
                     const bool batch_left_device = (ready_n == 0u);
                     for (uint32_t ii = 0;
-                         ii < sb->n_input_blocks && ii < (uint32_t)MAX_JOB_INPUTS;
+                         ii < sb->n_input_blocks && ii < (uint32_t)MAX_GATHER_INPUTS;
                          ii++) {
                         DataBlock* in = sb->input_blocks[ii];
                         if (in == nullptr) continue;

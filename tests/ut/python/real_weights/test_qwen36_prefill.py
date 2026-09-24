@@ -182,6 +182,197 @@ def test_fa_q_projection_deinterleaves_per_head_q_and_gate():
     assert got.is_contiguous()
 
 
+def test_tp2_fa_q_gate_slices_complete_heads_before_deinterleave():
+    torch = pytest.importorskip("torch")
+    common = _common()
+    weight = torch.arange(32, dtype=torch.bfloat16).reshape(16, 2)
+    shards = [common.layout_fa_q_gate(
+        weight, num_heads=4, head_dim=2, tp_degree=2, tp_rank=rank
+    ) for rank in range(2)]
+    assert shards[0].shape == shards[1].shape == (2, 8)
+    assert torch.equal(shards[0], common.layout_fa_q_gate(
+        weight[:8], num_heads=2, head_dim=2))
+    assert torch.equal(shards[1], common.layout_fa_q_gate(
+        weight[8:], num_heads=2, head_dim=2))
+
+
+def test_tp4_fa_q_gate_slices_one_complete_head_per_rank():
+    torch = pytest.importorskip("torch")
+    common = _common()
+    weight = torch.arange(32, dtype=torch.bfloat16).reshape(16, 2)
+    got = common.layout_fa_q_gate(
+        weight, num_heads=4, head_dim=2, tp_degree=4, tp_rank=2
+    )
+    assert got.shape == (2, 4)
+    assert torch.equal(got, common.layout_fa_q_gate(
+        weight[8:12], num_heads=1, head_dim=2))
+
+
+def test_tp2_gdn_slices_q_k_v_and_conv_segments_by_head():
+    torch = pytest.importorskip("torch")
+    common = _common()
+    qkv = torch.arange(20, dtype=torch.bfloat16).reshape(20, 1)
+    z = torch.arange(12, dtype=torch.bfloat16).reshape(12, 1)
+    b = torch.arange(6, dtype=torch.bfloat16).reshape(6, 1)
+    a = b + 10
+    conv = torch.arange(80, dtype=torch.bfloat16).reshape(20, 1, 4)
+    got = common.shard_gdn_projections(
+        qkv, z, b, a, conv, tp_degree=2, tp_rank=1,
+        nk=2, dk=2, nv=6, dv=2,
+    )
+    expected_rows = [2, 3, 6, 7, 14, 15, 16, 17, 18, 19]
+    assert got[0][:, 0].float().tolist() == expected_rows
+    assert got[1][:, 0].float().tolist() == list(range(6, 12))
+    assert got[2][:, 0].float().tolist() == [3, 4, 5]
+    assert got[3][:, 0].float().tolist() == [13, 14, 15]
+    assert got[4][:, 0, :].float().tolist() == conv[expected_rows, 0, :].float().tolist()
+
+
+def test_tp4_gdn_keeps_three_value_heads_with_each_key_head():
+    torch = pytest.importorskip("torch")
+    common = _common()
+    qkv = torch.arange(40, dtype=torch.bfloat16).reshape(40, 1)
+    z = torch.arange(24, dtype=torch.bfloat16).reshape(24, 1)
+    b = torch.arange(12, dtype=torch.bfloat16).reshape(12, 1)
+    a = b + 20
+    conv = torch.arange(160, dtype=torch.bfloat16).reshape(40, 1, 4)
+    got = common.shard_gdn_projections(
+        qkv, z, b, a, conv, tp_degree=4, tp_rank=2,
+        nk=4, dk=2, nv=12, dv=2,
+    )
+    expected_rows = [4, 5, 12, 13, 28, 29, 30, 31, 32, 33]
+    assert got[0][:, 0].float().tolist() == expected_rows
+    assert got[1][:, 0].float().tolist() == list(range(12, 18))
+    assert got[2][:, 0].float().tolist() == [6, 7, 8]
+    assert got[3][:, 0].float().tolist() == [26, 27, 28]
+    assert got[4][:, 0, :].float().tolist() == conv[expected_rows, 0, :].float().tolist()
+
+
+def test_tp_shard_axis_rejects_invalid_degree_and_rank():
+    torch = pytest.importorskip("torch")
+    common = _common()
+    weight = torch.arange(6, dtype=torch.bfloat16).reshape(2, 3)
+    with pytest.raises(ValueError, match="divisible"):
+        common.shard_axis(weight, axis=1, tp_degree=2, tp_rank=0)
+    with pytest.raises(ValueError, match="rank"):
+        common.shard_axis(weight, axis=0, tp_degree=2, tp_rank=2)
+    with pytest.raises(ValueError, match="positive"):
+        common.layout_fa_q_gate(
+            torch.empty((8, 2), dtype=torch.bfloat16),
+            num_heads=2, head_dim=2, tp_degree=0)
+    qkv = torch.empty((20, 1), dtype=torch.bfloat16)
+    z = torch.empty((12, 1), dtype=torch.bfloat16)
+    b = torch.empty((6, 1), dtype=torch.bfloat16)
+    conv = torch.empty((20, 1, 4), dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="positive"):
+        common.shard_gdn_projections(
+            qkv, z, b, b, conv, tp_degree=0, tp_rank=0,
+            nk=2, dk=2, nv=6, dv=2)
+
+
+def test_tp2_real_weight_loader_uses_sharded_production_shapes():
+    torch = pytest.importorskip("torch")
+    common = _common()
+    loader = importlib.import_module("qwen36_prefill_tapid")
+    meta = lambda *shape: torch.empty(shape, dtype=torch.bfloat16, device="meta")
+
+    gdn = common.layer_tensor_names(0, "linear_attention")
+    raw_gdn = {
+        gdn[key]: meta(*shape) for key, shape in {
+            "input_norm": (5120,), "in_proj_qkv": (10240, 5120),
+            "in_proj_z": (6144, 5120), "in_proj_b": (48, 5120),
+            "in_proj_a": (48, 5120), "conv": (10240, 1, 4),
+            "a_log": (48,), "dt_bias": (48,), "gate_norm": (128,),
+            "gdn_out": (5120, 6144),
+        }.items()
+    }
+    gdn_shapes = [tuple(w.data.shape) for w in loader._gdn_weights(
+        raw_gdn, gdn, 0, _FakeAbi(), tp_degree=2, tp_rank=1)]
+    assert gdn_shapes == [
+        (5120,), (5120, 8192), (5120, 48), (5120, 4),
+        (24,), (24,), (128,), (3072, 5120),
+    ]
+
+    fa = common.layer_tensor_names(3, "full_attention")
+    raw_fa = {
+        fa[key]: meta(*shape) for key, shape in {
+            "input_norm": (5120,), "attn_q": (12288, 5120),
+            "attn_k": (1024, 5120), "attn_v": (1024, 5120),
+            "attn_q_norm": (256,), "attn_k_norm": (256,),
+            "attn_o": (5120, 6144),
+        }.items()
+    }
+    fa_shapes = [tuple(w.data.shape) for w in loader._fa_weights(
+        raw_fa, fa, 3, _FakeAbi(), tp_degree=2, tp_rank=1)]
+    assert fa_shapes == [
+        (5120,), (5120, 6144), (5120, 512), (5120, 512),
+        (256,), (256,), (3072, 5120),
+    ]
+
+    mlp = common.layer_tensor_names(0, "linear_attention")
+    raw_mlp = {mlp[key]: meta(*shape) for key, shape in {
+        "post_norm": (5120,), "mlp_gate": (17408, 5120),
+        "mlp_up": (17408, 5120), "mlp_down": (5120, 17408),
+    }.items()}
+    mlp_shapes = [tuple(w.data.shape) for w in loader._mlp_weights(
+        raw_mlp, mlp, 0, _FakeAbi(), tp_degree=2, tp_rank=1)]
+    assert mlp_shapes == [
+        (5120,), (5120, 8704), (5120, 8704), (8704, 5120),
+    ]
+
+    gdn4_shapes = [tuple(w.data.shape) for w in loader._gdn_weights(
+        raw_gdn, gdn, 0, _FakeAbi(), tp_degree=4, tp_rank=3)]
+    assert gdn4_shapes == [
+        (5120,), (5120, 4096), (5120, 24), (2560, 4),
+        (12,), (12,), (128,), (1536, 5120),
+    ]
+    fa4_shapes = [tuple(w.data.shape) for w in loader._fa_weights(
+        raw_fa, fa, 3, _FakeAbi(), tp_degree=4, tp_rank=3)]
+    assert fa4_shapes == [
+        (5120,), (5120, 3072), (5120, 256), (5120, 256),
+        (256,), (256,), (1536, 5120),
+    ]
+    mlp4_shapes = [tuple(w.data.shape) for w in loader._mlp_weights(
+        raw_mlp, mlp, 0, _FakeAbi(), tp_degree=4, tp_rank=3)]
+    assert mlp4_shapes == [
+        (5120,), (5120, 4352), (5120, 4352), (4352, 5120),
+    ]
+
+
+def test_dense_deployment_loader_groups_rank_shards_by_logical_device(monkeypatch):
+    loader = importlib.import_module("qwen36_prefill_tapid")
+    from tapid.bench.session import Deployment
+
+    calls = []
+    def fake_build(raw, abi, *, tp_degree=1, tp_rank=0):
+        calls.append((tp_degree, tp_rank))
+        return [f"rank{tp_rank}"]
+
+    monkeypatch.setattr(loader, "build_dense_weights", fake_build)
+    deployment = Deployment(tp_degree=2, tp_group=0b1010)
+    got = loader.build_deployment_weights({}, _FakeAbi(), deployment)
+    assert got == {1: ["rank0"], 3: ["rank1"]}
+    assert calls == [(2, 0), (2, 1)]
+
+
+def test_tp4_deployment_maps_four_shards_to_noncontiguous_logical_devices(monkeypatch):
+    loader = importlib.import_module("qwen36_prefill_tapid")
+    from tapid.bench.session import Deployment
+
+    calls = []
+
+    def fake_build(raw, abi, *, tp_degree=1, tp_rank=0):
+        calls.append((tp_degree, tp_rank))
+        return [f"rank{tp_rank}"]
+
+    monkeypatch.setattr(loader, "build_dense_weights", fake_build)
+    deployment = Deployment(tp_degree=4, tp_group=0b1010101)
+    got = loader.build_deployment_weights({}, _FakeAbi(), deployment)
+
+    assert got == {0: ["rank0"], 2: ["rank1"], 4: ["rank2"], 6: ["rank3"]}
+    assert calls == [(4, 0), (4, 1), (4, 2), (4, 3)]
+
+
 def test_zero_centered_qwen_rmsnorm_is_materialized_as_bf16_scale():
     torch = pytest.importorskip("torch")
     common = _common()
@@ -198,6 +389,24 @@ def test_production_pipeline_has_129_steps_and_three_sections():
     assert pipeline._n_steps == 129
     assert len(pipeline._sections) == 3
     assert pipeline.names[-1] == "qwen27b_final_norm"
+
+
+def test_production_pipeline_marks_only_mixer_and_mlp_as_tp_partial():
+    common = _common()
+    pipeline = common.production_pipeline(_FakeAbi())
+    repeat = pipeline._sections[0]
+    assert repeat[0] == "repeat"
+    assert [step[2] for step in repeat[1]] == [0x08] * 8
+    tail = pipeline._sections[1]
+    assert tail[0] == "flat"
+    assert [step[2] for step in tail[1]] == [0x08] * 8
+    assert [step[2] for step in pipeline._sections[-1][1]] == [0]
+
+
+def test_prefix_pipeline_marks_all_compute_nodes_as_tp_partial():
+    common = _common()
+    pipeline = common.production_prefix_pipeline(_FakeAbi(), steps=8)
+    assert [step[2] for step in pipeline._sections[-1][1]] == [0x08] * 8
 
 
 def test_two_card_pp_pipeline_splits_32_plus_32_with_route_boundary():

@@ -55,6 +55,7 @@
 #include "core/host_side/graph_builder.cuh"
 #include "core/host_side/host_scheduler.cuh"
 #include "core/shared/pipeline_validate.cuh"
+#include "core/shared/sop_registry.cuh"
 #include "tapid/pipeline.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/weights.cuh"
@@ -70,6 +71,7 @@
 #include "models/sop/qwen3_6_27b_dense/gdn_sop.cuh"
 #include "models/sop/qwen3_6_27b_dense/mlp_sop.cuh"
 #include "models/sop/qwen3_6_27b_dense/fa_sop.cuh"
+#include "models/sop/qwen3_6_27b_dense/qwen_tiling.cuh"
 
 // Per-device __constant__ (src/core/host_side/device_agent.cu), populated by HostScheduler::Initialize.
 // Read back host-side so a case can stamp weights into the expert region before its run.
@@ -725,6 +727,34 @@ static bool RunCase(HostScheduler& s, const SopCase& c, int gpu0, uint64_t req_i
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "--check-tp-tiling") == 0) {
+        const tapid::TileQuery q{StageShape::RowReduce,
+                                 StageDependency::FullBarrier,
+                                 64u, 7168u, 7168u, 120u};
+        tapid::TileChoice choice{};
+        const bool ok = qwen27b_sopdev::QkNormTiling(q, &choice) &&
+                        choice.tile_cols == 1024u && q.cols % choice.tile_cols == 0u;
+        std::printf("TP2 QkNorm tiling: %s\n", ok ? "PASS" : "FAIL");
+        return ok ? 0 : 1;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "--check-tp-variants") == 0) {
+        const BlockClass logical[] = {
+            qwen27b::node::LinearMixer, qwen27b::node::FullMixer,
+            qwen27b::node::Mlp};
+        const uint16_t expected[] = {67u, 68u, 69u};
+        const uint32_t stages[] = {7u, 5u, 3u};
+        const uint32_t projected_cols[] = {8244u, 7168u, 8704u};
+        bool ok = true;
+        for (uint32_t i = 0; i < 3u; ++i) {
+            const uint16_t variant = tapid::HostSopVariantFor(logical[i], 2u);
+            const SOP* sop = tapid::HostSopFor(expected[i]);
+            ok = ok && variant == expected[i] && sop != nullptr &&
+                 sop->n_stages == stages[i] &&
+                 sop->stage[1].params.gemm.tile_n == projected_cols[i];
+        }
+        std::printf("TP2 SOP variants: %s\n", ok ? "PASS" : "FAIL");
+        return ok ? 0 : 1;
+    }
     std::vector<std::string> selected;
     std::string profile_bin_path;
     bool dump_graph = false;

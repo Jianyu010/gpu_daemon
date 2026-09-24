@@ -12,6 +12,7 @@ Thin over the shim. It adds three things the C boundary cannot:
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
@@ -345,15 +346,20 @@ class Session:
                    timeout_ms: int = 10000) -> "Session":
         """Load a model end-to-end: shard+load weights, bind, install program+plan.
 
-        `loader` is a callable `loader(deployment) -> Sequence[DenseWeight]` that
-        shards and lays out the checkpoint tensors per `deployment` (None ==
-        single card), returning host tensors to bind. The pipeline is a
+        `loader(deployment)` returns either a legacy single-device weight sequence
+        or `{logical_device_id: weight_sequence}` for a multi-device deployment.
+        The pipeline is a
         `Pipeline` (or payload); its terminal/marks flow through load_program.
         """
         self._require_open()
         deployment = deployment or Deployment()
         weights = loader(deployment)
-        if weights:
+        if isinstance(weights, Mapping):
+            for logical_id, bundle in sorted(weights.items()):
+                if bundle:
+                    self.bind_weights_from_host(logical_id, bundle,
+                                                timeout_ms=timeout_ms)
+        elif weights:
             self.bind_weights_from_host(0, weights, timeout_ms=timeout_ms)
         payload = pipeline.payload() if hasattr(pipeline, "payload") else pipeline
         self.load_program(payload, deployment, timeout_ms=timeout_ms)

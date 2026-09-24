@@ -24,10 +24,18 @@ ValidateResult ValidatePlan(const ParallelPlan& plan, const LaunchCaps& caps,
     else if ((p.mixer_group & ~live) != 0u)   r.err = ValidateErr::MixerGroupOutOfRange;
     if (r.err != ValidateErr::Ok) return r;
 
-    // core_tp_sum binds its partials through the whole-block gather until the
-    // N-way gather table lands (issue #187 S4): refuse what it cannot bind.
-    if (IsTp(p) && (uint32_t)p.tp_degree > (uint32_t)MAX_JOB_INPUTS) {
+    // Whole-block gather sources live in ScoreBoard so Job's fixed operand ABI
+    // stays compact. The launch topology caps TP arity at MAX_GATHER_INPUTS.
+    if (IsTp(p) && (uint32_t)p.tp_degree > (uint32_t)MAX_GATHER_INPUTS) {
         r.err = ValidateErr::TpDegreeUnsupported;
+        return r;
+    }
+
+    // residual_owner is a logical device id (the device compared by
+    // PublishTerminal), so it must name one of this TP group's set bits.
+    if (IsTp(p) && ((uint32_t)p.residual_owner >= (uint32_t)MAX_DEVICES ||
+                    ((uint32_t)p.tp_group & (1u << (uint32_t)p.residual_owner)) == 0u)) {
+        r.err = ValidateErr::TpOwnerOutOfGroup;
         return r;
     }
 
@@ -68,6 +76,9 @@ ValidateResult ValidatePlan(const ParallelPlan& plan, const LaunchCaps& caps,
 // Per-device globals (every device has its own copy of a __device__ symbol).
 __device__ ParallelPlan g_plan_mailbox{1u, 0u, 0u, 0u, 1u, 0u, {0u, 0u, 0u}, 0u, 0u, 0u, 0u};
 __device__ ParallelPlan g_plan_installed{1u, 0u, 0u, 0u, 1u, 0u, {0u, 0u, 0u}, 0u, 0u, 0u, 0u};
+
+__device__ uint64_t g_next_feed_seq = 0u;
+__device__ cuda::atomic<uint32_t, cuda::thread_scope_device> g_inflight{0u};
 
 bool PublishPlanMailbox(const ParallelPlan& plan)
 {

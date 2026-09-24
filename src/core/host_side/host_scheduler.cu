@@ -858,7 +858,17 @@ HostCommandResult HostScheduler::set_program(
     //     ORDER IS LOAD-BEARING — entry publish (3) must precede UnblockInputAdmission (4), else
     //     the feeder could resume and stamp blocks with the stale/INVALID_PC entry.
     if (final_result == HostCommandResult::Ok) {
-        plan_ = normalized;   // publish the plan only on a full install
+        {
+            // publish the plan only on a full install; the device restarted its
+            // feed-sequence counter in ApplySetProgram, so the host does too.
+            std::lock_guard<std::mutex> lk(plan_mu_);
+            plan_ = normalized;
+            next_feed_seq_ = 0u;
+        }
+        result_store_.SetReplicaPolicy(
+            tapid::ps::ResultCopiesForPlan(normalized),
+            (uint32_t)normalized.residual_owner,
+            (normalized.flags & tapid::ps::PLAN_VERIFY_REPLICAS) != 0u);
         for (int i = 0; i < (int)active_device_count_; i++) {
             // The PHYSICAL entry: lowering can shift it (a PP route before the
             // entry step); equal to payload.entry_pc for every non-lowered plan.

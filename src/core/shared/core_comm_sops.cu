@@ -53,9 +53,10 @@ __device__ bool CoreRowFanoutBody(tapid::TileCtx& ctx)
 __device__ bool CoreOrderedSumBody(tapid::TileCtx& ctx)
 {
     const uint32_t n = ctx.n_in;
-    if (n == 0u || n > (uint32_t)MAX_JOB_INPUTS) return false;
-    // Operand order = ascending source device. Insertion sort over <= MAX_JOB_INPUTS.
-    uint32_t order[MAX_JOB_INPUTS];
+    if (n == 0u || n > (uint32_t)MAX_GATHER_INPUTS) return false;
+    // Operand order = ascending source device. Whole-block inputs are stored
+    // in ScoreBoard so Job's fixed operand array is not involved.
+    uint32_t order[MAX_GATHER_INPUTS];
     for (uint32_t i = 0u; i < n; i++) order[i] = i;
     for (uint32_t i = 1u; i < n; i++) {
         const uint32_t v = order[i];
@@ -81,10 +82,8 @@ __device__ bool CoreOrderedSumBody(tapid::TileCtx& ctx)
 
 constexpr tapid::KernelDescriptor ROW_FANOUT{
     1u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::Identity};
-// Two operands until the N-way gather table lands (issue #187 S4); ValidatePlan
-// rejects tp_degree > MAX_JOB_INPUTS meanwhile.
 constexpr tapid::KernelDescriptor ORDERED_SUM{
-    2u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::Identity};
+    1u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::Identity};
 
 // Runtime-width row stage: tile_m/tile_n/tile_k = 0 -> rows and columns come from
 // the source block (Identity dim rule), so one SOP serves every model width.

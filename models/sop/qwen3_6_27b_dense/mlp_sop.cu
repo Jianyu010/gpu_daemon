@@ -66,6 +66,10 @@ constexpr SOP MakeMlpSop(uint32_t rows, uint32_t d_model, uint32_t d_ffn, DType 
 
 constexpr SOP QWEN27B_MLP_SOP =
     MakeMlpSop(0u, qwen27b::kHidden, qwen27b::kIntermediate, DType::F32);
+constexpr SOP QWEN27B_MLP_TP2_SOP =
+    MakeMlpSop(0u, qwen27b::kHidden, qwen27b::kIntermediate / 2u, DType::F32);
+constexpr SOP QWEN27B_MLP_TP4_SOP =
+    MakeMlpSop(0u, qwen27b::kHidden, qwen27b::kIntermediate / 4u, DType::F32);
 constexpr SOP QWEN27B_MLP_BF16_SOP =
     MakeMlpSop(0u, qwen27b::kHidden, qwen27b::kIntermediate, DType::BF16);
 constexpr SOP QWEN27B_MLP_GDN_E2E_SOP =
@@ -81,6 +85,14 @@ static_assert(QWEN27B_MLP_SOP.n_stages <= tapid::capacity::kMaxStagesPerNode,
 }  // namespace
 
 REGISTER_SOP(qwen27b_mlp, qwen27b_sopdev::kMlpNodeKind, QWEN27B_MLP_SOP);
+REGISTER_SOP(qwen27b_mlp_tp2, qwen27b_sopdev::kMlpTp2NodeKind,
+             QWEN27B_MLP_TP2_SOP);
+REGISTER_SOP_VARIANT(qwen27b_mlp_tp2_variant, qwen27b_sopdev::kMlpNodeKind,
+                     2, qwen27b_sopdev::kMlpTp2NodeKind);
+REGISTER_SOP(qwen27b_mlp_tp4, qwen27b_sopdev::kMlpTp4NodeKind,
+             QWEN27B_MLP_TP4_SOP);
+REGISTER_SOP_VARIANT(qwen27b_mlp_tp4_variant, qwen27b_sopdev::kMlpNodeKind,
+                     4, qwen27b_sopdev::kMlpTp4NodeKind);
 REGISTER_SOP(qwen27b_mlp_bf16,
              qwen27b_sopdev::kMlpBf16NodeKind,
              QWEN27B_MLP_BF16_SOP);
@@ -94,6 +106,12 @@ REGISTER_SOP(qwen27b_mlp_gate_test,
              qwen27b_sopdev::kMlpGateTestNodeKind,
              QWEN27B_MLP_GATE_TEST_SOP);
 REGISTER_SOP_TILING(qwen27b_mlp_tiling, qwen27b_sopdev::kMlpNodeKind,
+                    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GateUpTiling,
+                    qwen27b_sopdev::DownTiling);
+REGISTER_SOP_TILING(qwen27b_mlp_tp2_tiling, qwen27b_sopdev::kMlpTp2NodeKind,
+                    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GateUpTiling,
+                    qwen27b_sopdev::DownTiling);
+REGISTER_SOP_TILING(qwen27b_mlp_tp4_tiling, qwen27b_sopdev::kMlpTp4NodeKind,
                     qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GateUpTiling,
                     qwen27b_sopdev::DownTiling);
 REGISTER_SOP_TILING(qwen27b_mlp_bf16_tiling, qwen27b_sopdev::kMlpBf16NodeKind,

@@ -50,12 +50,11 @@ __host__ __device__ constexpr bool ValidDims(Dims d)
 {
     return d.nq != 0u && d.nq <= 0x3fu &&
            d.nkv != 0u && d.nkv <= 0x3fu &&
-           d.hd != 0u && d.hd <= 0xffu && d.nq % d.nkv == 0u;
+           d.hd != 0u && d.hd <= 256u && d.nq % d.nkv == 0u;
 }
 
-// The metadata encoding has only eight head-dimension bits, so production
-// HD=256 intentionally uses the unencoded fallback. Planning still has to
-// accept that production shape.
+// Zero in the eight-bit head-dimension field encodes 256. A decoded zero head
+// dimension is not otherwise valid, so this preserves every prior valid value.
 __host__ __device__ constexpr bool ValidAttentionDims(Dims d)
 {
     return d.nq != 0u && d.nkv != 0u && d.nq % d.nkv == 0u &&
@@ -64,15 +63,17 @@ __host__ __device__ constexpr bool ValidAttentionDims(Dims d)
 
 __host__ __device__ constexpr uint32_t EncodeParams(Dims d)
 {
-    return ValidDims(d)
-        ? (kEncodedDimsFlag | d.nq | (d.nkv << 6u) | (d.hd << 12u))
-        : 0u;
+    if (!ValidDims(d)) return 0u;
+    const uint32_t hd_code = d.hd == 256u ? 0u : d.hd;
+    return kEncodedDimsFlag | d.nq | (d.nkv << 6u) | (hd_code << 12u);
 }
 
 __host__ __device__ constexpr bool DecodeParams(uint32_t word, Dims* d)
 {
     if (d == nullptr) return false;
-    *d = Dims{word & 0x3fu, (word >> 6u) & 0x3fu, (word >> 12u) & 0xffu};
+    const uint32_t hd_code = (word >> 12u) & 0xffu;
+    *d = Dims{word & 0x3fu, (word >> 6u) & 0x3fu,
+              hd_code == 0u ? 256u : hd_code};
     return ValidDims(*d);
 }
 

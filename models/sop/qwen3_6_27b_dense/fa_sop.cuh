@@ -9,6 +9,8 @@
 namespace qwen27b_sopdev {
 inline constexpr BlockClass kFaBf16NodeKind = (BlockClass)45;
 inline constexpr BlockClass kFaE2eBf16NodeKind = (BlockClass)48;
+inline constexpr BlockClass kFaTp2NodeKind = (BlockClass)68;
+inline constexpr BlockClass kFaTp4NodeKind = (BlockClass)77;
 }
 
 #endif  // QWEN27B_SOPS_FA_SOP_CUH

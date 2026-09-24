@@ -133,7 +133,7 @@ struct ParallelPlan {          // 16 bytes; carried in the program header
     uint8_t  pp_group;         // devices of the PP chain, in order of set bits
     uint16_t pp_split[3];      // first layer of stage 1..3 (up to 4 stages at MAX_DEVICES=4)
     uint8_t  inflight_quota;   // per-origin admitted-batch cap C; 0 = unlimited (legacy)
-    uint8_t  residual_owner;   // TP rank that adds the residual and owns the terminal
+    uint8_t  residual_owner;   // logical device id in tp_group; adds residual and owns terminal
     uint8_t  flags;            // PLAN_VERIFY_REPLICAS = 0x1
     uint8_t  _pad[3];
 };

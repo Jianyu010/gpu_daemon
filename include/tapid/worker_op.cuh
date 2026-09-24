@@ -25,6 +25,7 @@
 #include "core/shared/buffer_types.cuh"
 #include "core/shared/auxiliary.cuh"      // ThreadLayout (block-parallel loop coordinates)
 #include "core/shared/data_substrate.cuh"
+#include "core/shared/parallel_plan.cuh"   // issue #187: installed TP plan (rank, residual owner)
 #include "tapid/registry.cuh"
 #include "tapid/stage_tiling.cuh"
 #include "tapid/tiling.cuh"
@@ -47,7 +48,7 @@ struct TileCtx {
     // Operand addresses are UNTYPED (issue #71). The body decides how to read them via the
     // typed accessors below; the wrapper only knows where the bytes are and what tag they
     // carry. Strides above stay in ELEMENTS — element/byte conversion lives in the substrate.
-    const void* in_[MAX_JOB_INPUTS];
+    const void* in_[MAX_GATHER_INPUTS];
     const void* wt_[MAX_JOB_WEIGHTS];
     void*    out_;
     // Zero-initialised TileCtx (`TileCtx ctx{}`, as the ABI probes build it) lands on F32 == 0,
@@ -58,14 +59,21 @@ struct TileCtx {
     DType out_dtype;
     BlockRef out_refs[MAX_DEVICES];
     DestRoute* route_out;
-    const DestRoute* route_in[MAX_JOB_INPUTS];
+    const DestRoute* route_in[MAX_GATHER_INPUTS];
     // Step 4.5 (#38): travelling TokenId sidecars — sources in, primary sink out.
     // emit_row copies token_in_[0][row] with the payload so identity travels the hop.
-    const TokenId* token_in_[MAX_JOB_INPUTS];
-    // Issue #187: logical device each input landed from (0xFFFFFFFF = local slab).
-    // A multi-input reduction orders its operands by this, not by arrival order,
-    // so every TP rank computes a bit-identical sum.
-    uint32_t in_src_dev_[MAX_JOB_INPUTS];
+    const TokenId* token_in_[MAX_GATHER_INPUTS];
+    // Issue #187: logical device each input originated from. BuildTileCtx resolves
+    // local slabs to the executing device id and recv-ring slabs to their sender id.
+    // A multi-input reduction orders operands by this, not arrival order, so every
+    // TP rank computes a bit-identical sum.
+    uint32_t in_src_dev_[MAX_GATHER_INPUTS];
+    // Issue #187: this device's place in the installed TP plan. A tensor-parallel
+    // body computes on its own weight shard; only the residual owner adds the
+    // residual into its partial, so the ordered sum of N partials carries it once.
+    uint32_t tp_degree_;       // 1 outside TP
+    uint32_t tp_rank_;         // rank within the TP group (0 outside TP)
+    bool     adds_residual_;   // true outside TP, and on the residual owner under TP
     TokenId* token_out_;
     uint8_t* valid;
     uint8_t  n_in;
@@ -109,9 +117,12 @@ struct TileCtx {
     // garbage with no signal at all (issue #71 T7). nullptr instead of a device assert:
     // bodies already null-check their operands, so the failure surfaces through the path
     // they have, at no cost on the hot path.
+    __device__ uint32_t tp_degree() const { return tp_degree_; }
+    __device__ uint32_t tp_rank() const { return tp_rank_; }
+    __device__ bool adds_residual() const { return adds_residual_; }
     __device__ uint32_t input_src_device(uint32_t i) const
     {
-        return (i < (uint32_t)MAX_JOB_INPUTS) ? in_src_dev_[i] : 0xFFFFFFFFu;
+        return (i < (uint32_t)MAX_GATHER_INPUTS) ? in_src_dev_[i] : 0xFFFFFFFFu;
     }
     __device__ const float* in(uint32_t i) const
     {
@@ -140,7 +151,7 @@ struct TileCtx {
     }
     __device__ DestRoute route(uint32_t in_idx, uint32_t row) const
     {
-        return (in_idx < (uint32_t)MAX_JOB_INPUTS && route_in[in_idx] != nullptr)
+        return (in_idx < (uint32_t)MAX_GATHER_INPUTS && route_in[in_idx] != nullptr)
                    ? route_in[in_idx][row]
                    : DestRoute{};
     }
@@ -426,7 +437,15 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.out_stride = j.output_stride;
     ctx.in_stride  = j.input_stride;
     ctx.weight_stride = j.weight_stride;
-    for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++)  ctx.in_[i] = j.in[i];
+    for (uint32_t i = 0; i < MAX_GATHER_INPUTS; i++) {
+        DataBlock* in_blk = (j.sb != nullptr && i < j.sb->n_input_blocks)
+                                ? j.sb->input_blocks[i] : nullptr;
+        ctx.in_[i] = (i < (uint32_t)MAX_JOB_INPUTS) ? j.in[i] : nullptr;
+        // TP4's extra operands stay in the scoreboard so Job remains within its
+        // frozen two-pointer ABI. The first two slots already mirror this table.
+        if (j.n_in > (uint8_t)MAX_JOB_INPUTS && in_blk != nullptr)
+            ctx.in_[i] = in_blk->matrix;
+    }
     for (uint32_t i = 0; i < MAX_JOB_WEIGHTS; i++) ctx.wt_[i] = j.wt[i];
     // Issue #71 step 4: the tags now come from the Job, which JobDecoder stamped from the
     // stage (activations) and the weight pool (weights). A zero-initialised Job -- what the
@@ -441,12 +460,16 @@ __device__ inline tapid::TileCtx BuildTileCtx(
         ctx.out_refs[i] = (j.sb != nullptr && i < j.sb->n_recv)
                               ? j.sb->recv_refs[i] : BlockRef{};
     }
-    for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) {
+    for (uint32_t i = 0; i < MAX_GATHER_INPUTS; i++) {
         DataBlock* in_blk = (j.sb != nullptr && i < j.sb->n_input_blocks)
                                 ? j.sb->input_blocks[i] : nullptr;
         ctx.route_in[i] = (in_blk != nullptr) ? in_blk->dest_route : nullptr;
         ctx.token_in_[i] = (in_blk != nullptr) ? in_blk->token_id : nullptr;   // #38
-        ctx.in_src_dev_[i] = (in_blk != nullptr) ? in_blk->recv_src_device : 0xFFFFFFFFu;
+        ctx.in_src_dev_[i] = (in_blk == nullptr)
+                                 ? 0xFFFFFFFFu
+                                 : (in_blk->recv_src_device == 0xFFFFFFFFu
+                                        ? d_config.self_device_id
+                                        : in_blk->recv_src_device);
     }
     ctx.out_        = j.output;
     ctx.route_out   = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->dest_route : nullptr;
@@ -457,6 +480,15 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.transpose_b = j.transpose_b;
     ctx.stage_idx   = j.stage_idx;
     ctx.device_id   = d_config.self_device_id;
+    {
+        const tapid::ps::ParallelPlan plan = tapid::ps::LoadPlan(&tapid::ps::g_plan_installed);
+        const bool tp = tapid::ps::IsTp(plan);
+        const uint32_t self = d_config.self_device_id;
+        ctx.tp_degree_ = tp ? (uint32_t)plan.tp_degree : 1u;
+        ctx.tp_rank_ = tp ? tapid::ps::PopcountDevices(
+                                (uint8_t)(plan.tp_group & ((1u << self) - 1u))) : 0u;
+        ctx.adds_residual_ = !tp || self == (uint32_t)plan.residual_owner;
+    }
     ctx.params      = params;   // issue #33: body-visible stage parameter words
     ctx.tl          = t;
     return ctx;

@@ -467,7 +467,8 @@ $(GRAPH_RUNTIME_TEST_TARGET): tests/ut/core/graph_runtime_test.cu \
 		$(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
-$(WORKEROP_TEST_TARGET): tests/ut/core/workerop_test.cu $(SRC_DIR)/core/shared/registries.cu $(MODELS_DIR)/workerop/common/expert_ffn.cu $(HEADERS) | $(BUILD_DIR)
+$(WORKEROP_TEST_TARGET): tests/ut/core/workerop_test.cu $(SRC_DIR)/core/shared/registries.cu \
+		$(SRC_DIR)/core/shared/parallel_strategies.cu $(MODELS_DIR)/workerop/common/expert_ffn.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 $(RUNTIME_SHAPE_TEST_TARGET): tests/ut/core/runtime_shape_test.cu $(HEADERS) | $(BUILD_DIR)

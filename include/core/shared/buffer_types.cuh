@@ -815,6 +815,12 @@ struct DataBlock {
     // the non-program path the installed PipelineDescriptor — never a per-block fallback.
     uint64_t request_id{0};
 
+    // Issue #187 (I3): host-stamped monotone feed sequence of a terminal-input
+    // block. Under TP every rank receives the same request with the same
+    // feed_seq, and each JobIssuer admits strictly feed_seq == next, so all
+    // ranks admit batches in one order. 0 on every non-terminal block.
+    uint64_t feed_seq{0};
+
     cuda::atomic<BufferStatus, cuda::thread_scope_system> status{B_STALED};
 };
 
@@ -1054,7 +1060,7 @@ struct ScoreBoard {
     DataBlock* input;  // to be cleaned when jobs are all finished
     DataBlock* output; // published by CleanupTail on the completing worker
     ReservedSet reserved_set{}; // Step 2: linear work-pool ownership ledger for a bound pipeline
-    DataBlock* input_blocks[MAX_JOB_INPUTS]{}; // GatherByKeyWindow source set; input is slot 0
+    DataBlock* input_blocks[MAX_GATHER_INPUTS]{}; // Whole-block gather; input is slot 0
     uint8_t n_input_blocks{0};
     DataBlock* recv_blocks[MAX_DEVICES]{};       // BulkByDevice destination table; output is slot 0
     // Step 4.5 (issues #30/#31): logical refs for the destination table so workers build

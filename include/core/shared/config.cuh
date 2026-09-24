@@ -196,6 +196,10 @@ static const size_t MAX_BLOCK_CLASS       = 128;
 // changes JobQueue slot layout → full rebuild.
 static const size_t MAX_JOB_INPUTS  = 2;
 static const size_t MAX_JOB_WEIGHTS = 3;
+// Whole-block collectives keep their source list in ScoreBoard, not Job. This
+// independent cap follows the launched-device capacity without changing the
+// fixed Job queue-slot ABI.
+static const size_t MAX_GATHER_INPUTS = MAX_DEVICES;
 // Scoreboard storage caps are independent ABI capacities. Active completion
 // groups come from each stage's tiling choice and are validated before use.
 static const size_t MAX_JOBS_PER_STAGE =
