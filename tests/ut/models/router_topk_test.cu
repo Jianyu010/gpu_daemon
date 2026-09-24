@@ -67,9 +67,23 @@ __global__ void RunRouterKernel(const float* h1, const float* nw, const float* r
     ctx.n_in = 1u;
     ctx.n_wt = 3u;
     ctx.tl = t;
-    tapid::WorkerBodyFn body = tapid::WorkerBodyFor(qwen35_122b::op::RouterTopk);
+    tapid::WorkerBodyFn body = WorkerBodyFor(qwen35_122b::op::RouterTopk);
     if (body == nullptr) { out[0] = -12345.0f; return; }
     body(ctx);
+}
+
+// Host-side slot writer mirroring the device WriteRouteSlot (bit-pattern store).
+static inline float host_uint_as_float(uint32_t u) {
+    float f; memcpy(&f, &u, sizeof(f)); return f;
+}
+static inline uint32_t host_float_as_uint(float f) {
+    uint32_t u; memcpy(&u, &f, sizeof(u)); return u;
+}
+static void WriteRouteSlotHost(float* row, uint32_t col, uint32_t expert, float w, uint8_t pi)
+{
+    row[col + ROUTED_SLOT_EXPERT] = host_uint_as_float(expert);
+    row[col + ROUTED_SLOT_WEIGHT] = w;
+    row[col + ROUTED_SLOT_PAYIDX] = host_uint_as_float((uint32_t)pi);
 }
 
 // CPU reference — mirrors the HF forward exactly (FP32).
@@ -121,20 +135,6 @@ static void ref_router(const float* h1, const float* nw, const float* rw,
         WriteRouteSlotHost(orow, RoutedSlotCol(pc, kSharedSlot), SHARED_EXPERT_ID, g, 0u);
         WriteRouteSlotHost(orow, RoutedSlotCol(pc, kResidualSlot), EXPERT_SELF, 1.0f, 1u);
     }
-}
-
-// Host-side slot writer mirroring the device WriteRouteSlot (bit-pattern store).
-static inline float host_uint_as_float(uint32_t u) {
-    float f; memcpy(&f, &u, sizeof(f)); return f;
-}
-static inline uint32_t host_float_as_uint(float f) {
-    uint32_t u; memcpy(&u, &f, sizeof(u)); return u;
-}
-static void WriteRouteSlotHost(float* row, uint32_t col, uint32_t expert, float w, uint8_t pi)
-{
-    row[col + ROUTED_SLOT_EXPERT] = host_uint_as_float(expert);
-    row[col + ROUTED_SLOT_WEIGHT] = w;
-    row[col + ROUTED_SLOT_PAYIDX] = host_uint_as_float((uint32_t)pi);
 }
 
 static bool test_router_topk(uint32_t rows) {
@@ -202,7 +202,7 @@ int main() {
     if (n == 0) { printf("router_topk_test: NO GPU\n"); return 0; }
     cudaSetDevice(0);
     if (!tapid::InitRegistries()) { printf("InitRegistries failed\n"); return 1; }
-    if (tapid::WorkerBodyFor(qwen35_122b::op::RouterTopk) == nullptr) {
+    if (WorkerBodyFor(qwen35_122b::op::RouterTopk) == nullptr) {
         printf("router_topk body not registered\n"); return 1;
     }
     test_router_topk(16);
