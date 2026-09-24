@@ -82,9 +82,9 @@
 3. **TP 的 `core_tp_sum` 走 ScoreBoard 整块 gather 表。**
    - `Job.in` 固定为两个指针且 `sizeof(Job) <= 128`；TP4 的额外输入通过 `ScoreBoard.input_blocks[MAX_GATHER_INPUTS]` 解析，不扩大 Job ABI。
    - `MAX_GATHER_INPUTS = MAX_DEVICES`，ValidatePlan 会拒绝超过设备/表容量的 TP degree。ordered sum 仍按来源 logical device id 升序执行。
-4. **终点**：目前**每个 TP rank 都发布 terminal**。
-   - host 的 `ResultStore` 按 `SetReplicaPolicy(copies, owner, verify)` 收齐 N 份，打开 VERIFY 时逐位比对，返回 owner 那份。
-   - spec 说的"非 owner 的 rank 在 device 侧直接丢弃"推迟到性能阶段。
+4. **终点**：发布数量由 `PLAN_VERIFY_REPLICAS` 控制。
+   - 默认只有 `residual_owner`（TP group 中的 logical device id）发布 terminal；其他 rank 在 device 侧直接释放。
+   - 打开 VERIFY 时每个 TP rank 都发布；host 的 `ResultStore` 收齐 N 份、逐位比对，再返回 owner 那份。
 5. **在途配额**只统计从 `POOL_TERMINAL` 准入的 batch，在该卡的 terminal 输出完成时由 CleanupTail 归还。
    - 这对 TP、EP、AFD 都成立，因为它们的 terminal 都在发起卡上。
    - PP 的 terminal 在最后一张卡上，所以 PP 不要设 quota；ValidatePlan 目前没有拦这一点，可以补上。
