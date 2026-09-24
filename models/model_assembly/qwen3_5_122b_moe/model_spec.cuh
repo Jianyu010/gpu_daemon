@@ -16,9 +16,8 @@
 // moe_intermediate 1024, shared_expert_intermediate 1024.
 // ====================================================================
 
-#include "core/shared/config.cuh"
-#include "core/shared/buffer_types.cuh"
-#include "core/shared/routed_carrier.cuh"
+#include "tapid/sop.cuh"
+#include "tapid/routed_carrier.cuh"
 
 namespace qwen35_122b {
 
