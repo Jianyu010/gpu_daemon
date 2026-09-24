@@ -10,7 +10,7 @@
 ## 0. 一句话状态
 
 - **#187**：共用前置已完成——S1 启动期池参数、S2 并行策略模块与 `load_model(deployment=)`、S3 加载期 lowering 与 core 通讯 SOP。其中 S3 在 4-GPU 全量 gate 上验证过，由部署计划自动插入的 PP 路径与单卡输出**逐位相同**。
-  - S4（TP 的准入顺序、在途配额、多副本取回、TileCtx 的 TP 信息）和 S5a（只有 residual owner 加 residual）已写完并能编译，**但还没有在 GPU 上验证**；G1.0 回归已在 gpu_node 排队，见 §2。
+  - S4（TP 的准入顺序、在途配额、多副本取回、TileCtx 的 TP 信息）和 S5a（只有 residual owner 加 residual）已写完。`deployment=None` 时的 G1.0 回归已通过（逐位相同）；**TP 路径本身还没有在 GPU 上跑过**，因为缺模型侧的变体，见 §4。
   - 剩余：S5 的其余部分（27B 的 TP 变体、按 rank 切分的 loader、逐卡绑定权重、在 pipeline 上打标记、TP 检查脚本），以及 G1.1–G1.5。
 - **#188**：分支停在 `4f102fc`。E1–E4 已验收；C-EP2 只验证过编译，回归还没跑；C-EP3 及之后还没开始。
 
@@ -32,8 +32,8 @@
 | `c735f5d` `648f745` `d7882e2` | S1 启动期池参数 | ✅ gates + G1.0 逐位相同 |
 | `9b7671c` `29430e9` `abd783c` | S2 并行策略模块 + ParallelPlan + Deployment/load_model | ✅ runtime_api 23/0 + G1.0；S3 的全量 gate 覆盖了它 |
 | `1f0d361` `4920335` `5159d74` `3fe63eb` | S3 LowerProgram + 计划传输 + core 通讯 SOP | ✅ 全量 4-GPU gate；PP 输出逐位相同 |
-| `bea3af3` | S4 准入顺序 / 在途配额 / 多副本取回 / TileCtx 的 TP 信息 | ⚠️ 只做了单元测试和编译 |
-| `69ed7e3` | S5a 只有 residual owner 加 residual | ⚠️ 只做了编译 |
+| `bea3af3` | S4 准入顺序 / 在途配额 / 多副本取回 / TileCtx 的 TP 信息 | ✅ 单元测试 31/0；G1.0 逐位相同；⚠️ TP 路径本身和全量 gate 还没跑 |
+| `69ed7e3` | S5a 只有 residual owner 加 residual | ✅ G1.0 逐位相同（与 S4 同一次运行） |
 | `390aa2b` | 进度记录 | — |
 
 **gpu_node 上的 worktree**：
@@ -51,7 +51,7 @@
 |---|---|---|
 | `/data/ljy/worktrees/mc-tp-s3-run.log` | S3 全量 gate + G1.0 + PP 检查 | 已跑完。sop 那 1 个失败（H1 里过时的字面量）已修，见下一行 |
 | `/data/ljy/worktrees/mc-tp-s3b-run.log` | S3 修复后重跑 sop 和 sop_unsupported | ✅ 都是 43/0 |
-| `/data/ljy/worktrees/mc-tp-s4-g10-run.log` | S4+S5a 的 G1.0 回归（`deployment=None` 要求逐位相同） | **交接时仍在排队**。接手后先看它：结果应为 `correct: true`，并且 rel_rms 与基线相同（0.003905662999636448） |
+| `/data/ljy/worktrees/mc-tp-s4-g10-run.log` | S4+S5a 的 G1.0 回归（`deployment=None` 要求逐位相同） | ✅ `rel_rms 0.003905662999636448`，`rel_rms_identity_ok True`，delta 0.0。S4 之后**还没跑全量 gate**，接手后先补一次 |
 
 ---
 
