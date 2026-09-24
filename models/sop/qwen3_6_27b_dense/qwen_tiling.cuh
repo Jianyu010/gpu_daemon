@@ -95,6 +95,21 @@ __host__ __device__ inline bool GdnGateNormTiling(
     return ReductionTiling(q, qwen27b::kLinValueHeadDim, out);
 }
 
+// LmHead: tile_cols = 2 makes each column job one vocab chunk's partial slot
+// (col_beg/2 -> chunk id, fused in the body). The row rule matches D1Tiling so
+// row tiles stay <= kListGroupCap and every row of a chunk shares one job's
+// weight pass.
+__host__ __device__ inline bool LmHeadTiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    if (out == nullptr || q.cols == 0u || q.shape != StageShape::Uniform)
+        return false;
+    const uint32_t tile_rows = q.rows == 0u
+        ? 1u : tapid::CeilDivU32(q.rows, tapid::capacity::kListGroupCap);
+    *out = tapid::TileChoice{tile_rows, 2u};
+    return true;
+}
+
 __host__ __device__ inline bool QkNormTiling(
     const tapid::TileQuery& q, tapid::TileChoice* out)
 {

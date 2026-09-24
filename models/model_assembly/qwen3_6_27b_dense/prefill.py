@@ -226,8 +226,13 @@ def layout_gdn_projections(qkv, z, b, a, conv) -> dict[str, object]:
     }
 
 
-def production_pipeline(abi, *, include_final_norm: bool = True):
-    """Build the folded production-width 64-layer text-prefill program."""
+def production_pipeline(abi, *, include_final_norm: bool = True,
+                        output_head: bool = False):
+    """Build the folded production-width 64-layer text-prefill program.
+
+    output_head=True ends the program on the 3-stage head SOP (final norm,
+    chunked lm_head, argmax) instead of the bare final-norm node.
+    """
 
     from tapid.bench.pipeline import Node, Pipeline, Repeat
 
@@ -247,7 +252,8 @@ def production_pipeline(abi, *, include_final_norm: bool = True):
         nodes.extend((Node(mixer, layer, marks=TP_PARTIAL_MARK),
                       Node("qwen27b_mlp", layer, marks=TP_PARTIAL_MARK)))
     if include_final_norm:
-        nodes.append(Node("qwen27b_final_norm", 63))
+        nodes.append(Node(
+            "qwen27b_head" if output_head else "qwen27b_final_norm", 63))
     return Pipeline(nodes, abi)
 
 
