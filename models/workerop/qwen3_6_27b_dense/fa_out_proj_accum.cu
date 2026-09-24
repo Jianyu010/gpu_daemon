@@ -55,6 +55,9 @@ __device__ bool FaOutProjAccumMicroBody(tapid::TileCtx& ctx)
     const uint32_t N = ctx.N;   // hidden
     const tapid::RuntimeInput input(ctx.in_[0], ctx.in_dtype);
     const tapid::RuntimeInput residual(ctx.in_[1], ctx.in_dtype);
+    // Issue #187: under TP only the residual owner adds the residual; the other
+    // ranks emit a pure partial so the ordered sum carries it exactly once.
+    const bool add_res = ctx.adds_residual();
     const tapid::RuntimeInput w_out(ctx.wt_[0], ctx.weight_dtype(0));
     const tapid::RuntimeOutput output(ctx.out_, ctx.out_dtype);
     const uint32_t residual_stride = ctx.in_stride;
@@ -74,7 +77,7 @@ __device__ bool FaOutProjAccumMicroBody(tapid::TileCtx& ctx)
             [&](uint32_t r, float a) {
                 const uint64_t gr = s.row_beg + r;
                 output[gr * ctx.out_stride + s.col] =
-                    a + residual[gr * residual_stride + s.col];
+                    a + (add_res ? residual[gr * residual_stride + s.col] : 0.f);
             });
     }
 
@@ -298,7 +301,7 @@ __device__ bool FaOutProjAccumMicroBody(tapid::TileCtx& ctx)
             uint32_t gc = col_beg + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c;
             if (gc >= col_end) continue;
             output[(uint64_t)gr * ctx.out_stride + gc] =
-                acc[r][c] + residual[(uint64_t)gr * residual_stride + gc];
+                acc[r][c] + (add_res ? residual[(uint64_t)gr * residual_stride + gc] : 0.f);
         }
     }
     return true;

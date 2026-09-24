@@ -91,6 +91,9 @@ __device__ bool DownAccumMicroBody(tapid::TileCtx& ctx)
     const tapid::RuntimeInput H(ctx.in_[0], ctx.in_dtype);
     const tapid::RuntimeInput Wd(ctx.wt_[0], ctx.weight_dtype(0));
     const tapid::RuntimeInput res(ctx.in_[1], ctx.in_dtype);
+    // Issue #187: under TP only the residual owner adds the residual; the other
+    // ranks emit a pure partial so the ordered sum carries it exactly once.
+    const bool add_res = ctx.adds_residual();
     const tapid::RuntimeOutput Y(ctx.out_, ctx.out_dtype);
     const uint32_t K = ctx.K;
     const ThreadLayout& t = ctx.tl;
@@ -110,7 +113,7 @@ __device__ bool DownAccumMicroBody(tapid::TileCtx& ctx)
         if (!s.active) return true;
         auto emit = [&](uint32_t r, float a) {
             const uint64_t i = (uint64_t)(s.row_beg + r) * ctx.out_stride + s.col;
-            Y[i] = a + res[i];
+            Y[i] = a + (add_res ? res[i] : 0.f);
         };
         return tapid::ThinGemmColumnTagged(
             H.raw_as<float>(), ctx.in_stride, s.row_beg, s.rows,
@@ -339,7 +342,7 @@ __device__ bool DownAccumMicroBody(tapid::TileCtx& ctx)
             if (global_col >= ctx.col_end) continue;
             const uint64_t out_idx = (uint64_t)global_row * ctx.out_stride + global_col;
             Y[out_idx] =
-                acc[r][c] + res[(uint64_t)global_row * ctx.out_stride + global_col];
+                acc[r][c] + (add_res ? res[(uint64_t)global_row * ctx.out_stride + global_col] : 0.f);
         }
     }
     return true;
