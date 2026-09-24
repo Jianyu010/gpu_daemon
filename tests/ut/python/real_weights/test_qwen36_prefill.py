@@ -517,15 +517,17 @@ def test_head_sop_stages_the_norm_lm_head_and_argmax():
     assert "(BlockClass)" not in source
 
 
-def test_lm_head_body_chunks_vocab_and_fuses_local_argmax():
+def test_lm_head_body_splits_sub_blocks_and_fuses_local_argmax():
     source = LM_HEAD_SOURCE.read_text(encoding="utf-8")
     assert "qwen27b::op::LmHead" in source
     assert "qwen27b::desc::LmHead" in source
-    assert "qwen27b::kLmHeadChunks" in source
-    assert "qwen27b::kVocab" in source
+    assert "qwen27b::kLmHeadSubBlocks" in source
+    assert "qwen27b::kLmHeadSubBlock" in source
+    assert "ThinGemmEligible" in source
+    assert "atomicMax" in source
 
 
-def test_argmax_reduce_body_reads_chunk_partials():
+def test_argmax_reduce_body_reads_sub_block_partials():
     source = ARGMAX_SOURCE.read_text(encoding="utf-8")
     assert "qwen27b::op::Argmax" in source
     assert "qwen27b::desc::Argmax" in source

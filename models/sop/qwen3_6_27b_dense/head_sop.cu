@@ -1,5 +1,5 @@
 // Qwen3.6-27B output head: the 64-layer tail as one SOP.
-//   RmsNorm(x) -> LmHead(W_lm, vocab-chunked, fused local argmax) -> Argmax
+//   RmsNorm(x) -> LmHead(W_lm, sub-blocked, fused local argmax) -> Argmax
 // Stage 0 matches the final_norm SOP's single stage; the head SOP is the
 // production tail node.
 
@@ -34,8 +34,9 @@ constexpr SOP MakeHeadSop()
         0u, qwen27b::kHidden, qwen27b::kHidden,
         tapid::PackDenseWeightRoles(qwen27b::role::GdnNormScale)}};
 
-    // Chunked lm_head: output [rows, kLmHeadPartialCols], chunk c's
-    // (max, argmax) partial at columns 2c/2c+1. tile_m = 0: dynamic rows.
+    // Sub-blocked lm_head: output [rows, kLmHeadPartialCols], weight
+    // sub-block s's (max, argmax) partial at columns 2s/2s+1.
+    // tile_m = 0: dynamic rows.
     s.stage[1].func = qwen27b::op::LmHead;
     s.stage[1].shape = StageShape::Uniform;
     s.stage[1].dep = StageDependency::RowStripe;

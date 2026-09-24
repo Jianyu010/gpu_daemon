@@ -1,10 +1,10 @@
 // models/workerop/qwen3_6_27b_dense/argmax_reduce.cu
 //
-// ArgmaxReduce WorkerOP: reduces the LmHead chunk partials row to the final
-// (max logit, token id) pair.
+// ArgmaxReduce WorkerOP: reduces the LmHead sub-block partials row to the
+// final (max logit, token id) pair.
 //
-// Input  [rows, kLmHeadPartialCols]: per-chunk (max, argmax) pairs written by
-//        the LmHead stage, chunk c at columns 2c/2c+1.
+// Input  [rows, kLmHeadPartialCols]: per-sub-block (max, argmax) pairs
+//        written by the LmHead stage, sub-block s at columns 2s/2s+1.
 // Output [rows, 2]: (max, token id).
 //
 // GemmLike: K = tile_k = kLmHeadPartialCols is the read width, N = tile_n = 2

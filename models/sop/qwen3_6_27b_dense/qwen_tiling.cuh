@@ -95,18 +95,31 @@ __host__ __device__ inline bool GdnGateNormTiling(
     return ReductionTiling(q, qwen27b::kLinValueHeadDim, out);
 }
 
-// LmHead: tile_cols = 2 makes each column job one vocab chunk's partial slot
-// (col_beg/2 -> chunk id, fused in the body). The row rule matches D1Tiling so
-// row tiles stay <= kListGroupCap and every row of a chunk shares one job's
-// weight pass.
+// LmHead: output column pair 2s/2s+1 carries weight sub-block s's fused
+// (max, argmax), so a job's column span is 2x its sub-block count. Rows that
+// fit the thin per-column kernel (<= 32 at 128 columns) take one row tile and
+// one sub-block per job (kLmHeadSubBlocks jobs); larger rows take the staged
+// 128-row tile with the per-job sub-block span widened just enough to keep
+// the stage's job count inside kMaxJobsPerStage.
 __host__ __device__ inline bool LmHeadTiling(
     const tapid::TileQuery& q, tapid::TileChoice* out)
 {
     if (out == nullptr || q.cols == 0u || q.shape != StageShape::Uniform)
         return false;
-    const uint32_t tile_rows = q.rows == 0u
-        ? 1u : tapid::CeilDivU32(q.rows, tapid::capacity::kListGroupCap);
-    *out = tapid::TileChoice{tile_rows, 2u};
+    if (q.rows != 0u && q.rows <= 32u) {
+        *out = tapid::TileChoice{q.rows, 2u};
+        return true;
+    }
+    const uint32_t tile_rows = q.rows == 0u ? 1u
+        : (q.rows < 128u ? q.rows : 128u);
+    const uint32_t row_tiles = tapid::CeilDivU32(q.rows, tile_rows);
+    uint32_t col_jobs = tapid::capacity::kMaxJobsPerStage /
+                        (row_tiles == 0u ? 1u : row_tiles);
+    if (col_jobs > qwen27b::kLmHeadSubBlocks)
+        col_jobs = qwen27b::kLmHeadSubBlocks;
+    if (col_jobs == 0u) col_jobs = 1u;
+    const uint32_t span = tapid::CeilDivU32(qwen27b::kLmHeadSubBlocks, col_jobs);
+    *out = tapid::TileChoice{tile_rows, 2u * span};
     return true;
 }
 

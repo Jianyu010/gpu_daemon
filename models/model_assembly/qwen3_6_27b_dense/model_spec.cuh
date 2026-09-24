@@ -69,15 +69,14 @@ inline constexpr uint32_t kHidden          = 5120;
 inline constexpr uint32_t kIntermediate    = 17408;   // dense MLP, no experts
 inline constexpr uint32_t kNumLayers       = 64;
 inline constexpr uint32_t kVocab           = 248320;
-// LM head vocab chunking: logits [rows, 248320] never fit a stage carrier
-// (TOKEN_COL_CAP=17408), so each LmHead job covers one chunk and fuses the
-// chunk-local (max, argmax) into 2 output columns; Argmax reduces the 2C cols.
-inline constexpr uint32_t kLmHeadChunk       = 17408;
-inline constexpr uint32_t kLmHeadChunks      = 15;   // 14 full chunks + a 4608-wide tail
-inline constexpr uint32_t kLmHeadPartialCols = 2 * kLmHeadChunks;
-static_assert((uint64_t)(kLmHeadChunks - 1u) * kLmHeadChunk < kVocab &&
-              (uint64_t)kLmHeadChunks * kLmHeadChunk >= kVocab,
-              "LmHead chunking must cover kVocab with the tail chunk nonempty");
+// LM head partials: logits [rows, 248320] never fit a stage carrier
+// (TOKEN_COL_CAP=17408), so LmHead fuses weight sub-block s's (max, argmax)
+// into output columns 2s/2s+1 and Argmax reduces the 2S columns.
+inline constexpr uint32_t kLmHeadSubBlock    = 128;
+inline constexpr uint32_t kLmHeadSubBlocks   = kVocab / kLmHeadSubBlock;
+inline constexpr uint32_t kLmHeadPartialCols = 2 * kLmHeadSubBlocks;
+static_assert((uint64_t)kLmHeadSubBlocks * kLmHeadSubBlock == kVocab,
+              "the vocab must split into exact kLmHeadSubBlock columns");
 
 // Full attention (16 of 64 layers)
 inline constexpr uint32_t kNumQHeads       = 24;
@@ -271,10 +270,11 @@ inline constexpr tapid::KernelDescriptor EmbedLookup{
     StageShape::Uniform, 0u, 128u, 0u, 0u};
 
 // LM head: [rows, 5120] x [5120, 248320]. Logits are never a stage carrier
-// (248320 > TOKEN_COL_CAP), so each job computes one vocab chunk
-// (kLmHeadChunk, col_beg/2 -> chunk id) and fuses the chunk-local
-// (max, argmax) into its 2 output columns. The weight column range is the
-// body's own mapping, not the DimRule output width — hence OpDefined.
+// (248320 > TOKEN_COL_CAP), so a job's output columns [2s, 2s+2j) are the
+// slots of its j weight sub-blocks (kLmHeadSubBlock columns each) and the
+// body fuses each sub-block's (max, argmax) into its 2 columns. The weight
+// column range is the body's own mapping, not the DimRule output width —
+// hence OpDefined.
 inline constexpr tapid::KernelDescriptor LmHead{
     1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
