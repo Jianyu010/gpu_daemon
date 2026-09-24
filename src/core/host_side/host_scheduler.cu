@@ -866,7 +866,7 @@ HostCommandResult HostScheduler::set_program(
             next_feed_seq_ = 0u;
         }
         result_store_.SetReplicaPolicy(
-            tapid::ps::IsTp(normalized) ? (uint32_t)normalized.tp_degree : 1u,
+            tapid::ps::ResultCopiesForPlan(normalized),
             (uint32_t)normalized.residual_owner,
             (normalized.flags & tapid::ps::PLAN_VERIFY_REPLICAS) != 0u);
         for (int i = 0; i < (int)active_device_count_; i++) {

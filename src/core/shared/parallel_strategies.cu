@@ -31,6 +31,14 @@ ValidateResult ValidatePlan(const ParallelPlan& plan, const LaunchCaps& caps,
         return r;
     }
 
+    // residual_owner is a logical device id (the device compared by
+    // PublishTerminal), so it must name one of this TP group's set bits.
+    if (IsTp(p) && ((uint32_t)p.residual_owner >= (uint32_t)MAX_DEVICES ||
+                    ((uint32_t)p.tp_group & (1u << (uint32_t)p.residual_owner)) == 0u)) {
+        r.err = ValidateErr::TpOwnerOutOfGroup;
+        return r;
+    }
+
     // tp_degree and pp_stages must agree with their masks' population counts.
     if (IsTp(p) && PopcountDevices(p.tp_group) != (uint32_t)p.tp_degree) {
         r.err = ValidateErr::TpDegreeMismatch;

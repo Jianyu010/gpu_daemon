@@ -222,6 +222,14 @@ void TestValidateAndMasks()
     q = Tp2();
     q.tp_group = 0x4u | 0x1u;
     Check("validate: group outside launched devices", ValidatePlan(q, caps, 4u).err == ValidateErr::TpGroupOutOfRange);
+    q = Tp2();
+    q.tp_group = 0xAu;  // logical devices 1 and 3; owner 0 is not a TP rank.
+    q.residual_owner = 0u;
+    Check("validate: TP residual owner must belong to group",
+          ValidatePlan(q, LaunchCaps{4u, 16u, 4u}, 4u).err == ValidateErr::TpOwnerOutOfGroup);
+    q.residual_owner = 3u;
+    Check("validate: noncontiguous TP group accepts its owner",
+          ValidatePlan(q, LaunchCaps{4u, 16u, 4u}, 4u).err == ValidateErr::Ok);
     LaunchCaps caps4{4u, 16u, 4u};
     q = Tp4();
     Check("validate: tp4 accepted with the N-way gather table",
@@ -256,6 +264,20 @@ void TestValidateAndMasks()
           PublishTerminal(Tp2(), 0u) && !PublishTerminal(Tp2(), 1u));
 }
 
+void TestResultCopies()
+{
+    ParallelPlan p = Tp2();
+    Check("result copies: TP without replica verification expects owner only",
+          ResultCopiesForPlan(p) == 1u);
+    p.flags |= PLAN_VERIFY_REPLICAS;
+    Check("result copies: TP replica verification expects every rank",
+          ResultCopiesForPlan(p) == 2u);
+    p = MakeDefaultPlan();
+    p.flags |= PLAN_VERIFY_REPLICAS;
+    Check("result copies: non-TP expects one result",
+          ResultCopiesForPlan(p) == 1u);
+}
+
 }  // namespace
 
 REGISTER_SOP_VARIANT(ps_test_a2, kA, 2, kA2);
@@ -275,6 +297,7 @@ int main()
     TestPp2();
     TestRejects();
     TestValidateAndMasks();
+    TestResultCopies();
     printf("parallel_strategies_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

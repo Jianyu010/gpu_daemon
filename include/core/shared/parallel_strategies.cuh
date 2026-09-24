@@ -93,6 +93,16 @@ __host__ __device__ inline bool PublishTerminal(const ParallelPlan& p, uint32_t 
     return true;
 }
 
+// Number of terminal publications the host must collect before returning a
+// request. Without replica verification, only the residual owner publishes;
+// with verification, every TP rank publishes for comparison.
+__host__ __device__ inline uint32_t ResultCopiesForPlan(const ParallelPlan& p)
+{
+    return IsTp(p) && (p.flags & PLAN_VERIFY_REPLICAS) != 0u
+        ? (uint32_t)p.tp_degree
+        : 1u;
+}
+
 // EntryAdmit (§5): under TP a batch is admitted ONLY when its feed_seq equals
 // next_seq (strict), not the minimum present. Returns true when the candidate
 // is admissible given the plan and the current next sequence.
@@ -175,6 +185,7 @@ enum class ValidateErr : uint8_t {
     PpStagesMismatch,
     PoolInsufficient,
     TpDegreeUnsupported,   // tp_degree exceeds the whole-block gather capacity
+    TpOwnerOutOfGroup,
 };
 struct ValidateResult {
     ValidateErr err;
