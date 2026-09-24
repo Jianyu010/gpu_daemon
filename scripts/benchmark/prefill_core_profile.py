@@ -405,6 +405,7 @@ def run(args) -> list[dict]:
                         "mode": "head_argmax",
                         "argmax_match": argmax_match,
                         "argmax_last_token": int(argmax_ids[-1]),
+                        **metrics,
                     }
                     if args.output_head
                     else _correctness_report(
