@@ -1112,6 +1112,14 @@ struct ScoreBoard {
     // Local Tier-1 fanout keeps device_id == self; remote entries carry the peer id.
     BlockRef recv_refs[MAX_DEVICES]{};
     uint32_t n_recv{0};
+    // C-EP2: per-destination row counts for BulkByDevice fan-out. A dispatch body
+    // writes the exact row count it emitted to destination d via TileCtx::set_dest_rows;
+    // CleanupTail then stamps that count onto each destination's token_row_n instead of
+    // the uniform final_rows. DEST_ROWS_UNSET marks a destination whose body wrote no
+    // count (a non-EP BulkByDevice SOP) — those fall back to final_rows. A real 0 is a
+    // valid count (a destination that receives no rows still publishes, G2.3).
+    uint32_t dest_rows[MAX_DEVICES]{};
+    static constexpr uint32_t DEST_ROWS_UNSET = 0xFFFFFFFFu;
     volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
 

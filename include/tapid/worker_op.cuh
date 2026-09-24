@@ -76,6 +76,9 @@ struct TileCtx {
     bool     adds_residual_;   // true outside TP, and on the residual owner under TP
     TokenId* token_out_;
     uint8_t* valid;
+    // C-EP2: per-destination BulkByDevice row-count sink (sb->dest_rows). A dispatch
+    // body writes its emitted counts per destination here; CleanupTail reads them.
+    uint32_t* dest_rows;
     uint8_t  n_in;
     uint8_t  n_wt;
     uint8_t  transpose_b;
@@ -136,6 +139,11 @@ struct TileCtx {
     __device__ float* out() const
     {
         return (out_dtype == DType::F32) ? static_cast<float*>(out_) : nullptr;
+    }
+    // C-EP2: record how many rows this body emitted to destination `dev`.
+    __device__ void set_dest_rows(uint32_t dev, uint32_t n) const
+    {
+        if (dest_rows != nullptr && dev < (uint32_t)MAX_DEVICES) dest_rows[dev] = n;
     }
     __device__ BlockRef out_ref_for_device(uint32_t dev) const
     {
@@ -475,6 +483,7 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.route_out   = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->dest_route : nullptr;
     ctx.token_out_  = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->token_id : nullptr;
     ctx.valid       = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->valid : nullptr;
+    ctx.dest_rows   = (j.sb != nullptr) ? j.sb->dest_rows : nullptr;
     ctx.n_in        = j.n_in;
     ctx.n_wt        = j.n_wt;
     ctx.transpose_b = j.transpose_b;
