@@ -27,6 +27,8 @@ constexpr BlockClass RouteToDev0   = (BlockClass)28;  // zig-zag return: all row
 constexpr BlockClass RouteFan01    = (BlockClass)29;  // T3 fan-out k=2: dev0 + dev1
 constexpr BlockClass DevTag        = (BlockClass)30;  // device-distinct path tag stage
 constexpr BlockClass CombineSeq    = (BlockClass)31;  // #34 per-sequence ReadyEmit combine
+constexpr BlockClass RoutePrefixTwoKind = (BlockClass)33; // C-EP2: remote destination gets 2 rows
+constexpr BlockClass RouteZeroRowsKind  = (BlockClass)34; // C-EP2: remote destination gets 0 rows
 
 constexpr FuncType StageAffine     = (FuncType)10;
 constexpr FuncType SlowIdentity    = (FuncType)11;
@@ -37,6 +39,8 @@ constexpr FuncType SumCombineBySeq = (FuncType)15;
 constexpr FuncType RouteByMask     = (FuncType)16;
 constexpr FuncType AccumulateByRoute = (FuncType)17;  // #34 window-consume body
 constexpr FuncType EmitCohort        = (FuncType)18;  // #34 cohort-emit body
+constexpr FuncType RoutePrefixTwoFunc = (FuncType)19;  // C-EP2 row-count regression
+constexpr FuncType RouteZeroRowsFunc  = (FuncType)20;  // C-EP2 zero-row regression
 }  // namespace step45_ids
 
 // ---------------- WorkerOP bodies ----------------
@@ -134,6 +138,30 @@ __device__ bool RouteByMaskBody(tapid::TileCtx& ctx) {
             ctx.emit_row(ctx.out_ref_for_device(d), row, route, k_branches);
         }
     }
+    return true;
+}
+
+// C-EP2 regression bodies. The route destination is the remote device 1. The
+// emitted rows are a prefix, so the receiver's dense active rectangle is easy
+// to validate through the ordinary terminal result path.
+__device__ bool RoutePrefixTwoRowsBody(tapid::TileCtx& ctx) {
+    constexpr uint32_t kEmittedRows = 2u;
+    if (ctx.tl.linear_id == 0u && ctx.row_beg == 0u) ctx.set_dest_rows(1u, kEmittedRows);
+    const uint32_t nr = ctx.row_end - ctx.row_beg;
+    for (uint32_t k = ctx.tl.linear_id; k < nr; k += ctx.tl.stride) {
+        const uint32_t row = ctx.row_beg + k;
+        if (row >= kEmittedRows) continue;
+        DestRoute route{};
+        route.batch_id = row;
+        route.expert_id = 1u;
+        route.dest.device_id = 1u;
+        ctx.emit_row(ctx.out_ref_for_device(1u), row, route);
+    }
+    return true;
+}
+
+__device__ bool RouteZeroRowsBody(tapid::TileCtx& ctx) {
+    if (ctx.tl.linear_id == 0u && ctx.row_beg == 0u) ctx.set_dest_rows(1u, 0u);
     return true;
 }
 
@@ -301,6 +329,14 @@ SOP BulkRouteMask(uint32_t device_mask) {
     return s;
 }
 
+SOP BulkRouteRowsToDev1(FuncType f) {
+    SOP s = Single(f, StageDependency::RowStripe);
+    s.fanout = FanoutRule::BulkByDevice;
+    s.combine_rule.expected_static = 1;
+    s.stage[0].params.gemm.split_k = 1u << 1;
+    return s;
+}
+
 SOP Recombine() {
     SOP s = Single(step45_ids::SumCombineBySeq, StageDependency::RowStripe);
     s.fetch = FetchRule::GatherByKeyWindow;      // whole-window fixed-count (5a default)
@@ -338,6 +374,8 @@ const SOP SOP_OUTPUT         = Single(step45_ids::StageAffine, StageDependency::
 const SOP SOP_ROUTE_TO_DEV1  = BulkRouteMask(1u << 1);
 const SOP SOP_ROUTE_TO_DEV0  = BulkRouteMask(1u << 0);
 const SOP SOP_ROUTE_FAN01    = BulkRouteMask((1u << 0) | (1u << 1));
+const SOP SOP_ROUTE_PREFIX_TWO = BulkRouteRowsToDev1(step45_ids::RoutePrefixTwoFunc);
+const SOP SOP_ROUTE_ZERO_ROWS  = BulkRouteRowsToDev1(step45_ids::RouteZeroRowsFunc);
 const SOP SOP_DEV_TAG        = Single(step45_ids::DeviceTag, StageDependency::RowStripe);
 const SOP SOP_COMBINE_SEQ    = RecombinePerSeq();
 const SOP SOP_SLOW_DEV1      = SlowDev1StageSop();
@@ -354,6 +392,8 @@ REGISTER_SOP(step45_output,         step45_ids::Output,        SOP_OUTPUT);
 REGISTER_SOP(step45_route_to_dev1,  step45_ids::RouteToDev1,   SOP_ROUTE_TO_DEV1);
 REGISTER_SOP(step45_route_to_dev0,  step45_ids::RouteToDev0,   SOP_ROUTE_TO_DEV0);
 REGISTER_SOP(step45_route_fan01,    step45_ids::RouteFan01,    SOP_ROUTE_FAN01);
+REGISTER_SOP(step45_route_prefix_two, step45_ids::RoutePrefixTwoKind, SOP_ROUTE_PREFIX_TWO);
+REGISTER_SOP(step45_route_zero_rows,  step45_ids::RouteZeroRowsKind,  SOP_ROUTE_ZERO_ROWS);
 REGISTER_SOP(step45_dev_tag,        step45_ids::DevTag,        SOP_DEV_TAG);
 REGISTER_SOP(step45_combine_seq,    step45_ids::CombineSeq,    SOP_COMBINE_SEQ);
 REGISTER_SOP(step45_slow_dev1,      (BlockClass)32,            SOP_SLOW_DEV1);
@@ -365,5 +405,7 @@ REGISTER_WORKER_OP(step45_regroup_local,  step45_ids::RegroupLocal,    RegroupLo
 REGISTER_WORKER_OP(step45_device_tag,     step45_ids::DeviceTag,       DeviceTagBody,       UNARY_ROW);
 REGISTER_WORKER_OP(step45_sum_combine,    step45_ids::SumCombineBySeq, SumCombineBySeqBody, BINARY_ROW);
 REGISTER_WORKER_OP(step45_route_by_mask,  step45_ids::RouteByMask,     RouteByMaskBody,     UNARY_ROW);
+REGISTER_WORKER_OP(step45_route_prefix_two, step45_ids::RoutePrefixTwoFunc, RoutePrefixTwoRowsBody, UNARY_ROW);
+REGISTER_WORKER_OP(step45_route_zero_rows,  step45_ids::RouteZeroRowsFunc,  RouteZeroRowsBody, UNARY_ROW);
 REGISTER_WORKER_OP(step45_accum_by_route, step45_ids::AccumulateByRoute, AccumulateByRouteBody, UNARY_ROW);
 REGISTER_WORKER_OP(step45_emit_cohort,    step45_ids::EmitCohort,      EmitCohortBody,      UNARY_ROW);

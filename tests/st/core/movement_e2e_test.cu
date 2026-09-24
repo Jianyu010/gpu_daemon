@@ -40,6 +40,8 @@ static constexpr BlockClass kRouteFan01  = (BlockClass)29;
 static constexpr BlockClass kDevTag      = (BlockClass)30;
 static constexpr BlockClass kCombineSeq  = (BlockClass)31;   // #34 per-sequence ReadyEmit
 static constexpr BlockClass kSlowDev1    = (BlockClass)32;   // dev1-arm-only SlowIdentity
+static constexpr BlockClass kRoutePrefixTwo = (BlockClass)33; // C-EP2: two rows to dev1
+static constexpr BlockClass kRouteZeroRows  = (BlockClass)34; // C-EP2: zero rows to dev1
 
 static constexpr uint32_t kExpertHint = 1u;   // routes every batch to logical dev0
 static const std::chrono::milliseconds kFetchTimeout(30000);
@@ -75,6 +77,16 @@ static SetProgramPayload rebatch_program() {
     s[5].node_kind = kOutput;      s[5].next_pc = 5;
     s[5].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
     return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 6).build();
+}
+
+static SetProgramPayload destination_rows_program(BlockClass route_kind) {
+    Step s[3] = {};
+    s[0].node_kind = route_kind; s[0].next_pc = 1;
+    s[0].flags = STEP_FLAG_DEVICE_BOUNDARY;
+    s[1].node_kind = kDevTag;   s[1].next_pc = 2;
+    s[2].node_kind = kOutput;   s[2].next_pc = 2;
+    s[2].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 3).build();
 }
 
 // T3.2 (#34): same shape as rebatch but with a SlowIdentity stage skewing the long
@@ -399,10 +411,62 @@ static void t3_rebatch(HostScheduler& rt) {
     g_score.report("T3.3 unmasked destination is an explicit null ref; dev2 untouched",
                    dev2_untouched);
 
-    // Declared-destination-with-zero-rows (dynamic zero-row) rides M3 dynamic counts (5b).
-    g_score.report_blocked(
-        "T3.3b declared destination receiving zero rows releases without landing",
-        "M3 dynamic per-destination row counts (static full-row fan-out in this slice)");
+}
+
+// ---------------- T3.3b C-EP2 dynamic destination rows ----------------
+
+static bool check_destination_prefix(const char* name, const TensorResult& got,
+                                     const step45::BatchPlan& p,
+                                     const step45::SeqSpec& seq,
+                                     uint32_t expected_rows) {
+    if (!got.ok || got.rows != expected_rows || got.cols != p.n_cols ||
+        got.payload.size() != (size_t)expected_rows * p.n_cols) {
+        std::printf("    (%s: shape %ux%u, payload=%zu, expected %ux%u)\n",
+                    name, got.rows, got.cols, got.payload.size(), expected_rows, p.n_cols);
+        return false;
+    }
+    for (uint32_t r = 0; r < expected_rows; r++) {
+        for (uint32_t c = 0; c < p.n_cols; c++) {
+            const float want = expected_zigzag(
+                step45::payload(p.request_tag, seq.seq_id, r, c), p.n_cols);
+            if (got.payload[(size_t)r * p.n_cols + c] != want) {
+                std::printf("    (%s: row %u col %u got %f want %f)\n",
+                            name, r, c, got.payload[(size_t)r * p.n_cols + c], want);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static void t33_destination_row_counts(HostScheduler& rt) {
+    std::printf("-- T3.3b C-EP2 per-destination row counts --\n");
+    const step45::BatchPlan four_rows{8u, {step45::SeqSpec{3301u, 4u}}};
+    g_score.report("T3.3b.1 install partial remote fan-out program",
+                   rt.set_program(destination_rows_program(kRoutePrefixTwo),
+                                 std::chrono::milliseconds(10000)) == HostCommandResult::Ok);
+    step45::submit_plan(rt, four_rows, 0u);
+    const TensorResult two_rows = rt.FetchResult(3301u, kFetchTimeout);
+    g_score.report("T3.3b.2 remote destination reports its emitted row count",
+                   check_destination_prefix("T3.3b two rows", two_rows,
+                                            four_rows, four_rows.seqs[0], 2u));
+
+    const step45::BatchPlan zero_rows{9u, {step45::SeqSpec{3302u, 4u}}};
+    const uint32_t released_before = rt.ReadAgentRecvReleased(1, 0);
+    g_score.report("T3.3b.3 install declared zero-row destination program",
+                   rt.set_program(destination_rows_program(kRouteZeroRows),
+                                 std::chrono::milliseconds(10000)) == HostCommandResult::Ok);
+    step45::submit_plan(rt, zero_rows, 0u);
+    bool zero_destination_released = false;
+    for (uint32_t poll = 0; poll < 500u && !zero_destination_released; poll++) {
+        zero_destination_released = rt.ReadAgentRecvReleased(1, 0) > released_before;
+        if (!zero_destination_released) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    g_score.report("T3.3b.4 zero-row destination is published then releases its receive slot",
+                   zero_destination_released);
+    g_score.report("T3.3b.5 work budgets restored after nonzero and zero-row fan-out",
+                   step45::assert_budget_restored(rt, 0) &&
+                       step45::assert_budget_restored(rt, 1));
 }
 
 // ---------------- T3.2 per-sequence ReadyEmit (#34) ----------------
@@ -568,6 +632,7 @@ int main(int argc, char** argv)
     t21_zigzag_mode_p(rt);
     t22_cross_device_mode_l(rt);
     t3_rebatch(rt);
+    t33_destination_row_counts(rt);
     t32_perseq_ready_emit(rt);
 
     rt.Shutdown();

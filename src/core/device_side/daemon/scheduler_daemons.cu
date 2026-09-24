@@ -2252,6 +2252,16 @@ __device__ void JobIssuer()
                 got_source = ClaimPipelineSource(frontier, &input_buf_cursor);
             }
             this_buffer_in = frontier.block;
+            // C-EP2 can publish a declared destination whose routed row count is
+            // zero. It has no runnable tiles: release the landed ring block here
+            // so the sender regains credit without trying to build a 0-row stage.
+            if (got_source && frontier.program_path && this_buffer_in != nullptr &&
+                this_buffer_in->recv_src_device != 0xFFFFFFFFu &&
+                this_buffer_in->token_row_n == 0u) {
+                RecvReleaseSlab(this_buffer_in);
+                this_buffer_in = nullptr;
+                got_source = false;
+            }
 #ifdef TAPID_TEST_CORE_PROFILE
             if (CoreProfileEnabled(core_profile)) {
                 const uint64_t now = TapidGlobalClockNs();
