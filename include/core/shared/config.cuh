@@ -178,6 +178,11 @@ static const size_t MAX_WORK_POOL_TOTAL     = MAX_WORK_SLABS_CAP + MAX_RECV_SLAB
 // ExpertLocationMap capacity caps (ABI reservation; Step 7/8 wire readers/writers).
 static const size_t MAX_LAYERS            = 64;
 static const size_t MAX_EXPERTS_PER_LAYER = 256;  // Qwen3.6: 256 routed experts per layer
+// C-EP1: per-(layer, expert) expert weight slots. local_slot[layer][expert] indexes
+// entry[]; the +1 slot (expert id == MAX_EXPERTS_PER_LAYER) is the shared expert.
+// 4096 slots covers a full single-device MoE placement (256 routed + shared) with
+// margin; a 4-way EP shard only ever needs ~64+1 slots per card.
+static const size_t MAX_LOCAL_EXPERT_SLOTS = 4096;
 // Direct-indexed DenseWeight descriptor table: one slot per (layer, role).
 // Step.layer_idx==0xFFFF already means "n/a", so V1 deliberately has no
 // model-global alias row. A real global consumer needs a distinct key type.

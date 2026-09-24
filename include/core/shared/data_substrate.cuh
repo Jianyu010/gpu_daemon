@@ -520,6 +520,30 @@ __device__ inline TensorDesc ResolveWeight(WeightRef ref)
     if (d_config.weight_pool == nullptr) return missing;
     return ResolveWeight(ref, d_config.weight_pool->desc_epoch);
 }
+
+// C-EP1: ExpertWeightTable lookup. Returns a zeroed entry (gate_up==down==0) on
+// a miss, which the caller must treat as "not resident" — never a head into a
+// null allocation. expert_id may be MAX_EXPERTS_PER_LAYER (the shared expert).
+__device__ inline ExpertWeightEntry ResolveExpertWeightEntry(
+    const ExpertWeightTable* table, uint32_t layer, uint32_t expert_id)
+{
+    ExpertWeightEntry miss{0u, 0u, DType::F32};
+    if (table == nullptr || layer >= (uint32_t)MAX_LAYERS ||
+        expert_id > (uint32_t)MAX_EXPERTS_PER_LAYER) {
+        return miss;
+    }
+    const uint16_t slot = table->local_slot[layer][expert_id];
+    if (slot == EXPERT_SLOT_UNBOUND || slot >= (uint32_t)MAX_LOCAL_EXPERT_SLOTS) {
+        return miss;
+    }
+    return table->entry[slot];
+}
+
+// Convenience wrapper over d_config for the daemon-side weight decoder.
+__device__ inline ExpertWeightEntry ResolveExpertWeightEntry(uint32_t layer, uint32_t expert_id)
+{
+    return ResolveExpertWeightEntry(d_config.expert_weights, layer, expert_id);
+}
 #endif // __CUDACC__
 
 #endif // DATA_SUBSTRATE_CUH

@@ -940,6 +940,50 @@ struct ExpertMapLocal {
     DType dtype;
 };
 
+// ====================================================================
+// C-EP1 · ExpertWeightTable (spec §8.5)
+//
+// The MoE-path replacement for ExpertMapLocal. ExpertMapLocal is single-layer
+// (64 slots, no layer dim) and cannot hold a 256-expert + shared placement,
+// nor does its per-op layout match the dense GEMM bodies the MoE path reuses.
+// ExpertWeightTable keys by (layer, expert) and hands back ABSOLUTE device
+// pointers to each expert's two matrices. The +1 slot in local_slot is the
+// shared expert (expert id == MAX_EXPERTS_PER_LAYER == 256). Callers hold the
+// device allocations; TAPID borrows the pointers (same model as DenseWeight).
+// ====================================================================
+
+// Poison value for local_slot[][] on an unbound table. Zero is NOT safe: a
+// zeroed table would alias slot 0 and hand back whichever pointers entry[0] holds.
+static const uint16_t EXPERT_SLOT_UNBOUND = 0xFFFFu;
+
+struct ExpertWeightEntry {
+    uint64_t gate_up;    // absolute device pointer to the packed [gate | up] matrix
+    uint64_t down;       // absolute device pointer to the down matrix
+    DType    dtype;      // storage dtype of both matrices (BF16 in the 122B loader)
+};
+
+struct ExpertWeightTable {
+    uint16_t          local_slot[MAX_LAYERS][MAX_EXPERTS_PER_LAYER + 1];
+    ExpertWeightEntry entry[MAX_LOCAL_EXPERT_SLOTS];
+};
+
+// Bound expert placement, one entry per (layer, expert) the loader wants to
+// place on a device. expert_id in [0, MAX_EXPERTS_PER_LAYER]; the value
+// MAX_EXPERTS_PER_LAYER is the shared expert.
+struct ExpertWeightBinding {
+    uint32_t layer;
+    uint32_t expert_id;
+    uint64_t gate_up;    // absolute device pointer
+    uint64_t down;       // absolute device pointer
+    DType    dtype;
+};
+
+// Host-side bind descriptor: an array of ExpertWeightBinding, one logical id.
+struct ExpertWeightPoolDesc {
+    const ExpertWeightBinding* bindings;
+    uint32_t                   n;
+};
+
 // enum ExpertStatusSwap {
 //     SE_READY;
 //     SE_STALED;

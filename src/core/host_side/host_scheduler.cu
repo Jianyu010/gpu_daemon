@@ -258,6 +258,27 @@ bool HostScheduler::BindExpertPool(int logical_id, void* base, const uint32_t* i
     return ok;
 }
 
+bool HostScheduler::BindExpertWeights(int logical_id, const ExpertWeightTable& table,
+                                      std::chrono::milliseconds timeout)
+{
+    if (logical_id < 0 || logical_id >= (int)active_device_count_ || !agents_[logical_id]) {
+        fprintf(stderr, "[Scheduler] BindExpertWeights: logical id %d outside active pool [0,%u)\n",
+                logical_id, active_device_count_);
+        return false;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    BlockInputAdmission();
+    if (!WaitAcceptedInputDrained(deadline)) {
+        UnblockInputAdmission();
+        fprintf(stderr, "[Scheduler] BindExpertWeights: input did not drain within timeout; "
+                        "nothing was bound\n");
+        return false;
+    }
+    const bool ok = agents_[logical_id]->BindExpertWeightTable(table);
+    UnblockInputAdmission();
+    return ok;
+}
+
 bool HostScheduler::IsExpertPoolBound() const
 {
     if (active_device_count_ == 0u) return false;
@@ -310,6 +331,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.local_expert_matrices = agents_[i]->GetExpertMatricesBase();
         cfg.weight_pool           = agents_[i]->GetDeviceWeightPool();
         cfg.dense_weights         = agents_[i]->GetDeviceDenseWeights();
+        cfg.expert_weights        = agents_[i]->GetDeviceExpertWeights();
         cfg.sb                    = agents_[i]->GetDeviceSBArray();
         cfg.sb_size               = N_SCORE_BOARD;
         cfg.pipeline              = agents_[i]->GetDevicePipeline();

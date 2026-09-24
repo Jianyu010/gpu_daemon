@@ -897,6 +897,21 @@ bool DeviceAgent::DeviceMemAlloc()
     }
     printf("[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)\n");
 
+    // C-EP1: MoE expert weight table. Allocated daemon-lifetime and left
+    // poisoned (EXPERT_SLOT_UNBOUND) so an unbound table never aliases slot 0.
+    cudaMalloc(&d_expert_weights_, sizeof(ExpertWeightTable));
+    {
+        ExpertWeightTable h_unbound{};
+        for (uint32_t l = 0; l < (uint32_t)MAX_LAYERS; l++) {
+            for (uint32_t e = 0; e <= (uint32_t)MAX_EXPERTS_PER_LAYER; e++) {
+                h_unbound.local_slot[l][e] = EXPERT_SLOT_UNBOUND;
+            }
+        }
+        CUDA_CHECK(cudaMemcpy(d_expert_weights_, &h_unbound, sizeof(ExpertWeightTable),
+                              cudaMemcpyHostToDevice));
+    }
+    printf("[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)\n");
+
     // Dynamic graph instances live out-of-line so buffer_types.cuh can keep
     // ScoreBoard independent of the StageDirective/tiling headers.
     CUDA_CHECK(cudaMalloc(&d_dynamic_graphs_,
@@ -1343,6 +1358,23 @@ void DeviceAgent::ReadCoreProfile(CoreProfile& out) const
     std::memcpy(&out, h_core_profile_staging_, sizeof(CoreProfile));
 }
 #endif
+
+bool DeviceAgent::BindExpertWeightTable(const ExpertWeightTable& table)
+{
+    if (d_expert_weights_ == nullptr) {
+        printf("[gpu%u] ExpertWeightTable not allocated; cannot bind\n", gpu_);
+        return false;
+    }
+    cudaError_t status =
+        cudaMemcpy(d_expert_weights_, &table, sizeof(ExpertWeightTable),
+                   cudaMemcpyHostToDevice);
+    if (status != cudaSuccess) {
+        printf("[gpu%u] ExpertWeightTable bind failed: %s\n", gpu_,
+               cudaGetErrorString(status));
+        return false;
+    }
+    return true;
+}
 
 bool DeviceAgent::PublishDenseWeights(const tapid::WeightPoolPlan& plan,
                                       void* arena, uint64_t capacity_bytes,

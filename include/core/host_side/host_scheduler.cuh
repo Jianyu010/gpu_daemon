@@ -157,6 +157,14 @@ public:
     // True once every active device has a bound pool.
     bool IsExpertPoolBound() const;
 
+    // C-EP1: bind the MoE expert weight table on one logical device. `table` is
+    // a host-side ExpertWeightTable (pointers are borrowed device addresses);
+    // the device copy is the authority. Same quiesced safe-window as
+    // BindExpertPool. Returns false on bad args / unknown device / drain timeout.
+    bool BindExpertWeights(int logical_id, const ExpertWeightTable& table,
+                           std::chrono::milliseconds timeout =
+                               std::chrono::milliseconds(5000));
+
     // Activate self-test mode: generates synthetic SubmitToken calls with
     // TEST_INPUT_VALUE data and auto-incrementing request_ids. Op-agnostic: the
     // caller installs the program or pipeline to run first. Returns false (and
