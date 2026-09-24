@@ -1,0 +1,87 @@
+# 轨道 2：Qwen3.5-122B-A10B EP 原生 MoE 实现计划（issue #188）
+
+> **Job:** `mc-ep`（worktree `~/wt/mc-ep`，branch `multicard/issue188-ep-moe`，marker `MC_EP`）
+> **Base:** dev @ `8eccc54` + spec commit `6351dab`
+> **Spec:** `docs/superpowers/specs/2026-09-24-multicard-tp-ep-design.md`（§8 轨道 2）
+> **退出条件:** G2.0（body 单测）、G2.1（单卡 {dev0} 4 层 fixture 对 golden strict）。多卡 gate（G2.2+）依赖并行 job `mc-tp` 的共用前置，本 job 到 G2.1 即暂停并回报。
+
+## 边界与依赖
+
+- **不实现 mc-tp 所有物：** `parallel_strategies`、`ParallelPlan`、`LowerProgram`、variant registry、启动期池参数、在途配额/`feed_seq`、N 路 gather 表、python `Deployment`/`load_model`、`core_tp_*`/`core_pp_route`。
+- 在共用前置合入前，**物理 pipeline 显式写 `core_ep_*` 节点**，只做单卡 `{dev0}` 部署（256 expert + shared 全本地，所有贡献走 self-lane）。
+- ID 范围：BlockClass 80–95、FuncType 180–199（本 job 所有）。使用前 grep 双形态确认 free。
+
+## 模型事实（已从 HF config 核实）
+
+- hidden 3072；48 层 = 36 GDN + 12 FA（`full_attention_interval=4`）。
+- FA：32 q / 2 kv，head_dim 256，`attn_output_gate=True`。
+- GDN：16 k / 64 v head × 128，conv 宽 4；qkvz 宽度 20480。
+- 256 expert，top-8，`moe_intermediate_size=1024`，`shared_expert_intermediate_size=1024`；vocab 248320，untied；BF16。
+- checkpoint revision `dc4d348443bc740c68e2d77492492c11606384d5`，已下载 `/data/models/Qwen3.5-122B-A10B`（234 GB / 39 safetensors）。
+- transformers 5.14.1 / huggingface_hub 1.30.0（gpu_node 已核实 `qwen3_5_moe` 支持）。
+- 每个 expert 每层 18.9 MB；expert 合计 232 GB；全模型 244 GB。
+
+## 步骤（按 spec §8 顺序）
+
+### E1 — checkpoint 下载（先启动，不阻塞）
+- 下载 `Qwen/Qwen3.5-122B-A10B` → `/data/models/Qwen3.5-122B-A10B`，revision `dc4d348...`，huggingface-cli `hf download`。记录 revision + config。
+- **证据：** `hf download` "Downloaded" 日志 + `du -sh` ≈ 234G + config.json 逐项核对。
+- 已在第一步完成（下载极快，session 内已落盘）。
+
+### E2 — `TOKEN_COL_CAP` 17408→20480 + `MAX_BLOCK_CLASS` 64→128
+- `include/core/shared/config.cuh:98`（TOKEN_COL_CAP）、`:179`（MAX_BLOCK_CLASS）。
+- **Gate：** 27B 4 token prefill 输出与 base（8eccc54 + spec commit）bit-identical（`rel_rms` 与 `EXPECTED_REL_RMS` 逐位一致，`--expect-rel-rms strict`）。
+- 先测 base 得到参照值，再改，再测。构建 `ARCH=sm_89`。
+- **证据：** `prefill_core_profile.py --profile-mode off --expect-rel-rms strict` 的 rel_rms 值，改前改后一致。
+
+### E3 — `ExpertWeightTable` + `bind_expert_weights`（C-EP1）
+- 新增 `include/core/shared/` 或 `buffer_types.cuh` 里 `ExpertWeightEntry{u64 gate_up, u64 down, DType dtype}`、`ExpertWeightTable{ local_slot[64][257]; entry[4096]; }`（spec §8.5；+1 slot = shared、`0xFFFF`=非驻留）。
+- host bind：`DeviceAgent::BindExpertWeightTable`（借用调用方设备指针，仿 `PublishDenseWeights`）。
+- device：`d_config.expert_weights`；`ResolveExpertWeightBySegment`（layer, expert_id → gate_up/down 指针）。
+- JobDecoder 按 expert segment 解析 `wt[0]/wt[1]`（gate_up + SwiGLU 复用 2 权重，down 复用 1 权重 + SELF 分支）。
+- **单元测试：** host 侧 bind + device 解析的 `ut` 测试（不 boot daemon，仿 expert_ffn_test 风格）。
+- **证据：** 新单测 "N passed"。
+
+### E4 — 路由载体布局 + `router_topk` body
+- 路由载体由 core 定义：payload 列后跟 R 个槽 `{expert_id u32, weight f32, payload_idx u8}`。Qwen3.5：R=10（8 routed + shared id 256 权重 σ(x·w_shared) + residual `EXPERT_SELF` 权重 1 payload 1）。
+- `models/workerop/qwen3_5_122b_moe/router_topk.cu`：RMSNorm(h1) → router GEMM 3072→256 → fp32 softmax → top-8 → renorm → shared gate → 写载体（payload 2 列 = x_norm + h1？按 spec：payload 0 = x_norm，payload 1 = h1）。
+- FuncType id 180+。`ut` 单测对照 torch 参考。
+- **证据：** 单测 vs torch。
+
+### E5 — C-EP2/C-EP3 + `moe_expert`
+- **C-EP2：** `scheduler_daemons.cu:2944` 的 `fanout_outputs[i]->token_row_n = final_rows` 改为按目的地读 `sb.dest_rows[d]`（body 用 `ctx.set_dest_rows(d,n)` 写）。0 行目的地照常发布。Job `dest_rows`/ScoreBoard 扩展。
+- **C-EP3：** issue 时按已排序 `DestRoute.expert_id` 分段 `(expert_id, row_begin, n_rows)`；`TileQuery` 增分段视图；job 不跨段。
+- **`moe_expert`：** 复用 dense GEMM/MLP body（gate_up SwiGLU + down_accum），按 job 传权重；SELF 段在 stage 1 直接拷贝 SOP 源行。
+- **证据：** `ut` 单测（分段解析、SELF 拷贝、0 行目的地）。
+
+### E6 — `core_ep_dispatch` / `core_ep_return` / `core_ep_combine`（C-EP4）
+- 三个 core 通讯 SOP，BlockClass 80+。`dispatch`：计数排序后按 (dest,expert) 散射 + 写目的地行数；`return`：按 `DestRoute.dest` 回发起卡；`combine`：EmitPerSequence window 按 TokenId 累加 Σw·payload 后 emit。
+- **G2.0：** 各 body 单测（numpy/torch 参考）。
+- **证据：** `ut` 单测。
+
+### E7 — 4 层截断 fixture + HF FP32 golden
+- fixture：`num_hidden_layers=4`，层 0–2 GDN、层 3 FA，只载 4 层权重（~20 GB）。`gpu run --gpus 1`。
+- HF FP32 逐层 dump：`layer.N.{pre_norm_out, mixer_out, router_logits, router_topk_ids, router_topk_weights, expert_out, recombine_out, residual_out}`。
+- 产物放 git 外（沿用 `tests/golden/real/` gitignore 约定 / `/data/ljy/...`），记录路径。
+
+### E8 — 122B 模型装配 → G2.1
+- loader（fixture + 全模型）；placement {dev0}（256 expert + shared id 256 全本地，`ExpertRouterMap` + `ExpertWeightTable`）。
+- mixer SOP 复用 27B（换 122B dims，`has_dims`/`has_tail` 运行时维度；检查各 GDN/FA body 残留 27B 编译期常量）。
+- 显式物理 pipeline builder（python）：每层 `mixer → moe_router → core_ep_dispatch → moe_expert → core_ep_return → core_ep_combine`。
+- **G2.1：** 4/32/64/1024 token 逐层 dump + 最终 hidden 对 golden（strict 容差；EP combine 到达序累加，单卡 {dev0} 需逐次确定性——检查）。
+- 1024 token × 10 贡献 = 10240 行 = kMaxTokens 顶格，勿超。
+
+## 每步收尾顺序（唯一）
+build（gpu_node `ARCH=sm_89 make -j32`）→ 该步测试 → 本地 commit（conventional-commit，body 写 WHY）→ 追 `## 进度记录` 一行并 commit → 打印 `<MARKER>_STEP <n> DONE <short sha> <evidence>`。
+
+## 风险
+- **27B bit-identical 回归：** 改 TOKEN_COL_CAP/MAX_BLOCK_CLASS 前先测 base 参照；若 gate 失败先查 base 是否也失败。
+- **combine 非确定性：** EP 到达序累加 → 对 golden 用容差；{dev0} self-lane 路径校验逐次确定性。
+- **mixer body 残留 27B 常量：** 逐 body 检查，必要时加运行时维度/新 122B 维常量。
+- **kMaxTokens=10240 顶格：** gate token 集合止于 1024。
+- **1024 token 单卡 slab 压力：** work slabs 需求在 {dev0} 下需满足 `SopWorkDemand` 校验。
+
+## 进度记录
+
+| 日期 | 步骤 | commit | 证据 |
+|---|---|---|---|
