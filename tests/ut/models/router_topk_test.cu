@@ -22,6 +22,7 @@
 #include "core/shared/buffer_types.cuh"
 #include "core/shared/data_substrate.cuh"
 #include "core/shared/routed_carrier.cuh"
+#include "core/device_side/worker/func_registry.cuh"
 #include "tapid/worker_op.cuh"
 #include "tapid/registry.cuh"
 #include "models/model_assembly/qwen3_5_122b_moe/model_spec.cuh"
