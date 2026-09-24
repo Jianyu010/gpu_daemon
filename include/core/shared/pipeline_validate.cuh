@@ -5,6 +5,7 @@
 #include "config.cuh"
 #include "buffer_types.cuh"
 #include "sop_registry.cuh"   // Step 3: SopWorkDemand (declared block-set demand)
+#include "parallel_strategies.cuh"   // issue #187: LowerProgram (logical -> physical)
 
 // ====================================================================
 // Phase 5a · Step 2 — the single Pipeline validation + unroll authority.
@@ -48,10 +49,13 @@ __host__ __device__ inline uint32_t Step2StubWorkDemand(const Step& st)
     return SopWorkDemand(st.node_kind, st.flags);
 }
 
-// Validate the section list and unroll it into out.staging[]. Returns Ok or InvalidPayload.
-// All gates are computable at load with no Step-3 input (the K_max>=1 gate is an inert stub).
+// Validate the section list, unroll it into LOGICAL steps, and (issue #187, when
+// `plan` is non-null) LOWER it into the physical program via LowerProgram before
+// any next_pc / reserve_peak checks. Returns Ok or InvalidPayload.
 __host__ __device__ inline HostCommandResult
-ValidateAndUnrollProgram(const SetProgramPayload& p, ProgramUnroll& out)
+ValidateAndUnrollProgram(const SetProgramPayload& p, ProgramUnroll& out,
+                         uint32_t work_slab_cap = (uint32_t)N_WORK_SLABS,
+                         const tapid::ps::ParallelPlan* plan = nullptr)
 {
     if (p.n_sections == 0u || p.n_sections > (uint32_t)MAX_PROGRAM_SECTIONS)
         return HostCommandResult::InvalidPayload;
@@ -112,18 +116,35 @@ ValidateAndUnrollProgram(const SetProgramPayload& p, ProgramUnroll& out)
 
     if (n == 0u) return HostCommandResult::InvalidPayload;
 
+    // Issue #187: lower the LOGICAL program into the PHYSICAL one in place (same
+    // code on host and device). A null plan is today's behaviour; a zero return
+    // means the plan cannot be lowered (overflow, a missing (kind, tp) variant, a
+    // non-straight-line program) -> InvalidPayload. Every inserted core kind must
+    // be registered in this binary, like any authored step.
+    uint32_t entry_pc = p.entry_pc;
+    if (plan != nullptr) {
+        if (entry_pc >= n) return HostCommandResult::InvalidPayload;
+        n = tapid::ps::LowerProgramInPlace(*plan, out.staging, n,
+                                           (uint32_t)MAX_PROGRAM_STEPS, &entry_pc);
+        if (n == 0u) return HostCommandResult::InvalidPayload;
+        for (uint32_t i = 0u; i < n; i++) {
+            if (!IsRegisteredNodeKind(out.staging[i].node_kind))
+                return HostCommandResult::InvalidPayload;
+        }
+    }
+
     // Every next_pc in range.
     for (uint32_t i = 0u; i < n; i++) {
         if (out.staging[i].next_pc >= n) return HostCommandResult::InvalidPayload;
     }
 
     // entry_pc in range.
-    if (p.entry_pc >= n) return HostCommandResult::InvalidPayload;
+    if (entry_pc >= n) return HostCommandResult::InvalidPayload;
 
     // Terminal-reachable from entry_pc following next_pc (single successor in Step 2);
     // bounded by n hops = cycle guard.
     {
-        uint32_t pc = p.entry_pc;
+        uint32_t pc = entry_pc;
         bool reached = false;
         for (uint32_t hop = 0u; hop < n; hop++) {
             if (out.staging[pc].flags & STEP_FLAG_TERMINAL) { reached = true; break; }
@@ -146,13 +167,13 @@ ValidateAndUnrollProgram(const SetProgramPayload& p, ProgramUnroll& out)
         out.reserve_peak[i] = peak;
     }
 
-    if (out.reserve_peak[p.entry_pc] == 0u ||
-        out.reserve_peak[p.entry_pc] > (uint32_t)N_WORK_SLABS) {
+    if (out.reserve_peak[entry_pc] == 0u ||
+        out.reserve_peak[entry_pc] > work_slab_cap) {
         return HostCommandResult::InvalidPayload;
     }
 
     out.n_steps  = n;
-    out.entry_pc = p.entry_pc;
+    out.entry_pc = entry_pc;
     return HostCommandResult::Ok;
 }
 

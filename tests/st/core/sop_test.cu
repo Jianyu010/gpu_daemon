@@ -131,7 +131,9 @@ static void gate_h() {
            tapid::HostSopFor((uint16_t)sop_test_node::TestB) != nullptr &&
            tapid::HostSopFor((uint16_t)sop_test_node::Legacy) == nullptr &&
            tapid::HostSopFor(63u) == nullptr &&
-           tapid::HostSopFor(64u) == nullptr);
+           // Cap guard: the first id past the table. (64 was the cap before
+           // MAX_BLOCK_CLASS grew to 128; it now holds core_tp_bcast, #187.)
+           tapid::HostSopFor((uint16_t)MAX_BLOCK_CLASS) == nullptr);
 
     // H2: declared block-set demand + stub fallback.
     report("H2 SopWorkDemand: TestB(2-stage => 1 derived scratch)=3; unregistered fallback=2/1",
@@ -200,7 +202,7 @@ static void gate_h() {
     // H7: descriptor ABI stays POD / static-table friendly.
     report("H7 SOP/Job ABI static bounds",
            sizeof(SOP) == 12 + sizeof(CombineRule) + MAX_PIPELINE_STAGES * sizeof(StageDirective) &&
-           sizeof(Job) <= 128 && MAX_BLOCK_CLASS == 64);
+           sizeof(Job) <= 128 && MAX_BLOCK_CLASS == 128);
 
     // H8: registration-time 5a-envelope validation — each rejection rule, unit-level
     // (the same checks InitRegistries applies to every REGISTER_SOP entry).

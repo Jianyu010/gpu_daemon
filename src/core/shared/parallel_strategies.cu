@@ -1,0 +1,81 @@
+// parallel_strategies.cu — host-side invalid-plan specifics + the shared
+// LowerProgram lowering authority for issue #187 (track 1: TP on 27B).
+//
+// ValidatePlan is host-only (it reports which launch knob to raise). LowerProgram
+// lives in the header as __host__ __device__ inline so the SAME code runs in the
+// host fail-fast validation and in the device install. This file also owns the
+// per-device plan mailbox / installed-plan globals and the host publish helper.
+
+#include "core/shared/parallel_strategies.cuh"
+
+namespace tapid::ps {
+
+ValidateResult ValidatePlan(const ParallelPlan& plan, const LaunchCaps& caps,
+                            uint32_t reserve_peak_max)
+{
+    ValidateResult r{ValidateErr::Ok, PoolCheck{true, 0u, 0u}};
+    const ParallelPlan p = NormalizePlan(plan);
+
+    // Group masks must fit the launched device set (bits [0, active_devices)).
+    const uint8_t live = (uint8_t)((1u << caps.active_devices) - 1u);
+    if ((p.tp_group & ~live) != 0u)           r.err = ValidateErr::TpGroupOutOfRange;
+    else if ((p.pp_group & ~live) != 0u)      r.err = ValidateErr::PpGroupOutOfRange;
+    else if ((p.ep_group & ~live) != 0u)      r.err = ValidateErr::EpGroupOutOfRange;
+    else if ((p.mixer_group & ~live) != 0u)   r.err = ValidateErr::MixerGroupOutOfRange;
+    if (r.err != ValidateErr::Ok) return r;
+
+    // core_tp_sum binds its partials through the whole-block gather until the
+    // N-way gather table lands (issue #187 S4): refuse what it cannot bind.
+    if (IsTp(p) && (uint32_t)p.tp_degree > (uint32_t)MAX_JOB_INPUTS) {
+        r.err = ValidateErr::TpDegreeUnsupported;
+        return r;
+    }
+
+    // tp_degree and pp_stages must agree with their masks' population counts.
+    if (IsTp(p) && PopcountDevices(p.tp_group) != (uint32_t)p.tp_degree) {
+        r.err = ValidateErr::TpDegreeMismatch;
+        return r;
+    }
+    // PP: one device per stage (pp_group has exactly pp_stages bits) and the
+    // split layers strictly increase from 1 (layer 0 always opens stage 0).
+    if (p.pp_stages > 1u) {
+        bool ok = PopcountDevices(p.pp_group) == (uint32_t)p.pp_stages &&
+                  (uint32_t)p.pp_stages <= 4u;
+        uint32_t prev = 0u;
+        for (uint32_t s = 1u; ok && s < (uint32_t)p.pp_stages; s++) {
+            const uint32_t split = p.pp_split[s - 1u];
+            ok = split > prev;
+            prev = split;
+        }
+        if (!ok) {
+            r.err = ValidateErr::PpStagesMismatch;
+            return r;
+        }
+    }
+
+    // I1/I2 pool sufficiency.
+    r.pool = CheckPoolSufficiency(p, caps, reserve_peak_max);
+    if (!r.pool.ok) r.err = ValidateErr::PoolInsufficient;
+
+    // I3 (TP rail order) is not a numeric load-time check: it is enforced by
+    // the JobIssuer's strict feed_seq admission (EntryAdmit above). ValidatePlan
+    // documents it by requiring a non-degenerate order for TP — nothing to
+    // reject here beyond what I1/I2 already caught.
+    return r;
+}
+
+// ---- plan transport -----------------------------------------------------
+// Per-device globals (every device has its own copy of a __device__ symbol).
+__device__ ParallelPlan g_plan_mailbox{1u, 0u, 0u, 0u, 1u, 0u, {0u, 0u, 0u}, 0u, 0u, 0u, 0u};
+__device__ ParallelPlan g_plan_installed{1u, 0u, 0u, 0u, 1u, 0u, {0u, 0u, 0u}, 0u, 0u, 0u, 0u};
+
+bool PublishPlanMailbox(const ParallelPlan& plan)
+{
+    const ParallelPlan n = NormalizePlan(plan);
+    // Synchronous copy on the legacy stream. The persistent kernel runs on a
+    // non-blocking stream, so this does not wait on it (same as the graph
+    // header publish in DeviceAgent::CommitGraphProgram).
+    return cudaMemcpyToSymbol(g_plan_mailbox, &n, sizeof(n)) == cudaSuccess;
+}
+
+}  // namespace tapid::ps

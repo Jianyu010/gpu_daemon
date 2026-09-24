@@ -278,11 +278,12 @@ PROFILE_PYSHIM_TARGET := $(BUILD_DIR)/libtapid_profile_py.so
 SOP_GATE_PROFILE_TEST_TARGET := $(BUILD_DIR)/sop_gate_profile_test
 CORE_PROFILE_TEST_TARGET := $(BUILD_DIR)/core_profile_test
 GRAPH_BUILDER_TEST_TARGET := $(BUILD_DIR)/graph_builder_test
+PARALLEL_STRATEGIES_TEST_TARGET := $(BUILD_DIR)/parallel_strategies_test
 GRAPH_RUNTIME_TEST_TARGET := $(BUILD_DIR)/graph_runtime_test
 OP_BODY_BENCH_TARGET := $(BUILD_DIR)/op_body_bench
 OP_BODY_CATALOG_TEST_TARGET := $(BUILD_DIR)/op_body_catalog_test
 
-.PHONY: all clean op-body-bench op-body-catalog-test phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test group-runtime-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order test-dynamic-production-cutover test-rectangle-worker-contract test-core-model-boundary test-phase1c5-rowreduce-contract test-phase1c6-node-ids-contract test-ring-capacity-contract test-python-unit
+.PHONY: all clean parallel-strategies-test op-body-bench op-body-catalog-test phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test group-runtime-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order test-dynamic-production-cutover test-rectangle-worker-contract test-core-model-boundary test-phase1c5-rowreduce-contract test-phase1c6-node-ids-contract test-ring-capacity-contract test-python-unit
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -319,6 +320,9 @@ tapid-profile-pyshim: $(PROFILE_PYSHIM_TARGET)
 core-profile-test: $(CORE_PROFILE_TEST_TARGET)
 graph-builder-test: $(GRAPH_BUILDER_TEST_TARGET)
 	$(GRAPH_BUILDER_TEST_TARGET)
+# Issue #187: GPU-free lowering / plan-validation checks (builds and runs).
+parallel-strategies-test: $(PARALLEL_STRATEGIES_TEST_TARGET)
+	$(PARALLEL_STRATEGIES_TEST_TARGET)
 # Build only: this one launches kernels, so it runs under the node's GPU
 # reservation via scripts/run_gates.sh, never straight off a make target.
 graph-runtime-test: $(GRAPH_RUNTIME_TEST_TARGET)
@@ -441,6 +445,11 @@ $(eval $(call LINK_SET,sopgate_profile,$(SOP_GATE_PROFILE_TEST_TARGET),$(call se
 
 $(CORE_PROFILE_TEST_TARGET): tests/ut/core/core_profile_test.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) -DTAPID_TEST_CORE_PROFILE $< -o $@
+
+$(PARALLEL_STRATEGIES_TEST_TARGET): tests/ut/core/parallel_strategies_test.cu \
+		$(SRC_DIR)/core/shared/registries.cu $(SRC_DIR)/core/shared/parallel_strategies.cu \
+		$(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 $(GRAPH_BUILDER_TEST_TARGET): tests/ut/core/graph_builder_test.cu $(SRC_DIR)/core/shared/registries.cu \
 		$(MODELS_DIR)/sop/common/builtin_sops.cu $(COMMON_WORKEROP_SRCS) $(MODEL_WORKEROP_SRCS) \

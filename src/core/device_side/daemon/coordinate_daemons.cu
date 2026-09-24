@@ -60,7 +60,10 @@ __device__ HostCommandResult ApplySetProgram(const SetProgramPayload& payload)
     // Validate + unroll BEFORE the write window — the live program is untouched on rejection.
     // ProgramUnroll is ~6 KB; it lives in this single decoder thread's local memory.
     ProgramUnroll unroll;
-    HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll);
+    // Issue #187: the host published this install's ParallelPlan into the device
+    // mailbox before sending the command (the payload itself is size-pinned).
+    const tapid::ps::ParallelPlan plan = tapid::ps::LoadPlan(&tapid::ps::g_plan_mailbox);
+    HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll, d_config.work_slabs, &plan);
     if (vr != HostCommandResult::Ok) return vr;
 
     // Seqlock writer (mirror ApplySetPipeline): odd → fence → write → fence → even.
@@ -71,6 +74,7 @@ __device__ HostCommandResult ApplySetProgram(const SetProgramPayload& payload)
 
     program->entry_pc = unroll.entry_pc;
     program->n_steps  = unroll.n_steps;
+    tapid::ps::g_plan_installed = plan;   // readers see it with the new program version
     for (uint32_t i = 0; i < unroll.n_steps; i++) {
         program->steps[i] = unroll.staging[i];
         program->reserve_peak[i] = unroll.reserve_peak[i];
@@ -84,7 +88,7 @@ __device__ HostCommandResult ApplySetProgram(const SetProgramPayload& payload)
     program->version.store(version + 2u, cuda::memory_order_release);
 
     if (d_config.work_pool_free != nullptr) {
-        d_config.work_pool_free->store((uint32_t)N_WORK_SLABS, cuda::memory_order_release);
+        d_config.work_pool_free->store((uint32_t)d_config.work_slabs, cuda::memory_order_release);
     }
     return HostCommandResult::Ok;
 }

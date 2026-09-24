@@ -43,6 +43,22 @@
         ::tapid::Plane::Sop, (uint16_t)(node_kind), &(desc), sizeof(SOP),         \
         nullptr, #tag}
 
+// REGISTER_SOP_VARIANT(tag, logical_kind, tp_degree, variant_kind)  (issue #187)
+//
+// Maps a LOGICAL node kind under a given TP degree to the BlockClass of its
+// registered TP-variant SOP. The variant SOP must ALSO be registered with the
+// ordinary REGISTER_SOP under `variant_kind`. LowerProgram replaces the logical
+// kind with variant_kind when the plan's tp_degree matches. tp_degree==1 is the
+// base SOP and is never registered. The mapping is uploaded to the device like
+// g_sop_table, so device-side unroll/lowering sees the same table.
+#define REGISTER_SOP_VARIANT(tag, logical_kind, tp_degree, variant_kind)           \
+    static ::tapid::SopVariantRef _tapid_sop_var_desc_##tag{                      \
+        (uint16_t)(logical_kind), (uint8_t)(tp_degree), 0u, (uint16_t)(variant_kind)}; \
+    static ::tapid::Registrar _tapid_sop_var_reg_##tag{                           \
+        ::tapid::Plane::SopVariant, (uint16_t)(logical_kind),                     \
+        &_tapid_sop_var_desc_##tag, sizeof(::tapid::SopVariantRef),               \
+        nullptr, #tag}
+
 // REGISTER_SOP_TILING(tag, node_kind, stage_fn...)
 //
 // One __host__ __device__ policy per SOP stage.  The host descriptor is used

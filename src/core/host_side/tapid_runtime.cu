@@ -38,6 +38,7 @@ const char* PlaneName(Plane p)
         case Plane::CoordProtocol: return "CoordProtocol";
         case Plane::HostSignal:    return "HostSignal";
         case Plane::SopTiling:     return "SopTiling";
+        case Plane::SopVariant:    return "SopVariant";
     }
     return "?";
 }
@@ -140,7 +141,7 @@ ModelHandle TapidRuntime::load_model(const ModelManifest& manifest, std::chrono:
     // Host fail-fast validation (no device round-trip). set_program re-runs this
     // internally; doing it here gives a clean, specific error before quiescing.
     ProgramUnroll unroll{};
-    HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll);
+    HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll, sched_.work_slabs());
     if (vr != HostCommandResult::Ok) {
         fprintf(stderr, "[tapid] load_model: host validation rejected the program (result=%u)\n",
                 (unsigned)vr);
@@ -153,15 +154,15 @@ ModelHandle TapidRuntime::load_model(const ModelManifest& manifest, std::chrono:
     // computation ran. A fragment callback cannot produce this; load_model +
     // ValidateAndUnrollProgram own it.
     if (unroll.reserve_peak[unroll.entry_pc] == 0u ||
-        unroll.reserve_peak[unroll.entry_pc] > (uint32_t)N_WORK_SLABS) {
-        fprintf(stderr, "[tapid] load_model: derived reserve_peak[%u]=%u out of range (cap=%zu)\n",
-                unroll.entry_pc, unroll.reserve_peak[unroll.entry_pc], N_WORK_SLABS);
+        unroll.reserve_peak[unroll.entry_pc] > sched_.work_slabs()) {
+        fprintf(stderr, "[tapid] load_model: derived reserve_peak[%u]=%u out of range (cap=%u)\n",
+                unroll.entry_pc, unroll.reserve_peak[unroll.entry_pc], sched_.work_slabs());
         return current_model_;
     }
 
     // Program publication is intentionally independent from weight binding:
     // adapters may bind once and publish/reload compatible programs repeatedly.
-    HostCommandResult r = sched_.set_program(payload, timeout);
+    HostCommandResult r = sched_.set_program(payload, timeout, manifest.placement.plan);
     if (r != HostCommandResult::Ok) {
         fprintf(stderr, "[tapid] load_model: set_program ack failed (result=%u)\n",
                 (unsigned)r);

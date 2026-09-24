@@ -68,8 +68,13 @@ def prefix_node_list(layer_range):
     return nodes
 
 
-def run_pipeline(gpu_ids, weights_per_dev, pipeline, abi, lib, embedding, tokens, timeout_ms):
-    """Bind, launch, set_program, submit, fetch. Returns a (tokens, HIDDEN) F32 tensor."""
+def run_pipeline(gpu_ids, weights_per_dev, pipeline, abi, lib, embedding, tokens, timeout_ms,
+                 deployment=None):
+    """Bind, launch, install, submit, fetch. Returns a (tokens, HIDDEN) F32 tensor.
+
+    With `deployment` the LOGICAL pipeline is installed with its load-time plan
+    (issue #187): the core lowers it, e.g. inserting core_pp_route at the split.
+    """
     import torch
     from tapid.bench.abi import Abi, DTYPE_F32
     from tapid.bench.session import Session
@@ -83,7 +88,10 @@ def run_pipeline(gpu_ids, weights_per_dev, pipeline, abi, lib, embedding, tokens
                 session.bind_weights_from_host(logical_id, w, timeout_ms=timeout_ms)
         session.launch()
         time.sleep(0.3)
-        session.set_program(pipeline.payload(), timeout_ms=timeout_ms)
+        if deployment is None:
+            session.set_program(pipeline.payload(), timeout_ms=timeout_ms)
+        else:
+            session.load_program(pipeline.payload(), deployment, timeout_ms=timeout_ms)
         rid = 0x1210_0000 + 1
         session.submit(rid, embedding, tokens, common.HIDDEN, dtype=DTYPE_F32)
         values, rows, cols = session.fetch(rid, tokens * common.HIDDEN, timeout_ms=timeout_ms)
@@ -101,6 +109,8 @@ def main(argv=None) -> int:
     p.add_argument("--lib", type=Path)
     p.add_argument("--timeout-ms", type=int, default=600_000)
     p.add_argument("--seed", type=int, default=20260827)
+    p.add_argument("--skip-legacy", action="store_true",
+                   help="skip run B (hand-written qwen27b_route_to_dev1 program)")
     args = p.parse_args(argv)
 
     import torch
@@ -141,29 +151,44 @@ def main(argv=None) -> int:
     outA = run_pipeline([args.gpu0], [w03], pipeA, abi, args.lib, embedding, args.tokens, args.timeout_ms)
     print(f"[A] done in {time.monotonic()-t0:.1f}s, {tuple(outA.shape)}", flush=True)
 
-    # --- run B: 2 card, layers 0..1 on GPU0, boundary, layers 2..3 on GPU1 ---
-    nodesB = prefix_node_list(range(2)) + [Node("qwen27b_route_to_dev1", 31)] + prefix_node_list(range(2, 4))
-    pipeB = Pipeline(nodesB, abi)
-    print(f"[B] 2-card pipeline: {pipeB} (boundary node @ index {len(prefix_node_list(range(2)))})", flush=True)
-    # split the already-built bundle by layer
     w_gpu0 = [w for w in w03 if w.layer_idx in (0, 1)]
     w_gpu1 = [w for w in w03 if w.layer_idx in (2, 3)]
+
+    # --- run B: 2 card, hand-written boundary node (legacy #148 program) ---
+    outB = None
+    if not args.skip_legacy:
+        nodesB = prefix_node_list(range(2)) + [Node("qwen27b_route_to_dev1", 31)] + prefix_node_list(range(2, 4))
+        pipeB = Pipeline(nodesB, abi)
+        print(f"[B] 2-card pipeline: {pipeB} (boundary node @ index {len(prefix_node_list(range(2)))})", flush=True)
+        t0 = time.monotonic()
+        outB = run_pipeline([args.gpu0, args.gpu1], [w_gpu0, w_gpu1], pipeB, abi, args.lib, embedding, args.tokens, args.timeout_ms)
+        print(f"[B] done in {time.monotonic()-t0:.1f}s, {tuple(outB.shape)}", flush=True)
+
+    # --- run C: 2 card, LOGICAL program + load-time PP plan (issue #187) ---
+    from tapid.bench.session import Deployment
+    dep = Deployment(pp_stages=2, pp_group=0b11, pp_split=(2, 0, 0))
+    print(f"[C] 2-card logical pipeline + plan {dep}", flush=True)
     t0 = time.monotonic()
-    outB = run_pipeline([args.gpu0, args.gpu1], [w_gpu0, w_gpu1], pipeB, abi, args.lib, embedding, args.tokens, args.timeout_ms)
-    print(f"[B] done in {time.monotonic()-t0:.1f}s, {tuple(outB.shape)}", flush=True)
+    outC = run_pipeline([args.gpu0, args.gpu1], [w_gpu0, w_gpu1], pipeA, abi, args.lib, embedding,
+                        args.tokens, args.timeout_ms, deployment=dep)
+    print(f"[C] done in {time.monotonic()-t0:.1f}s, {tuple(outC.shape)}", flush=True)
+    exact_C = bool(torch.equal(outA, outC))
+    print(f"[compare] A vs C bit-identical: {exact_C}", flush=True)
 
     # --- compare ---
-    diff = (outA - outB).abs()
-    metrics = dict(
-        max_abs=diff.max().item(),
-        mean_abs=diff.mean().item(),
-        rel_max=diff.max().item() / (outA.abs().max().item() or 1.0),
-        finite_A=bool(torch.isfinite(outA).all()),
-        finite_B=bool(torch.isfinite(outB).all()),
-        allclose=bool(torch.allclose(outA, outB, atol=1e-3, rtol=1e-3)),
-    )
-    print("[compare] A vs B:", metrics)
-    ok = metrics["max_abs"] < 1e-2 and metrics["finite_A"] and metrics["finite_B"]
+    ok = exact_C and bool(torch.isfinite(outC).all())
+    if outB is not None:
+        diff = (outA - outB).abs()
+        metrics = dict(
+            max_abs=diff.max().item(),
+            mean_abs=diff.mean().item(),
+            rel_max=diff.max().item() / (outA.abs().max().item() or 1.0),
+            finite_A=bool(torch.isfinite(outA).all()),
+            finite_B=bool(torch.isfinite(outB).all()),
+            allclose=bool(torch.allclose(outA, outB, atol=1e-3, rtol=1e-3)),
+        )
+        print("[compare] A vs B:", metrics)
+        ok = ok and metrics["max_abs"] < 1e-2 and metrics["finite_A"] and metrics["finite_B"]
     print("RESULT:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

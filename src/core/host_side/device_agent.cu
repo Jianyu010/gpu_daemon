@@ -59,12 +59,14 @@ REGISTER_HOST_SIGNAL(TestEchoSignal, SignalId::TestEcho,
                      TestEchoSignalHandler, HostSignalCompletion::Immediate);
 #endif
 
-DeviceAgent::DeviceAgent(int physical_gpu, int logical_id, uint32_t active_device_count)
+DeviceAgent::DeviceAgent(int physical_gpu, int logical_id, uint32_t active_device_count,
+                         uint32_t work_slabs, uint32_t recv_ring_depth)
     : gpu_(physical_gpu), logical_id_(logical_id),
       active_device_count_(active_device_count),
-      active_recv_slabs_(active_device_count * (uint32_t)N_RECV_RING_DEPTH),
-      active_work_pool_total_((uint32_t)N_WORK_SLABS +
-                              active_device_count * (uint32_t)N_RECV_RING_DEPTH)
+      work_slabs_(work_slabs),
+      recv_ring_depth_(recv_ring_depth),
+      active_recv_slabs_(active_device_count * recv_ring_depth),
+      active_work_pool_total_(work_slabs + active_device_count * recv_ring_depth)
 {
     CUDA_CHECK(cudaSetDevice(gpu_));
 }
@@ -1001,11 +1003,12 @@ bool DeviceAgent::DeviceMemAlloc()
     // One contiguous HBM matrix arena; each work DataBlock is a logical slice. Step-1 keeps
     // slabs batch-sized (BUFFER_SIZE) so existing multi-stage pipelines keep full intermediates;
     // real small-slab (SLAB_ROWS) MoE sizing lands with the per-SOP block-set claim (Step 2/3).
-    // Step 4.5: pool = N_WORK_SLABS locally claimable slabs + carved reception-ring
+    // Step 4.5: pool = work_slabs locally claimable slabs + carved reception-ring
     // slots (issues #30/#31). Recv slots are appended AFTER the local slabs so every
-    // existing local-budget invariant (free == N_WORK_SLABS) holds.
-    // Issue #63: HBM is allocated for the ACTIVE pool only (rings exist per active
-    // sender); descriptor-table capacity stays MAX_WORK_POOL_TOTAL with a null tail.
+    // existing local-budget invariant (free == work_slabs) holds.
+    // Issue #63/#187: HBM is allocated for the ACTIVE pool only (rings exist per active
+    // sender, at the launch-time recv_ring_depth); descriptor-table capacity stays
+    // MAX_WORK_POOL_TOTAL with a null tail.
     const size_t work_total = (size_t)active_work_pool_total_;
     CUDA_CHECK(cudaMalloc(&d_work_arena_, work_total * BUFFER_SIZE));
     CUDA_CHECK(cudaMemset(d_work_arena_, 0, work_total * BUFFER_SIZE));
@@ -1037,9 +1040,9 @@ bool DeviceAgent::DeviceMemAlloc()
         h_wb.contrib_count      = d_work_contrib_  + (uint64_t)i * N_BATCH_ROW;   // R2 (inert until 5b)
         h_wb.valid              = d_work_valid_    + (uint64_t)i * N_BATCH_ROW;
         h_wb.n_rows_meta        = (uint32_t)N_BATCH_ROW;
-        // Ring layout: slot j of the ring fed by sender s has id N_WORK_SLABS + s*DEPTH + j.
-        h_wb.recv_src_device    = (i >= (int)N_WORK_SLABS)
-                                      ? (uint32_t)((i - (int)N_WORK_SLABS) / N_RECV_RING_DEPTH)
+        // Ring layout: slot j of the ring fed by sender s has id work_slabs + s*DEPTH + j.
+        h_wb.recv_src_device    = (i >= (int)work_slabs_)
+                                      ? (uint32_t)((i - (int)work_slabs_) / recv_ring_depth_)
                                       : 0xFFFFFFFFu;
         h_wb.status.store(B_CLEANED, cuda::memory_order_relaxed);
         CUDA_CHECK(cudaMalloc(&d_work_container_[i], sizeof(DataBlock)));
@@ -1052,7 +1055,7 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaMemcpy(d_work_, d_work_container_, MAX_WORK_POOL_TOTAL * sizeof(DataBlock*), cudaMemcpyHostToDevice));
     printf("[DeviceMemAlloc] work pool set (%d local slabs + %u active recv-ring slots"
            " of %d capacity, %zu MB each)\n",
-           (int)N_WORK_SLABS, active_recv_slabs_, (int)MAX_RECV_SLABS,
+           (int)work_slabs_, active_recv_slabs_, (int)MAX_RECV_SLABS,
            BUFFER_SIZE / (1024 * 1024));
 
     // Step 4.5: receiver-owned PER-SLOT release counters (P2P-readable by senders).
@@ -1068,7 +1071,7 @@ bool DeviceAgent::DeviceMemAlloc()
     // ApplySetProgram resets it after a validated install.
     {
         CUDA_CHECK(cudaMalloc(&d_work_pool_free_, sizeof(cuda::atomic<uint32_t, cuda::thread_scope_device>)));
-        uint32_t free_init = (uint32_t)N_WORK_SLABS;
+        uint32_t free_init = (uint32_t)work_slabs_;
         CUDA_CHECK(cudaMemcpy(d_work_pool_free_, &free_init, sizeof(uint32_t), cudaMemcpyHostToDevice));
     }
     printf("[DeviceMemAlloc] work-pool free counter initialized\n");

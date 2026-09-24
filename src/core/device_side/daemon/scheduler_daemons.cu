@@ -4,6 +4,7 @@
 #include "core/shared/data_substrate.cuh"
 #include "tapid/weights.cuh"  // DenseWeightStageRoleSlot — union-safe role read
 #include "core/shared/sop_registry.cuh"    // Step 3: SopFor + closed tile-strategy hook ids
+#include "core/shared/parallel_strategies.cuh"  // issue #187: installed plan (fan-out mask, gather arity)
 #include "core/shared/auxiliary.cuh"        // TapidGlobalClockNs (issue #122 probe)
 #include "core/device_side/daemon/graph_orchestration.cuh"  // graph instance publication
 
@@ -494,9 +495,17 @@ __device__ uint32_t SopFanoutCount(const SOP* sop)
     return (n > active) ? active : n;
 }
 
-__device__ uint32_t SopGatherSourceCount(const SOP* sop)
+__device__ uint32_t SopGatherSourceCount(const SOP* sop, BlockClass kind)
 {
     if (sop == nullptr || sop->fetch != FetchRule::GatherByKeyWindow) return 1u;
+    // Issue #187: core_tp_sum reduces one partial per TP rank of the INSTALLED
+    // plan; its SOP declares no static arity. Above MAX_JOB_INPUTS the whole-block
+    // gather cannot bind it (N-way gather table is issue #187 S4) -> 0 = refuse.
+    if (kind == tapid::ps::kCoreTpSumKind) {
+        const tapid::ps::ParallelPlan plan = tapid::ps::LoadPlan(&tapid::ps::g_plan_installed);
+        const uint32_t n = tapid::ps::GatherArityFor(plan, kind, 0u);
+        return (n == 0u || n > (uint32_t)MAX_JOB_INPUTS) ? 0u : n;
+    }
     // #34: the per-sequence window recipe consumes contributions ON ARRIVAL — one source
     // per issue, no K-whole-block barrier (that barrier is exactly what parked ring slots).
     if (sop->has_combine != 0u && sop->combine_rule.emit == EmitRule::EmitPerSequence) {
@@ -512,10 +521,14 @@ __device__ uint32_t SopGatherSourceCount(const SOP* sop)
 // Destination mask convention for BulkByDevice SOPs: stage[0].params.gemm.split_k is a
 // logical-device bitmask (bit d => device d is a fan-out destination). 0 = Tier-1 local
 // fan-out (recv table = local reserved slabs, slot-indexed) — unchanged behavior.
-__device__ uint32_t SopFanoutDeviceMask(const SOP* sop)
+__device__ uint32_t SopFanoutDeviceMask(const SOP* sop, const Step& step)
 {
     if (sop == nullptr || sop->fanout != FanoutRule::BulkByDevice) return 0u;
-    return sop->stage[0].params.gemm.split_k;
+    const uint32_t legacy = sop->stage[0].params.gemm.split_k;
+    if (legacy != tapid::ps::kFanoutMaskFromPlan) return legacy;
+    // Issue #187: a core route SOP names no device; the installed plan does.
+    const tapid::ps::ParallelPlan plan = tapid::ps::LoadPlan(&tapid::ps::g_plan_installed);
+    return tapid::ps::FanoutMaskFor(plan, step.node_kind, step.layer_idx, legacy);
 }
 
 // Sender-local ring mirror: claims issued to each destination device's ring (this device's
@@ -530,13 +543,14 @@ __device__ bool PeerRingHasCredit(uint32_t dst)
     // Issue #45: PER-SLOT credit. Claim i lands in slot i%depth; that exact slot must
     // have been released i/depth times (its epoch fully recycled) — a ring-wide count
     // can be satisfied by a DIFFERENT slot when consumption is out of order.
+    const uint32_t depth = d_config.recv_ring_depth;
     const uint32_t i = g_recv_claimed[dst];
-    const uint32_t slot = i % (uint32_t)N_RECV_RING_DEPTH;
-    const uint32_t cell = d_config.self_device_id * (uint32_t)N_RECV_RING_DEPTH + slot;
+    const uint32_t slot = i % depth;
+    const uint32_t cell = d_config.self_device_id * depth + slot;
     const uint32_t released = released_arr[cell].load(cuda::memory_order_acquire);
     // Slot i%depth has been used floor(i/depth) times before this claim; every prior
     // use must have completed its release for the slot to be free.
-    return released >= i / (uint32_t)N_RECV_RING_DEPTH;
+    return released >= i / depth;
 }
 
 // Commit one ring claim on device dst: returns the peer descriptor (P2P pointer, metadata
@@ -545,16 +559,17 @@ __device__ bool PeerRingHasCredit(uint32_t dst)
 // claims round-robin the ring, so claim i carries epoch floor(i / depth).
 __device__ DataBlock* ClaimPeerRecvSlot(uint32_t dst, BlockRef* ref_out)
 {
+    const uint32_t depth = d_config.recv_ring_depth;
     const uint32_t self = d_config.self_device_id;
     const uint32_t i = g_recv_claimed[dst]++;
-    const uint32_t slot = i % (uint32_t)N_RECV_RING_DEPTH;
-    const uint32_t ring_idx = self * (uint32_t)N_RECV_RING_DEPTH + slot;
+    const uint32_t slot = i % depth;
+    const uint32_t ring_idx = self * depth + slot;
     DataBlock* peer = d_config.peer_recv_block[dst][ring_idx];
     ref_out->device_id  = dst;
     ref_out->pool_id    = POOL_WORK;
-    ref_out->dblock_id  = (uint32_t)N_WORK_SLABS + ring_idx;
+    ref_out->dblock_id  = d_config.work_slabs + ring_idx;
     ref_out->row_id     = 0u;
-    ref_out->slot_epoch = i / (uint32_t)N_RECV_RING_DEPTH;
+    ref_out->slot_epoch = i / depth;
     return peer;
 }
 
@@ -590,7 +605,7 @@ __device__ void RecvReleaseSlab(DataBlock* blk)
         for (uint32_t r = 0; r < n; r++) blk->valid[r] = 0u;
     }
     blk->count.store(0u, cuda::memory_order_release);
-    const uint32_t cell = blk->dblock_id - (uint32_t)N_WORK_SLABS;  // == src*depth + slot
+    const uint32_t cell = blk->dblock_id - d_config.work_slabs;  // == src*depth + slot
     SubstrateReleaseToCleaned(blk);
     if (d_config.recv_released != nullptr && cell < (uint32_t)MAX_RECV_SLABS) {
         d_config.recv_released[cell].fetch_add(1u, cuda::memory_order_release);
@@ -605,7 +620,8 @@ __device__ void RecvReleaseSlab(DataBlock* blk)
 // whole-block fire (D3.6 discriminant). Bookkeeping is JobIssuer-thread-0-owned; SBW only
 // clears the in-flight flag at batch completion (single-writer split, #41 discipline).
 
-static const uint32_t MAX_COMBINE_WINDOWS = 2;
+// MAX_COMBINE_WINDOWS is a shared core capacity (config.cuh, issue #187 — the
+// ValidatePlan I1 bound references it); the seq-bookkeeping cap below stays local.
 static const uint32_t MAX_WINDOW_SEQS     = 8;
 enum : uint32_t { WIN_FREE = 0, WIN_CONSUME = 1, WIN_EMIT = 2 };
 
@@ -952,7 +968,7 @@ __device__ bool FetchCandidateReady(
     if (!ReadProgramStep(blk->pc, step)) return true;
     SopLookup lk = SopFor(step.node_kind);
     if (!lk.available) return true;
-    const uint32_t need = SopGatherSourceCount(lk.sop);
+    const uint32_t need = SopGatherSourceCount(lk.sop, step.node_kind);
     if (need <= 1u) return true;
     return CountReadySameGatherKey(blk, pool_a, n_a, pool_b, n_b) >= need;
 }
@@ -1589,14 +1605,14 @@ __device__ bool ClaimMaskedFanoutOutputs(
             static __device__ uint32_t s_credit_warn = 0u;
             if ((s_credit_warn++ % 200000u) == 0u) {
                 auto* rel = d_config.peer_recv_released[d];
+                const uint32_t depth = d_config.recv_ring_depth;
                 const uint32_t i = g_recv_claimed[d];
-                const uint32_t cell = d_config.self_device_id * (uint32_t)N_RECV_RING_DEPTH +
-                                      i % (uint32_t)N_RECV_RING_DEPTH;
+                const uint32_t cell = d_config.self_device_id * depth + i % depth;
                 printf("[gpu%u] masked fanout: no ring credit dst=%u claimed=%u "
                        "slot_released=%u want=%u\n",
                        d_config.self_device_id, d, i,
                        rel ? rel[cell].load(cuda::memory_order_acquire) : 0xFFFFFFFFu,
-                       i / (uint32_t)N_RECV_RING_DEPTH);
+                       i / depth);
             }
 #endif
             return false;
@@ -2333,7 +2349,7 @@ __device__ void JobIssuer()
 
                 if (!b_exit && frontier.program_path && sop != nullptr &&
                     sop->fetch == FetchRule::GatherByKeyWindow) {
-                    gather_n_inputs = SopGatherSourceCount(sop);
+                    gather_n_inputs = SopGatherSourceCount(sop, frontier.step.node_kind);
                     if (gather_n_inputs == 0u || gather_n_inputs > (uint32_t)MAX_JOB_INPUTS ||
                         !ClaimGatherInputs(this_buffer_in, gather_n_inputs, gather_inputs)) {
                         this_buffer_in->status.store(B_READY, cuda::memory_order_release);
@@ -2760,7 +2776,7 @@ __device__ void JobIssuer()
                         b_exit = true;
                     } else if (frontier.program_path && sop != nullptr &&
                                sop->fanout == FanoutRule::BulkByDevice &&
-                               ((fanout_mask = SopFanoutDeviceMask(sop)),
+                               ((fanout_mask = SopFanoutDeviceMask(sop, frontier.step)),
                                 (fanout_mask == 0u
                                      ? !BindGraphFanoutOutputs(
                                            this_sb, graph_slots, graph_slabs,
@@ -3708,7 +3724,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                              r++) {
                             DataBlock* recv = sb->recv_blocks[r];
                             if (recv == nullptr) continue;
-                            if (sb->recv_refs[r].dblock_id >= (uint32_t)N_WORK_SLABS &&
+                            if (sb->recv_refs[r].dblock_id >= d_config.work_slabs &&
                                 sb->recv_refs[r].pool_id == POOL_WORK) {
                                 // Reception-ring destination (#31), self OR peer: the
                                 // receiver owns it via land-!=-run — NEVER leak a
