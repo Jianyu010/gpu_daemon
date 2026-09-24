@@ -1971,6 +1971,7 @@ __device__ void InitScoreboard(
         for (uint32_t i = 0; i < MAX_DEVICES; i++) {
             sb->recv_blocks[i] = nullptr;
             sb->recv_refs[i] = BlockRef{};
+            sb->dest_rows[i] = ScoreBoard::DEST_ROWS_UNSET;   // C-EP2
         }
         sb->n_recv = 0u;
         sb->n_stages = n_stages;
@@ -3730,6 +3731,19 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     } else if (cleaning_output->pool_id == POOL_WORK) {
                         cleaning_output->bound_sb = sb;
                         ready_blocks[ready_n++] = cleaning_output;
+                    }
+                    // C-EP2: a dispatch body that wrote per-destination row counts
+                    // (TileCtx::set_dest_rows) overrides the uniform final_rows the
+                    // issuer pre-stamped. Destinations without a written count — every
+                    // non-EP BulkByDevice SOP — keep final_rows. 0 is a real count
+                    // (zero-row destinations still publish, G2.3).
+                    for (uint32_t rd = 0; rd < sb->n_recv && rd < (uint32_t)MAX_DEVICES; rd++) {
+                        const uint32_t dev = sb->recv_refs[rd].device_id;
+                        if (dev < (uint32_t)MAX_DEVICES &&
+                            sb->dest_rows[dev] != ScoreBoard::DEST_ROWS_UNSET &&
+                            sb->recv_blocks[rd] != nullptr) {
+                            sb->recv_blocks[rd]->token_row_n = sb->dest_rows[dev];
+                        }
                     }
                 }
                 if (cleaning_program_path) {
