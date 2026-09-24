@@ -530,13 +530,14 @@ __device__ bool PeerRingHasCredit(uint32_t dst)
     // Issue #45: PER-SLOT credit. Claim i lands in slot i%depth; that exact slot must
     // have been released i/depth times (its epoch fully recycled) — a ring-wide count
     // can be satisfied by a DIFFERENT slot when consumption is out of order.
+    const uint32_t depth = d_config.recv_ring_depth;
     const uint32_t i = g_recv_claimed[dst];
-    const uint32_t slot = i % (uint32_t)N_RECV_RING_DEPTH;
-    const uint32_t cell = d_config.self_device_id * (uint32_t)N_RECV_RING_DEPTH + slot;
+    const uint32_t slot = i % depth;
+    const uint32_t cell = d_config.self_device_id * depth + slot;
     const uint32_t released = released_arr[cell].load(cuda::memory_order_acquire);
     // Slot i%depth has been used floor(i/depth) times before this claim; every prior
     // use must have completed its release for the slot to be free.
-    return released >= i / (uint32_t)N_RECV_RING_DEPTH;
+    return released >= i / depth;
 }
 
 // Commit one ring claim on device dst: returns the peer descriptor (P2P pointer, metadata
@@ -545,16 +546,17 @@ __device__ bool PeerRingHasCredit(uint32_t dst)
 // claims round-robin the ring, so claim i carries epoch floor(i / depth).
 __device__ DataBlock* ClaimPeerRecvSlot(uint32_t dst, BlockRef* ref_out)
 {
+    const uint32_t depth = d_config.recv_ring_depth;
     const uint32_t self = d_config.self_device_id;
     const uint32_t i = g_recv_claimed[dst]++;
-    const uint32_t slot = i % (uint32_t)N_RECV_RING_DEPTH;
-    const uint32_t ring_idx = self * (uint32_t)N_RECV_RING_DEPTH + slot;
+    const uint32_t slot = i % depth;
+    const uint32_t ring_idx = self * depth + slot;
     DataBlock* peer = d_config.peer_recv_block[dst][ring_idx];
     ref_out->device_id  = dst;
     ref_out->pool_id    = POOL_WORK;
-    ref_out->dblock_id  = (uint32_t)N_WORK_SLABS + ring_idx;
+    ref_out->dblock_id  = d_config.work_slabs + ring_idx;
     ref_out->row_id     = 0u;
-    ref_out->slot_epoch = i / (uint32_t)N_RECV_RING_DEPTH;
+    ref_out->slot_epoch = i / depth;
     return peer;
 }
 
@@ -590,7 +592,7 @@ __device__ void RecvReleaseSlab(DataBlock* blk)
         for (uint32_t r = 0; r < n; r++) blk->valid[r] = 0u;
     }
     blk->count.store(0u, cuda::memory_order_release);
-    const uint32_t cell = blk->dblock_id - (uint32_t)N_WORK_SLABS;  // == src*depth + slot
+    const uint32_t cell = blk->dblock_id - d_config.work_slabs;  // == src*depth + slot
     SubstrateReleaseToCleaned(blk);
     if (d_config.recv_released != nullptr && cell < (uint32_t)MAX_RECV_SLABS) {
         d_config.recv_released[cell].fetch_add(1u, cuda::memory_order_release);
@@ -1589,14 +1591,14 @@ __device__ bool ClaimMaskedFanoutOutputs(
             static __device__ uint32_t s_credit_warn = 0u;
             if ((s_credit_warn++ % 200000u) == 0u) {
                 auto* rel = d_config.peer_recv_released[d];
+                const uint32_t depth = d_config.recv_ring_depth;
                 const uint32_t i = g_recv_claimed[d];
-                const uint32_t cell = d_config.self_device_id * (uint32_t)N_RECV_RING_DEPTH +
-                                      i % (uint32_t)N_RECV_RING_DEPTH;
+                const uint32_t cell = d_config.self_device_id * depth + i % depth;
                 printf("[gpu%u] masked fanout: no ring credit dst=%u claimed=%u "
                        "slot_released=%u want=%u\n",
                        d_config.self_device_id, d, i,
                        rel ? rel[cell].load(cuda::memory_order_acquire) : 0xFFFFFFFFu,
-                       i / (uint32_t)N_RECV_RING_DEPTH);
+                       i / depth);
             }
 #endif
             return false;
@@ -3708,7 +3710,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                              r++) {
                             DataBlock* recv = sb->recv_blocks[r];
                             if (recv == nullptr) continue;
-                            if (sb->recv_refs[r].dblock_id >= (uint32_t)N_WORK_SLABS &&
+                            if (sb->recv_refs[r].dblock_id >= d_config.work_slabs &&
                                 sb->recv_refs[r].pool_id == POOL_WORK) {
                                 // Reception-ring destination (#31), self OR peer: the
                                 // receiver owns it via land-!=-run — NEVER leak a

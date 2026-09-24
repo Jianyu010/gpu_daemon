@@ -15,7 +15,15 @@ import ctypes
 from dataclasses import dataclass
 from typing import Iterable, Sequence
 
-from .abi import Abi, DenseWeightSpecV2, TapidError, DTYPE_F32, DTYPE_BF16
+from .abi import (
+    Abi,
+    DenseWeightSpecV2,
+    TapidError,
+    DTYPE_F32,
+    DTYPE_BF16,
+    N_WORK_SLABS,
+    N_RECV_RING_DEPTH,
+)
 
 
 def _as_float_ptr(data) -> "tuple[ctypes.POINTER(ctypes.c_float), int]":
@@ -104,7 +112,8 @@ class Session:
     """
 
     def __init__(self, gpu_ids: Sequence[int], synthetic_experts: bool = False,
-                 abi: Abi | None = None):
+                 abi: Abi | None = None, work_slabs: int | None = None,
+                 recv_ring_depth: int | None = None):
         self.abi = abi or Abi()
         self._lib = self.abi.lib
         self._handle = None
@@ -113,8 +122,17 @@ class Session:
         # from freeing weight memory the daemons still dereference.
         self._bound_keepalive: list = []
 
+        # Issue #187 launch-time pools: None -> today's compile-time defaults
+        # (read back from the ABI so the C++ side stays the single source of truth).
+        if work_slabs is None:
+            work_slabs = self.abi[N_WORK_SLABS]
+        if recv_ring_depth is None:
+            recv_ring_depth = self.abi[N_RECV_RING_DEPTH]
+
         ids = (ctypes.c_int * len(gpu_ids))(*gpu_ids)
-        h = self._lib.tapid_open(ids, len(gpu_ids), 1 if synthetic_experts else 0)
+        h = self._lib.tapid_open_with_pools(
+            ids, len(gpu_ids), 1 if synthetic_experts else 0,
+            work_slabs, recv_ring_depth)
         if not h:
             raise TapidError(self.abi.last_error())
         self._handle = ctypes.c_void_p(h)

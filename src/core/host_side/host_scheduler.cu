@@ -73,7 +73,8 @@ HostScheduler::~HostScheduler()
     Shutdown();
 }
 
-bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices, bool synthetic_experts)
+bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices, bool synthetic_experts,
+                               uint32_t work_slabs, uint32_t recv_ring_depth)
 {
     // Issue #63 launch validation — all checks BEFORE any DeviceAgent is created.
     if (gpu_ids == nullptr || n_devices == 0u) {
@@ -85,6 +86,20 @@ bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices, bool synt
                 n_devices, MAX_DEVICES);
         return false;
     }
+    // Issue #187 launch-time pool validation (before any allocation): realized
+    // counts must be non-zero and within the compile-time caps that size the tables.
+    if (work_slabs == 0u || work_slabs > (uint32_t)MAX_WORK_SLABS_CAP) {
+        fprintf(stderr, "[Scheduler] Initialize: work_slabs=%u out of range [1,%zu]\n",
+                work_slabs, MAX_WORK_SLABS_CAP);
+        return false;
+    }
+    if (recv_ring_depth == 0u || recv_ring_depth > (uint32_t)MAX_RECV_RING_DEPTH_CAP) {
+        fprintf(stderr, "[Scheduler] Initialize: recv_ring_depth=%u out of range [1,%zu]\n",
+                recv_ring_depth, MAX_RECV_RING_DEPTH_CAP);
+        return false;
+    }
+    work_slabs_ = work_slabs;
+    recv_ring_depth_ = recv_ring_depth;
     int cuda_count = 0;
     cudaError_t cerr = cudaGetDeviceCount(&cuda_count);
     if (cerr != cudaSuccess) {
@@ -110,7 +125,8 @@ bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices, bool synt
 
     for (uint32_t i = 0; i < active_device_count_; i++) {
         gpu_ids_[i] = gpu_ids[i];
-        agents_[i] = std::make_unique<DeviceAgent>(gpu_ids_[i], (int)i, active_device_count_);
+        agents_[i] = std::make_unique<DeviceAgent>(gpu_ids_[i], (int)i, active_device_count_,
+                                                   work_slabs_, recv_ring_depth_);
         if (!agents_[i]->Initialize()) {
             fprintf(stderr, "[Scheduler] Failed to initialize DeviceAgent for physical gpu %d (logical %u)\n",
                 gpu_ids_[i], i);
@@ -274,9 +290,10 @@ void HostScheduler::WireUpCrossDevicePointers()
     ExpertRouterMap* d_erm = nullptr;
     cudaHostGetDevicePointer(&d_erm, h_router_map_, 0);
 
-    // Runtime-derived active sizes (issue #63): reception rings exist only for
-    // active senders; the descriptor TABLE capacity stays MAX_WORK_POOL_TOTAL.
-    const uint32_t active_recv_slabs = active_device_count_ * (uint32_t)N_RECV_RING_DEPTH;
+    // Runtime-derived active sizes (issue #63/#187): reception rings exist only for
+    // active senders, at the launch-time depth; the descriptor TABLE capacity stays
+    // MAX_WORK_POOL_TOTAL.
+    const uint32_t active_recv_slabs = active_device_count_ * recv_ring_depth_;
 
     for (int i = 0; i < (int)active_device_count_; i++) {
         DeviceConfig cfg{};   // zero-init: inactive peer-table tails stay null/zero
@@ -317,9 +334,11 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.term_in_hint          = agents_[i]->GetDeviceTermInHint();
         cfg.term_out_hint         = agents_[i]->GetDeviceTermOutHint();
         cfg.work_pool             = agents_[i]->GetDeviceWorkPool();
-        // Runtime pool size = local slabs + ACTIVE recv rings (issue #63); the
+        // Runtime pool size = local slabs + ACTIVE recv rings (issue #63/#187); the
         // trailing [active, MAX] ring-table cells exist but are never scanned.
-        cfg.work_pool_size        = N_WORK_SLABS + active_recv_slabs;
+        cfg.work_pool_size        = work_slabs_ + active_recv_slabs;
+        cfg.work_slabs            = work_slabs_;
+        cfg.recv_ring_depth       = recv_ring_depth_;
         cfg.term_in_arena         = agents_[i]->GetTermInArena();
         cfg.term_out_arena        = agents_[i]->GetTermOutArena();
         cfg.work_arena            = agents_[i]->GetWorkArena();
@@ -354,11 +373,11 @@ void HostScheduler::WireUpCrossDevicePointers()
             cfg.peer_work_valid[j]      = agents_[j]->GetWorkValid();
             cfg.peer_work_contrib[j]    = agents_[j]->GetWorkContrib();   // #34
             cfg.peer_recv_released[j]   = agents_[j]->GetDeviceRecvReleased();
-            // Only ACTIVE ring slots are allocated on device j (issue #63);
+            // Only ACTIVE ring slots are allocated on device j (issue #63/#187);
             // table cells [active_recv_slabs, MAX_RECV_SLABS) stay null.
             for (uint32_t k = 0; k < active_recv_slabs; k++) {
                 cfg.peer_recv_block[j][k] =
-                    agents_[j]->GetWorkBlockDesc((uint32_t)(N_WORK_SLABS + k));
+                    agents_[j]->GetWorkBlockDesc((uint32_t)(work_slabs_ + k));
             }
         }
         agents_[i]->UploadDeviceConfig(cfg);
@@ -701,7 +720,7 @@ HostCommandResult HostScheduler::set_program(
     // (0) Host fail-fast: reject a malformed program before any device round-trip or admission
     //     block — the SAME validator the device install and Gate A use.
     ProgramUnroll unroll;
-    HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll);
+    HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll, work_slabs_);
     if (vr != HostCommandResult::Ok) return vr;
 
     // (0b) ...and reject one that cannot be TEMPLATED, for the same reason and
@@ -955,11 +974,11 @@ uint32_t HostScheduler::ReadAgentRecvReleased(int logical_id, int sender) const
     // Per-slot counters (issue #45): return the ring total for (receiver, sender).
     cudaSetDevice(gpu_ids_[logical_id]);
     uint32_t total = 0u;
-    for (int s = 0; s < (int)N_RECV_RING_DEPTH; s++) {
+    for (int s = 0; s < (int)recv_ring_depth_; s++) {
         uint32_t v = 0u;
         cudaMemcpy(&v,
                    reinterpret_cast<const char*>(agents_[logical_id]->GetDeviceRecvReleased()) +
-                       ((size_t)sender * N_RECV_RING_DEPTH + s) *
+                       ((size_t)sender * recv_ring_depth_ + s) *
                            sizeof(cuda::atomic<uint32_t, cuda::thread_scope_system>),
                    sizeof(uint32_t), cudaMemcpyDeviceToHost);
         total += v;

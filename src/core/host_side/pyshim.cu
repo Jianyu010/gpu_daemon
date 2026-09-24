@@ -208,6 +208,8 @@ int tapid_abi_sizes(uint32_t* out, size_t n)
         (uint32_t)sizeof(TapidDenseWeightSpec), // 18
         (uint32_t)sizeof(TapidDenseWeightSpecV2),// 19
         (uint32_t)N_RECV_RING_DEPTH,             // 20
+        (uint32_t)MAX_WORK_SLABS_CAP,            // 21
+        (uint32_t)MAX_RECV_RING_DEPTH_CAP,       // 22
     };
     const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
     if (out == nullptr) return count;          // query the count with a null buffer
@@ -261,7 +263,8 @@ int tapid_registry_list(char* buf, size_t cap)
 // gpu_ids: n physical device indices, 1..MAX_DEVICES. synthetic_experts stands
 // up a SyntheticExpertPool per device (constant float(expert_id)) bound through
 // the same door — pass 0 when the caller will bind real torch tensors.
-TapidSession* tapid_open(const int* gpu_ids, uint32_t n, int synthetic_experts)
+TapidSession* tapid_open_with_pools(const int* gpu_ids, uint32_t n, int synthetic_experts,
+                                    uint32_t work_slabs, uint32_t recv_ring_depth)
 {
     try {
         if (gpu_ids == nullptr || n == 0 || n > (uint32_t)MAX_DEVICES) {
@@ -269,10 +272,12 @@ TapidSession* tapid_open(const int* gpu_ids, uint32_t n, int synthetic_experts)
             return nullptr;
         }
         TapidSession* s = new TapidSession();
-        if (!s->sched.Initialize(gpu_ids, n, synthetic_experts != 0)) {
+        if (!s->sched.Initialize(gpu_ids, n, synthetic_experts != 0,
+                                 work_slabs, recv_ring_depth)) {
             delete s;
             SetError("HostScheduler::Initialize failed — a duplicate SOP id, an invalid "
-                     "descriptor, or an unusable device id; the registrar printed which");
+                     "descriptor, an unusable device id, or launch pools out of range; "
+                     "the registrar printed which");
             return nullptr;
         }
         s->n_devices = n;
@@ -282,6 +287,12 @@ TapidSession* tapid_open(const int* gpu_ids, uint32_t n, int synthetic_experts)
         SetError(e.what());
         return nullptr;
     }
+}
+
+TapidSession* tapid_open(const int* gpu_ids, uint32_t n, int synthetic_experts)
+{
+    return tapid_open_with_pools(gpu_ids, n, synthetic_experts,
+                                 (uint32_t)N_WORK_SLABS, (uint32_t)N_RECV_RING_DEPTH);
 }
 
 int tapid_launch(TapidSession* s)

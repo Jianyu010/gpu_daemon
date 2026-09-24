@@ -51,7 +51,8 @@ __host__ __device__ inline uint32_t Step2StubWorkDemand(const Step& st)
 // Validate the section list and unroll it into out.staging[]. Returns Ok or InvalidPayload.
 // All gates are computable at load with no Step-3 input (the K_max>=1 gate is an inert stub).
 __host__ __device__ inline HostCommandResult
-ValidateAndUnrollProgram(const SetProgramPayload& p, ProgramUnroll& out)
+ValidateAndUnrollProgram(const SetProgramPayload& p, ProgramUnroll& out,
+                         uint32_t work_slab_cap = (uint32_t)N_WORK_SLABS)
 {
     if (p.n_sections == 0u || p.n_sections > (uint32_t)MAX_PROGRAM_SECTIONS)
         return HostCommandResult::InvalidPayload;
@@ -147,7 +148,7 @@ ValidateAndUnrollProgram(const SetProgramPayload& p, ProgramUnroll& out)
     }
 
     if (out.reserve_peak[p.entry_pc] == 0u ||
-        out.reserve_peak[p.entry_pc] > (uint32_t)N_WORK_SLABS) {
+        out.reserve_peak[p.entry_pc] > work_slab_cap) {
         return HostCommandResult::InvalidPayload;
     }
 

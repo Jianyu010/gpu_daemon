@@ -42,7 +42,9 @@ from pathlib import Path
     SZ_DENSE_WEIGHT_SPEC,
     SZ_DENSE_WEIGHT_SPEC_V2,
     N_RECV_RING_DEPTH,
-) = range(21)
+    MAX_WORK_SLABS_CAP,
+    MAX_RECV_RING_DEPTH_CAP,
+) = range(23)
 
 SECTION_REPEAT = 1
 SECTION_FLAT = 2
@@ -229,6 +231,12 @@ def _declare(lib: ctypes.CDLL) -> None:
 
     lib.tapid_open.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint32, ctypes.c_int]
     lib.tapid_open.restype = ctypes.c_void_p
+
+    lib.tapid_open_with_pools.argtypes = [
+        ctypes.POINTER(ctypes.c_int), ctypes.c_uint32, ctypes.c_int,
+        ctypes.c_uint32, ctypes.c_uint32,
+    ]
+    lib.tapid_open_with_pools.restype = ctypes.c_void_p
 
     lib.tapid_launch.argtypes = [ctypes.c_void_p]
     lib.tapid_launch.restype = ctypes.c_int

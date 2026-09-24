@@ -62,7 +62,9 @@ class DeviceAgent {
 public:
     // active_device_count (issue #63): launch-time realized topology; sizes the
     // reception-ring allocation (active senders only). Capacity tables stay MAX_DEVICES.
-    DeviceAgent(int physical_gpu, int logical_id, uint32_t active_device_count);
+    DeviceAgent(int physical_gpu, int logical_id, uint32_t active_device_count,
+                uint32_t work_slabs = (uint32_t)N_WORK_SLABS,
+                uint32_t recv_ring_depth = (uint32_t)N_RECV_RING_DEPTH);
     ~DeviceAgent();
 
     bool Initialize();
@@ -306,8 +308,12 @@ private:
     int logical_id_;
     // Issue #63 launch-time realized topology + derived active allocation sizes.
     uint32_t active_device_count_{0};
-    uint32_t active_recv_slabs_{0};      // = active_device_count_ * N_RECV_RING_DEPTH
-    uint32_t active_work_pool_total_{0}; // = N_WORK_SLABS + active_recv_slabs_
+    // Issue #187 launch-time pools (pattern #63): realized work-slab count and
+    // per-sender recv-ring depth, fed by HostScheduler::Initialize.
+    uint32_t work_slabs_{(uint32_t)N_WORK_SLABS};
+    uint32_t recv_ring_depth_{(uint32_t)N_RECV_RING_DEPTH};
+    uint32_t active_recv_slabs_{0};      // = active_device_count_ * recv_ring_depth_
+    uint32_t active_work_pool_total_{0}; // = work_slabs_ + active_recv_slabs_
 
     // ---- Phase 5a Step 1 data substrate (replaces ti/to/ibuf) ----
     // Terminal regime: DataBlock meta in pinned-mapped DRAM (host participates in handshake).

@@ -60,7 +60,7 @@ __device__ HostCommandResult ApplySetProgram(const SetProgramPayload& payload)
     // Validate + unroll BEFORE the write window — the live program is untouched on rejection.
     // ProgramUnroll is ~6 KB; it lives in this single decoder thread's local memory.
     ProgramUnroll unroll;
-    HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll);
+    HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll, d_config.work_slabs);
     if (vr != HostCommandResult::Ok) return vr;
 
     // Seqlock writer (mirror ApplySetPipeline): odd → fence → write → fence → even.
@@ -84,7 +84,7 @@ __device__ HostCommandResult ApplySetProgram(const SetProgramPayload& payload)
     program->version.store(version + 2u, cuda::memory_order_release);
 
     if (d_config.work_pool_free != nullptr) {
-        d_config.work_pool_free->store((uint32_t)N_WORK_SLABS, cuda::memory_order_release);
+        d_config.work_pool_free->store((uint32_t)d_config.work_slabs, cuda::memory_order_release);
     }
     return HostCommandResult::Ok;
 }

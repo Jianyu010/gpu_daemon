@@ -135,11 +135,19 @@ static const size_t N_TERMINAL            = N_TOKEN_BUFFER;                 // t
 // N_WORK_SLABS for the MoE profile land with the per-SOP block-set claim (Step 2/3).
 // Test-config knob (issue #37, DESIGN_step4p5 §2.5): multi-frontier tests need >= 2 concurrent
 // batch reservations; production default stays MAX_BARRIER_FREE_DEPTH + 1.
+//
+// Issue #187: N_WORK_SLABS is now the LAUNCH-TIME DEFAULT (like the #63 device-count
+// pattern), not a compile-time capacity. Array extents are sized by MAX_WORK_SLABS_CAP;
+// the realized value rides in d_config.work_slabs. TAPID_TEST_WORK_SLABS only moves the
+// default a gate binary launches with.
 #ifdef TAPID_TEST_WORK_SLABS
 static const size_t N_WORK_SLABS          = TAPID_TEST_WORK_SLABS;
 #else
 static const size_t N_WORK_SLABS          = MAX_BARRIER_FREE_DEPTH + 1;    // >= K_max*per_batch_demand floor; K_max>=1 satisfiable
 #endif
+// Compile-time capacity for the work-slab descriptor table (issue #187). Realized
+// work_slabs <= this; the tail of the table stays null and is never scanned.
+static const size_t MAX_WORK_SLABS_CAP    = 16;
 // --- Phase 5a Step 4.5: cross-device reception rings (issues #30/#31) ---
 // Each device carves N_RECV_RING_DEPTH reception blocks PER SENDER device, appended
 // AFTER the locally claimable work slabs (dblock ids >= N_WORK_SLABS). They are scanned
@@ -156,12 +164,16 @@ static const size_t N_RECV_RING_DEPTH     = TAPID_TEST_RECV_RING_DEPTH;
 #else
 static const size_t N_RECV_RING_DEPTH     = 4;                              // per (receiver, sender) ring depth
 #endif
+// Compile-time capacity for the per-sender reception ring (issue #187). Realized
+// recv_ring_depth <= this; ring cells beyond the active depth stay null.
+static const size_t MAX_RECV_RING_DEPTH_CAP = 8;
 // CAPACITY forms (issue #63): pointer/descriptor tables are laid out at these
 // extents. The ALLOCATED/ACTIVE counts are runtime-derived from the launch
-// device count: active_recv_slabs = active_device_count * N_RECV_RING_DEPTH,
-// runtime work_pool_size = N_WORK_SLABS + active_recv_slabs (DeviceConfig).
-static const size_t MAX_RECV_SLABS          = MAX_DEVICES * N_RECV_RING_DEPTH;  // ring-slot table capacity per device
-static const size_t MAX_WORK_POOL_TOTAL     = N_WORK_SLABS + MAX_RECV_SLABS;    // work-pool descriptor-table capacity
+// device count AND the launch-time pools (issue #187):
+//   active_recv_slabs = active_device_count * recv_ring_depth,
+//   runtime work_pool_size = work_slabs + active_recv_slabs (DeviceConfig).
+static const size_t MAX_RECV_SLABS          = MAX_DEVICES * MAX_RECV_RING_DEPTH_CAP;  // ring-slot table capacity per device
+static const size_t MAX_WORK_POOL_TOTAL     = MAX_WORK_SLABS_CAP + MAX_RECV_SLABS;    // work-pool descriptor-table capacity
 
 // ExpertLocationMap capacity caps (ABI reservation; Step 7/8 wire readers/writers).
 static const size_t MAX_LAYERS            = 64;
@@ -176,7 +188,7 @@ static const size_t MAX_DENSE_WEIGHT_SLOTS =
 static const size_t DENSE_WEIGHT_ALIGNMENT = 256;
 // BlockClass (node-kind) registry cap — sizes the Step-3 SopFor table (distinct *kinds*).
 // Step 2 raises the Step-1 placeholder (16) to the design registry cap (64). DESIGN_step2 §4.
-static const size_t MAX_BLOCK_CLASS       = 64;
+static const size_t MAX_BLOCK_CLASS       = 128;
 
 // --- Phase 5a Step 3: SOP / Job operand ABI (A0 pin-downs, IMPLEMENT_step3) ---
 // Fixed-cap pre-stamped operand arities on Job. 2 inputs covers activation@activation

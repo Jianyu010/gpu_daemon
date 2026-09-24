@@ -133,7 +133,13 @@ struct DeviceConfig {
     // so a peer flips a work block's thread_scope_system status over NVLink like a local
     // writer — no separate P2P regime. Step-1 carves legacy scratch from here (was ibuf).
     DataBlock**        work_pool;      // HBM-meta intermediates / scratch
-    size_t             work_pool_size; // = N_WORK_SLABS
+    size_t             work_pool_size; // = work_slabs + active_recv_slabs
+    // Issue #187 launch-time pools (same pattern as active_device_count): realized
+    // work-slab count and per-sender recv-ring depth, uploaded at launch. Semantic
+    // loops/bounds use these; MAX_WORK_SLABS_CAP / MAX_RECV_RING_DEPTH_CAP only size
+    // array extents.
+    uint32_t           work_slabs;       // realized local work-slab count
+    uint32_t           recv_ring_depth;  // realized per-(receiver,sender) ring depth
 
     // Contiguous HBM matrix arena base per pool (D1.13). Each DataBlock is a logical slice
     // over its pool's arena; matrix_offset_bytes + this base = the slice address.
