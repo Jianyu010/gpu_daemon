@@ -190,8 +190,8 @@ inline constexpr FuncType GdnGateNorm     = (FuncType)75;  // RMSNorm-gated outp
 inline constexpr FuncType GdnInputProj    = (FuncType)76;  // fused qkvz+ba projection
 inline constexpr FuncType GdnScanPrep     = (FuncType)77;  // L2 norm + g/beta prep (runs before scan)
 
-// Output head
-inline constexpr FuncType Argmax          = (FuncType)80;  // argmax over LmHead chunk partials
+// Output head (80 = kRouteToDev1Op in route_sop.cu)
+inline constexpr FuncType Argmax          = (FuncType)81;  // argmax over LmHead chunk partials
 
 // Harness template only — not part of the model. Keep it registered so
 // `kdev.sh example_scale` proves the toolchain on a fresh checkout.
