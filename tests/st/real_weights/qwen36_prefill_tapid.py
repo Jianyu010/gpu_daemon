@@ -24,8 +24,9 @@ from models.model_assembly.qwen3_6_27b_dense import prefill as common  # noqa: E
 MANIFEST_SCHEMA = "tapid.qwen36.prefill.tapid_manifest.v1"
 
 
-def required_shards(weight_map: Mapping[str, str]) -> dict[str, str]:
-    names = common.required_tensor_names()
+def required_shards(weight_map: Mapping[str, str], *,
+                    include_lm_head: bool = False) -> dict[str, str]:
+    names = common.required_tensor_names(include_lm_head=include_lm_head)
     missing = [name for name in names if name not in weight_map]
     if missing:
         preview = ", ".join(missing[:8])

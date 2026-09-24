@@ -239,7 +239,9 @@ def run(args) -> list[dict]:
     if not index_path.is_file():
         raise FileNotFoundError(f"checkpoint index is missing: {index_path}")
     index = json.loads(index_path.read_text(encoding="utf-8"))
-    shards = tapid_runner.required_shards(index["weight_map"])
+    shards = tapid_runner.required_shards(
+        index["weight_map"], include_lm_head=args.output_head
+    )
 
     reference_manifest = tapid_runner._load_manifest(args.reference_dir / "manifest.json")
     prompts = common.load_prompts(args.prompts)

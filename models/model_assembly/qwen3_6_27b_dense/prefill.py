@@ -86,7 +86,7 @@ def layer_tensor_names(layer: int, layer_type: str) -> dict[str, str]:
     return names
 
 
-def required_tensor_names() -> list[str]:
+def required_tensor_names(*, include_lm_head: bool = False) -> list[str]:
     names = []
     for layer in range(NUM_LAYERS):
         layer_type = (
@@ -95,7 +95,8 @@ def required_tensor_names() -> list[str]:
         )
         names.extend(layer_tensor_names(layer, layer_type).values())
     names.append(FINAL_NORM_NAME)
-    names.append(LM_HEAD_NAME)
+    if include_lm_head:
+        names.append(LM_HEAD_NAME)
     return names
 
 
