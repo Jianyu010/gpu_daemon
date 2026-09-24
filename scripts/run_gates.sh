@@ -74,6 +74,7 @@ GATES=(
   "workerop|workerop-test|workerop_test|none|120"
   "expert_ffn|expert-ffn-test|expert_ffn_test|none|180"
   "expert_weights|expert-weights-test|expert_weights_test|none|120"
+  "router_topk|router-topk-test|router_topk_test|none|120"
   "model_format|phase5b-step1-model-format-test|phase5b_step1_model_format_test|none|120"
   "sdk_layer_shape|sdk-test|sdk_dropin_layer_shape_test|none|120"
   "sdk_workerop|sdk-test|sdk_dropin_workerop_test|none|120"

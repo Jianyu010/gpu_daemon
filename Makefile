@@ -733,3 +733,18 @@ test-phase4-e2e-source:
 	@grep -q 'TAPID_PHASE4_ZERO_REJECT' tests/st/core/phase4_e2e_runner.cu
 	@grep -q 'TAPID_PHASE4_HOTSPOT_THRESHOLD' tests/st/core/phase4_e2e_runner.cu
 	@grep -q 'update_config' tests/st/core/phase4_e2e_runner.cu
+
+# Issue #188 standalone host/model gates.
+EXPERT_WEIGHTS_TEST_TARGET := $(BUILD_DIR)/expert_weights_test
+ROUTER_TOPK_TEST_TARGET := $(BUILD_DIR)/router_topk_test
+
+.PHONY: router-topk-test
+expert-weights-test: $(EXPERT_WEIGHTS_TEST_TARGET)
+router-topk-test: $(ROUTER_TOPK_TEST_TARGET)
+
+$(EXPERT_WEIGHTS_TEST_TARGET): tests/ut/models/expert_weights_test.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $< -o $@
+
+$(ROUTER_TOPK_TEST_TARGET): tests/ut/models/router_topk_test.cu \
+		models/workerop/qwen3_5_122b_moe/router_topk.cu $(SRC_DIR)/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
