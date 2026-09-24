@@ -57,6 +57,12 @@ public:
     uint32_t recv_ring_depth() const { return recv_ring_depth_; }
     // Issue #187 load-time parallel plan (default = single card).
     const tapid::ps::ParallelPlan& plan() const { return plan_; }
+    // Thread-safe copy for the feeder / fetch paths (set_program writes plan_).
+    tapid::ps::ParallelPlan active_plan() const
+    {
+        std::lock_guard<std::mutex> lk(plan_mu_);
+        return plan_;
+    }
     // Logical -> physical GPU id for the active prefix; -1 out of range.
     int physical_gpu_id(uint32_t logical_id) const
     {
@@ -307,6 +313,8 @@ private:
     // Issue #187 load-time parallel plan (last successful set_program). Default
     // = single card; swapped by the overloaded set_program / load_model path.
     tapid::ps::ParallelPlan      plan_{tapid::ps::MakeDefaultPlan()};
+    mutable std::mutex           plan_mu_;
+    uint64_t                     next_feed_seq_{0};   // feeder-thread owned (#187 I3)
 
     ExpertRouterMap*             h_router_map_{nullptr};
     cudaStream_t                 memcpy_streams_[MAX_DEVICES]{};

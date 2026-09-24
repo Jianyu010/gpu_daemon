@@ -29,14 +29,51 @@
 
 void ResultStore::Put(uint64_t request_id, std::vector<float> result,
                       uint32_t rows, uint32_t cols,
-                      std::vector<TokenId> token_ids)
+                      std::vector<TokenId> token_ids, uint32_t from_device)
 {
     {
         std::lock_guard<std::mutex> lk(mu_);
-        store_[request_id] = Entry{
-            std::move(result), std::move(token_ids), rows, cols};
+        store_[request_id].push_back(Entry{
+            std::move(result), std::move(token_ids), rows, cols, from_device});
     }
     cv_.notify_all();
+}
+
+void ResultStore::SetReplicaPolicy(uint32_t copies, uint32_t owner_device, bool verify)
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    copies_ = copies == 0u ? 1u : copies;
+    owner_ = owner_device;
+    verify_ = verify;
+}
+
+bool ResultStore::TakeLocked(uint64_t request_id, Entry& out)
+{
+    std::vector<Entry> entries = std::move(store_.at(request_id));
+    store_.erase(request_id);
+    size_t pick = 0u;
+    for (size_t i = 0u; i < entries.size(); i++) {
+        if (entries[i].device == owner_) { pick = i; break; }
+    }
+    if (verify_ && entries.size() > 1u) {
+        const Entry& ref = entries[pick];
+        for (size_t i = 0u; i < entries.size(); i++) {
+            const Entry& e = entries[i];
+            const bool same = e.rows == ref.rows && e.cols == ref.cols &&
+                              e.payload.size() == ref.payload.size() &&
+                              std::memcmp(e.payload.data(), ref.payload.data(),
+                                          e.payload.size() * sizeof(float)) == 0;
+            if (!same) {
+                std::fprintf(stderr,
+                             "[Host] VERIFY_REPLICAS: request %llu replica from device %u "
+                             "differs from device %u\n",
+                             (unsigned long long)request_id, e.device, ref.device);
+                return false;
+            }
+        }
+    }
+    out = std::move(entries[pick]);
+    return true;
 }
 
 TensorResult ResultStore::Fetch(uint64_t request_id,
@@ -44,11 +81,12 @@ TensorResult ResultStore::Fetch(uint64_t request_id,
 {
     std::unique_lock<std::mutex> lk(mu_);
     bool ok = cv_.wait_for(lk, timeout, [&] {
-        return store_.count(request_id) != 0;
+        auto it = store_.find(request_id);
+        return it != store_.end() && it->second.size() >= copies_;
     });
     if (!ok) return {};
-    Entry e = std::move(store_.at(request_id));
-    store_.erase(request_id);
+    Entry e;
+    if (!TakeLocked(request_id, e)) return {};
     return TensorResult{true, std::move(e.payload), e.rows, e.cols};
 }
 
@@ -61,11 +99,12 @@ bool ResultStore::FetchWithTokenIds(uint64_t request_id,
 {
     std::unique_lock<std::mutex> lk(mu_);
     bool ok = cv_.wait_for(lk, timeout, [&] {
-        return store_.count(request_id) != 0;
+        auto it = store_.find(request_id);
+        return it != store_.end() && it->second.size() >= copies_;
     });
     if (!ok) return false;
-    Entry e = std::move(store_.at(request_id));
-    store_.erase(request_id);
+    Entry e;
+    if (!TakeLocked(request_id, e)) return false;
     payload   = std::move(e.payload);
     token_ids = std::move(e.token_ids);
     rows      = e.rows;
@@ -79,7 +118,7 @@ bool ResultStore::FetchWithTokenIds(uint64_t request_id,
 
 void DeviceAgent::FeedToken(uint64_t request_id, const void* h_data,
                             size_t n_elements, DType dtype, uint32_t rows,
-                            uint32_t cols, uint32_t expert_hint)
+                            uint32_t cols, uint32_t expert_hint, uint64_t feed_seq)
 {
     std::unique_lock<std::mutex> lock(token_queue_mutex_);
     token_queue_cv_.wait(lock, [this] {
@@ -89,7 +128,7 @@ void DeviceAgent::FeedToken(uint64_t request_id, const void* h_data,
     const size_t nbytes = n_elements * DTypeBytes(dtype);
     const uint8_t* bytes = static_cast<const uint8_t*>(h_data);
     token_queue_.push({request_id, std::vector<uint8_t>(bytes, bytes + nbytes),
-                       dtype, rows, cols, expert_hint});
+                       dtype, rows, cols, expert_hint, feed_seq});
     token_queue_cv_.notify_one();
 }
 
@@ -265,6 +304,7 @@ void DeviceAgent::DrainTokenQueue()
                     ti->token_col_n = req.cols;
                     ti->expert_id   = req.expert_hint;
                     ti->request_id  = req.request_id;
+                    ti->feed_seq    = req.feed_seq;   // #187 I3 admission order
                     ti->dtype       = req.dtype;
                     // Step 2: stamp the program entry pc onto the admitted terminal-input block.
                     // Reads the host-side active-entry cache (set by set_program after all-device ack).
@@ -450,7 +490,7 @@ bool DeviceAgent::MoveDataToHost(void* src, DType dtype, uint64_t request_id,
 
     if (result_store_) {
         result_store_->Put(request_id, std::move(result), rows, cols,
-                           std::move(token_ids));
+                           std::move(token_ids), (uint32_t)logical_id_);
     }
     return true;
 }
@@ -518,6 +558,21 @@ void HostScheduler::RouteToDevice(uint64_t request_id, const void* data,
                                   size_t n_elements, DType dtype, uint32_t rows,
                                   uint32_t cols, uint32_t expert_hint)
 {
+    // Issue #187: TP feeds the SAME request to every rank of the group, in one
+    // host-global order (feed_seq), so each rank's strict admission sees the
+    // same sequence. The feeder thread is the only caller, so the counter needs
+    // no lock; set_program resets it while admission is blocked.
+    const tapid::ps::ParallelPlan plan = active_plan();
+    if (tapid::ps::IsTp(plan)) {
+        const uint64_t seq = next_feed_seq_++;
+        for (int d = 0; d < (int)active_device_count_; d++) {
+            if (((plan.tp_group >> d) & 1u) == 0u) continue;
+            agents_[d]->FeedToken(request_id, data, n_elements, dtype, rows, cols,
+                                  expert_hint, seq);
+        }
+        return;
+    }
+
     int eligible[MAX_DEVICES];
     int n_eligible = 0;
     for (int d = 0; d < (int)active_device_count_; d++) {

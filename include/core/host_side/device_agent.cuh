@@ -74,9 +74,10 @@ public:
 
     // Called by DataFeeder thread to enqueue a token batch for this device.
     // Copies data into an owned buffer. Blocks when queue is at capacity.
+    // feed_seq (issue #187 I3): host-global admission order; 0 outside TP.
     void FeedToken(uint64_t request_id, const void* h_data,
                    size_t n_elements, DType dtype, uint32_t rows,
-                   uint32_t cols, uint32_t expert_hint);
+                   uint32_t cols, uint32_t expert_hint, uint64_t feed_seq = 0u);
 
     // Wire the shared ResultStore (owned by HostScheduler). Must be called before StartMoveOut.
     void SetResultStore(ResultStore* rs) { result_store_ = rs; }
@@ -302,6 +303,7 @@ private:
         uint32_t          rows;
         uint32_t          cols;
         uint32_t          expert_hint;
+        uint64_t          feed_seq;   // issue #187: stamped onto the terminal-input block
     };
 
     int gpu_;

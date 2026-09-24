@@ -69,6 +69,9 @@ ValidateResult ValidatePlan(const ParallelPlan& plan, const LaunchCaps& caps,
 __device__ ParallelPlan g_plan_mailbox{1u, 0u, 0u, 0u, 1u, 0u, {0u, 0u, 0u}, 0u, 0u, 0u, 0u};
 __device__ ParallelPlan g_plan_installed{1u, 0u, 0u, 0u, 1u, 0u, {0u, 0u, 0u}, 0u, 0u, 0u, 0u};
 
+__device__ uint64_t g_next_feed_seq = 0u;
+__device__ cuda::atomic<uint32_t, cuda::thread_scope_device> g_inflight{0u};
+
 bool PublishPlanMailbox(const ParallelPlan& plan)
 {
     const ParallelPlan n = NormalizePlan(plan);

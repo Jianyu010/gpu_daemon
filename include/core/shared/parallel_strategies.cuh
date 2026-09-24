@@ -22,17 +22,15 @@
 // ====================================================================
 
 #include <cstdint>
+#include <cuda/atomic>
 
 #include "capacity.cuh"
 #include "config.cuh"
 #include "buffer_types.cuh"
 #include "sop_registry.cuh"
+#include "parallel_plan.cuh"   // ParallelPlan POD + installed-plan loader (leaf header)
 
 namespace tapid::ps {
-
-// PLAN_VERIFY_REPLICAS — when set, every TP rank publishes its terminal output
-// and the host bitwise-compares the N replicas before returning the owner's.
-inline constexpr uint8_t PLAN_VERIFY_REPLICAS = 0x1u;
 
 // Core communication SOP node kinds (issue #187, reserved BlockClass ids
 // 64-79). LowerProgram inserts these into the physical program; the SOP
@@ -52,66 +50,6 @@ inline constexpr uint32_t kFanoutMaskFromPlan = 0x80000000u;
 // Semantic marks riding the free Step.flags bits (§6.2). EP bits (0x10/0x20)
 // are reserved for issue #188 and are NOT defined here.
 inline constexpr uint8_t STEP_FLAG_TP_PARTIAL = 0x08u;
-
-// ParallelPlan — 16 bytes, carried in the program header (§4.2). Masks are
-// uint8 because MAX_DEVICES <= 8; widened when the node outgrows 8 cards.
-//
-// Field order and width are ABI: the header walks the plan byte-for-byte.
-#pragma pack(push, 1)
-struct ParallelPlan {
-    uint8_t  tp_degree;        // 1 = off
-    uint8_t  tp_group;         // logical-device bitmask of the TP group
-    uint8_t  ep_group;         // devices that own routed experts; 0 = no EP
-    uint8_t  mixer_group;      // devices that accept host feed (DP set / AFD A set); 0 = legacy
-    uint8_t  pp_stages;        // 1 = off; >1 = contiguous layer ranges over pp_group
-    uint8_t  pp_group;         // devices of the PP chain, in order of set bits
-    uint16_t pp_split[3];      // first layer of stage 1..3 (up to 4 stages at MAX_DEVICES=4)
-    uint8_t  inflight_quota;   // per-origin admitted-batch cap C; 0 = unlimited (legacy)
-    uint8_t  residual_owner;   // TP rank that adds the residual and owns the terminal
-    uint8_t  flags;            // PLAN_VERIFY_REPLICAS
-    uint8_t  _pad;
-};
-#pragma pack(pop)
-
-static_assert(sizeof(ParallelPlan) == 16, "ParallelPlan is the 16-byte program-header ABI");
-
-// The load-time default: single-card, no TP/EP/PP, legacy feed. This is exactly
-// today's behaviour — `deployment=None` and tp=1 both produce it, and it must
-// not perturb the physical program (G1.0).
-inline constexpr ParallelPlan MakeDefaultPlan()
-{
-    ParallelPlan p{};
-    p.tp_degree = 1u;
-    p.pp_stages = 1u;
-    return p;
-}
-
-// ---- pure policy helpers (§4.3) --------------------------------------
-
-// Number of set bits in a device mask (MAX_DEVICES <= 8 fits in uint8).
-__host__ __device__ inline uint32_t PopcountDevices(uint8_t mask)
-{
-    uint32_t n = 0u;
-    for (uint32_t b = 0u; b < (uint32_t)MAX_DEVICES; b++) {
-        if ((mask >> b) & 1u) n++;
-    }
-    return n;
-}
-
-__host__ __device__ inline bool IsTp(const ParallelPlan& p)
-{
-    return p.tp_degree > 1u;
-}
-
-// Normalize a zero-initialized plan (e.g. a zeroed Placement) to the explicit
-// single-card defaults. tp_degree==0 and pp_stages==0 are read as "1".
-__host__ __device__ inline ParallelPlan NormalizePlan(const ParallelPlan& p)
-{
-    ParallelPlan n = p;
-    if (n.tp_degree == 0u) n.tp_degree = 1u;
-    if (n.pp_stages == 0u) n.pp_stages = 1u;
-    return n;
-}
 
 // PP split boundary: true when layer_idx opens a new PP stage (the first layer
 // of stage s, for s in [1, pp_stages)). Pure, so LowerProgram can use it on
@@ -407,19 +345,56 @@ __host__ __device__ inline uint32_t LowerProgramInPlace(const ParallelPlan& plan
 // installed slot only. Both are plain device globals written between quiesced
 // installs; LoadPlan reads through volatile words so no stale L1 line survives
 // an install.
-#ifdef __CUDACC__
-extern __device__ ParallelPlan g_plan_mailbox;
-extern __device__ ParallelPlan g_plan_installed;
 
-__device__ inline ParallelPlan LoadPlan(const ParallelPlan* src)
+// ---- entry admission (§5: in-flight quota + I3 strict order) --------------
+// Single writer of g_next_feed_seq is the JobIssuer (thread 0) on admission;
+// g_inflight is incremented there and decremented by the ScoreBoardWatcher when
+// a batch's terminal output completes on this device. Both reset to zero on
+// every program install (the old program has drained by then).
+#ifdef __CUDACC__
+extern __device__ uint64_t g_next_feed_seq;
+extern __device__ cuda::atomic<uint32_t, cuda::thread_scope_device> g_inflight;
+
+// May this block be fetched as a batch source right now? Non-terminal blocks
+// (landed partials, advancing carriers) are never gated: only admission of a NEW
+// batch is, so a rank can always drain what it already admitted.
+__device__ inline bool EntryAdmissible(const DataBlock* blk)
 {
-    // Byte-wise: ParallelPlan is packed (alignment 1), so word loads could be
-    // misaligned. Sixteen volatile byte loads per read is negligible.
-    ParallelPlan out{};
-    const volatile uint8_t* b = reinterpret_cast<const volatile uint8_t*>(src);
-    uint8_t* o = reinterpret_cast<uint8_t*>(&out);
-    for (uint32_t i = 0u; i < (uint32_t)sizeof(ParallelPlan); i++) o[i] = b[i];
-    return out;
+    if (blk == nullptr || blk->pool_id != POOL_TERMINAL) return true;
+    const ParallelPlan p = LoadPlan(&g_plan_installed);
+    if (p.inflight_quota != 0u &&
+        g_inflight.load(cuda::memory_order_acquire) >= (uint32_t)p.inflight_quota)
+        return false;
+    if (IsTp(p) && !EntryAdmit(p, blk->feed_seq,
+                               *reinterpret_cast<volatile uint64_t*>(&g_next_feed_seq)))
+        return false;
+    return true;
+}
+
+// Called once a terminal-input block has been admitted (budget reserved).
+__device__ inline void NoteEntryAdmitted(const DataBlock* blk)
+{
+    if (blk == nullptr || blk->pool_id != POOL_TERMINAL) return;
+    const ParallelPlan p = LoadPlan(&g_plan_installed);
+    if (p.inflight_quota != 0u) g_inflight.fetch_add(1u, cuda::memory_order_acq_rel);
+    if (IsTp(p)) *reinterpret_cast<volatile uint64_t*>(&g_next_feed_seq) = blk->feed_seq + 1u;
+}
+
+// Called by the ScoreBoardWatcher when a batch's terminal output completes here.
+__device__ inline void NoteTerminalReached()
+{
+    const ParallelPlan p = LoadPlan(&g_plan_installed);
+    if (p.inflight_quota == 0u) return;
+    uint32_t cur = g_inflight.load(cuda::memory_order_acquire);
+    while (cur != 0u &&
+           !g_inflight.compare_exchange_weak(cur, cur - 1u, cuda::memory_order_acq_rel)) {}
+}
+
+// Program install: the previous program has drained, so both counters restart.
+__device__ inline void ResetEntryAdmission()
+{
+    *reinterpret_cast<volatile uint64_t*>(&g_next_feed_seq) = 0u;
+    g_inflight.store(0u, cuda::memory_order_release);
 }
 #endif
 
