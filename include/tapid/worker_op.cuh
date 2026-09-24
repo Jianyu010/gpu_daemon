@@ -60,6 +60,10 @@ struct TileCtx {
     BlockRef out_refs[MAX_DEVICES];
     DestRoute* route_out;
     const DestRoute* route_in[MAX_GATHER_INPUTS];
+    // Recombine expectation follows a routed contribution to the expert output. Arrivals
+    // are local to a sink, so model bodies restamp expected and reset arrived to zero.
+    const ContribCount* contrib_in_[MAX_GATHER_INPUTS];
+    ContribCount* contrib_out_;
     // Step 4.5 (#38): travelling TokenId sidecars — sources in, primary sink out.
     // emit_row copies token_in_[0][row] with the payload so identity travels the hop.
     const TokenId* token_in_[MAX_GATHER_INPUTS];
@@ -162,6 +166,16 @@ struct TileCtx {
         return (in_idx < (uint32_t)MAX_GATHER_INPUTS && route_in[in_idx] != nullptr)
                    ? route_in[in_idx][row]
                    : DestRoute{};
+    }
+    __device__ uint16_t contrib_expected(uint32_t in_idx, uint32_t row) const
+    {
+        return (in_idx < (uint32_t)MAX_GATHER_INPUTS && contrib_in_[in_idx] != nullptr)
+                   ? contrib_in_[in_idx][row].expected
+                   : 0u;
+    }
+    __device__ void set_contrib_expected(uint32_t row, uint16_t expected) const
+    {
+        if (contrib_out_ != nullptr) contrib_out_[row] = ContribCount{expected, 0u};
     }
     // expected (#34): fan-out contribution count stamped onto the destination row's
     // ContribCount ({expected, arrived=0}); 0 = leave the sidecar untouched (pre-#34 SOPs).
@@ -472,6 +486,7 @@ __device__ inline tapid::TileCtx BuildTileCtx(
         DataBlock* in_blk = (j.sb != nullptr && i < j.sb->n_input_blocks)
                                 ? j.sb->input_blocks[i] : nullptr;
         ctx.route_in[i] = (in_blk != nullptr) ? in_blk->dest_route : nullptr;
+        ctx.contrib_in_[i] = (in_blk != nullptr) ? in_blk->contrib_count : nullptr;
         ctx.token_in_[i] = (in_blk != nullptr) ? in_blk->token_id : nullptr;   // #38
         ctx.in_src_dev_[i] = (in_blk == nullptr)
                                  ? 0xFFFFFFFFu
@@ -481,6 +496,8 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     }
     ctx.out_        = j.output;
     ctx.route_out   = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->dest_route : nullptr;
+    ctx.contrib_out_ = (j.sb != nullptr && j.sb->output != nullptr)
+                           ? j.sb->output->contrib_count : nullptr;
     ctx.token_out_  = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->token_id : nullptr;
     ctx.valid       = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->valid : nullptr;
     ctx.dest_rows   = (j.sb != nullptr) ? j.sb->dest_rows : nullptr;

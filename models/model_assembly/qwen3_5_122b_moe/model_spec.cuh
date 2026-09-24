@@ -58,14 +58,28 @@ inline constexpr uint32_t kCarrierWidth =
 inline constexpr uint32_t kSharedSlot   = kTopK;       // index of shared slot
 inline constexpr uint32_t kResidualSlot = kTopK + 1;   // index of residual slot
 
+// MoE expert output row contract: 3072 raw expert/residual contribution values,
+// followed by one route-weight scalar. core_ep_return transports both columns;
+// core_ep_combine multiplies the hidden payload by the tail weight, then emits
+// only the hidden width. The carrier itself remains 6174 columns.
+// MoeDown also restamps ContribCount.expected from source input 1 as {expected,0};
+// core_ep_return must forward that expected count when transporting the row.
+// Segment-row tiling uses 32x256 tiles (rows <=128, cols <=256, elems <=16384).
+// At 10240 rows across 258 expert segments, the conservative bound is
+// floor((10240 + 31*258)/32)=569 row tiles; with 13 output-column tiles,
+// the down stage needs at most 569*13=7397 jobs, below the 10880 stage cap.
+inline constexpr uint32_t kExpertRouteWeightCol = kHidden;
+inline constexpr uint32_t kExpertContributionWidth = kHidden + 1u;
+
 // ---- FuncType allocation (180-199) ----
 namespace op {
 inline constexpr FuncType RouterTopk  = (FuncType)180;
 inline constexpr FuncType EpDispatch  = (FuncType)181;
 inline constexpr FuncType EpReturn    = (FuncType)182;
 inline constexpr FuncType EpCombine   = (FuncType)183;
-// moe_expert reuses the dense GEMM bodies (GateUpSwiGLU, DownAccum) — no new
-// FuncType; the SELF copy branch lives inside the re-used down body.
+// Qwen MoE wrappers reuse the common FFN math bodies and add routed-lane handling.
+inline constexpr FuncType MoeGateUp = (FuncType)184;
+inline constexpr FuncType MoeDown = (FuncType)185;
 }
 
 // ---- BlockClass allocation (80-95) ----

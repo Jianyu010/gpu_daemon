@@ -738,6 +738,14 @@ test-phase4-e2e-source:
 EXPERT_WEIGHTS_TEST_TARGET := $(BUILD_DIR)/expert_weights_test
 ROUTER_TOPK_TEST_TARGET := $(BUILD_DIR)/router_topk_test
 
+MOE_EXPERT_TEST_TARGET := $(BUILD_DIR)/moe_expert_test
+
+.PHONY: moe-expert-test
+moe-expert-test: $(MOE_EXPERT_TEST_TARGET)
+
+$(MOE_EXPERT_TEST_TARGET): tests/ut/models/moe_expert_test.cu $(MODELS_DIR)/workerop/common/expert_ffn.cu $(MODELS_DIR)/workerop/qwen3_5_122b_moe/moe_expert.cu $(MODELS_DIR)/sop/qwen3_5_122b_moe/moe_expert_sop.cu $(SRC_DIR)/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
+
 .PHONY: router-topk-test
 expert-weights-test: $(EXPERT_WEIGHTS_TEST_TARGET)
 router-topk-test: $(ROUTER_TOPK_TEST_TARGET)
