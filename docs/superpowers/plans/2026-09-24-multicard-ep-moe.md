@@ -1,9 +1,9 @@
 # 轨道 2：Qwen3.5-122B-A10B EP 原生 MoE 实现计划（issue #188）
 
-> **Job:** `mc-ep`（worktree `~/wt/mc-ep`，branch `multicard/issue188-ep-moe`，marker `MC_EP`）
-> **Base:** dev @ `8eccc54` + spec commit `6351dab`
+> **Job:** `mc-ep` (GPU worktree `/data/ljy/worktrees/mc-ep`, branch `codex/issue188-ep`)
+> **Base:** `vllm_qwen3-6-27B_dev` @ `53ec813` (merged #187 PR #192) + the rebased #188 commits
 > **Spec:** `docs/superpowers/specs/2026-09-24-multicard-tp-ep-design.md`（§8 轨道 2）
-> **退出条件:** G2.0（body 单测）、G2.1（单卡 {dev0} 4 层 fixture 对 golden strict）。多卡 gate（G2.2+）依赖并行 job `mc-tp` 的共用前置，本 job 到 G2.1 即暂停并回报。
+> **Exit condition:** User steering on 2026-09-25 extends this work past the original G2.1 stop. Continue through G2.7 on the merged #187 base. Stage 3 (EP8 and TP×EP) still needs its own spec.
 
 ## 边界与依赖
 
@@ -50,8 +50,11 @@
 
 ### E5 — C-EP2/C-EP3 + `moe_expert`
 - **C-EP2：** `scheduler_daemons.cu:2944` 的 `fanout_outputs[i]->token_row_n = final_rows` 改为按目的地读 `sb.dest_rows[d]`（body 用 `ctx.set_dest_rows(d,n)` 写）。0 行目的地照常发布。Job `dest_rows`/ScoreBoard 扩展。
-- **C-EP3：** issue 时按已排序 `DestRoute.expert_id` 分段 `(expert_id, row_begin, n_rows)`；`TileQuery` 增分段视图；job 不跨段。
-- **`moe_expert`：** 复用 dense GEMM/MLP body（gate_up SwiGLU + down_accum），按 job 传权重；SELF 段在 stage 1 直接拷贝 SOP 源行。
+- **C-EP3:** At issue time, scan sorted `DestRoute.expert_id` values into (`expert_id, row_begin, row_end`) segments. `TileQuery` carries a segment view. Each decoded tile stays wholly inside one expert segment.
+  - Keep completion lists bounded at `kListGroupCap` by assigning segment jobs to `min(segment_count, kListGroupCap)` list buckets (`segment_index % list_count`). A bucket can own jobs from multiple segments; its per-job rectangles remain disjoint.
+  - Expert stages use a full barrier between stage groups, so the graph conservatively handles each bucket as covering the full row range. The 258-segment one-card case therefore needs 120 lists, with multiple segment jobs in some lists.
+  - The issue path rejects a segmented stage whose job count exceeds `MAX_JOBS_PER_STAGE`; it never truncates segments.
+- **`moe_expert`:** Reuse dense GEMM/MLP bodies (gate_up SwiGLU + down_accum), with the worker wrapper resolving the current job's expert weights from its decoded segment. The SELF segment skips gate_up and copies the SOP source row in the down stage.
 - **证据：** `ut` 单测（分段解析、SELF 拷贝、0 行目的地）。
 
 ### E6 — `core_ep_dispatch` / `core_ep_return` / `core_ep_combine`（C-EP4）
@@ -89,3 +92,5 @@ build（gpu_node `ARCH=sm_89 make -j32`）→ 该步测试 → 本地 commit（c
 | 2026-09-24 | E2 | 3755f6b | TOKEN_COL_CAP 20480 + MAX_BLOCK_CLASS 128；27B 4-token prefill `rel_rms=0.003905662999636448`（expected 相同，`rel_rms_relative_delta=0.0`，`--expect-rel-rms strict` correct=true） |
 | 2026-09-24 | E3 | 1409e2c | ExpertWeightTable{local_slot[64][257]+entry[4096]}+`bind_expert_weights`(runtime/host/pyshim 链路)+`ResolveExpertWeightEntry`(device)+DeviceConfig.expert_weights；`expert_weights_test` "2 passed, 0 failed"。JobDecoder 按 segment 填 wt 推到 E5（需 C-EP3 分段视图） |
 | 2026-09-24 | E4 | bf46884 | routed-carrier 布局（slot {expert_id,weight,payload_idx}、SHARED_EXPERT_ID=256、EXPERT_SELF=257）+ 122B contract 头 + `router_topk` body；`router_topk_test` "4 passed, 0 failed"（max_abs≈2e-8 vs torch 参考）。核实 HF 权重形状（router[256,3072]、experts.gate_up[256,2048,3072]、down[256,3072,1024]）、122B norm 用 `(1+w)` 由 loader 物化为 scale |
+| 2026-09-25 | E4 boundary | 97f72ce | Routed-carrier ABI exposed through `tapid/routed_carrier.cuh`; model-authoring SDK boundary lint and core/model boundary pass; rebuilt pyshim, 7 ABI tests pass |
+| 2026-09-25 | C-EP2 | 51dea86 | Per-destination 2-row and zero-row remote fan-out regression. `wheel` 23/0, `movement` 30/0; selected gate runner and all source/Python contracts pass. Expert-weight unit 2/0; router-topk unit 4/0. 27B G1.0 strict: `rel_rms=0.003905662999636448`, expected equal, relative delta 0, correct=true |
