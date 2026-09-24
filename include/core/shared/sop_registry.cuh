@@ -56,8 +56,9 @@ __host__ __device__ inline int SoptpDegreeIndex(uint8_t tp_degree)
     return 0;
 }
 
-// 0 = no variant registered for (kind, tp_degree).
-uint16_t HostSopVariantFor(BlockClass logical_kind, uint8_t tp_degree);
+// 0 = no variant registered for (kind, tp_degree). Host mirror, defined with the
+// other registry mirrors in src/core/shared/registries.cu (namespace tapid).
+namespace tapid { uint16_t HostSopVariantFor(BlockClass logical_kind, uint8_t tp_degree); }
 __device__ inline uint16_t SopVariantFor(BlockClass logical_kind, uint8_t tp_degree)
 {
     const uint16_t id = (uint16_t)logical_kind;
@@ -70,7 +71,7 @@ __host__ __device__ inline uint16_t SopVariantForKind(BlockClass k, uint8_t tp_d
 #ifdef __CUDA_ARCH__
     return SopVariantFor(k, tp_degree);
 #else
-    return HostSopVariantFor(k, tp_degree);
+    return tapid::HostSopVariantFor(k, tp_degree);
 #endif
 }
 
