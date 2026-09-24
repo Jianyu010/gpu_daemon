@@ -85,3 +85,5 @@ build（gpu_node `ARCH=sm_89 make -j32`）→ 该步测试 → 本地 commit（c
 
 | 日期 | 步骤 | commit | 证据 |
 |---|---|---|---|
+| 2026-09-24 | E1 | — | checkpoint `dc4d348…` 已下载 `/data/models/Qwen3.5-122B-A10B`（234G/39 shard），config 逐项核实（hidden 3072/48L/256e/top8/moe_inter 1024/shared 1024/vocab 248320/BF16） |
+| 2026-09-24 | E2 | 3755f6b | TOKEN_COL_CAP 20480 + MAX_BLOCK_CLASS 128；27B 4-token prefill `rel_rms=0.003905662999636448`（expected 相同，`rel_rms_relative_delta=0.0`，`--expect-rel-rms strict` correct=true） |
