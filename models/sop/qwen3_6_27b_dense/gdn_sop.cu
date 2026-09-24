@@ -109,6 +109,14 @@ constexpr qwen27b::gdn_e2e::Dims kProductionDims{
 };
 
 constexpr SOP GDN_SOP = MakeGdnSop(qwen27b::kHidden, kProductionDims, DType::F32);
+constexpr qwen27b::gdn_e2e::Dims kTp2Dims{
+    qwen27b::kLinKeyHeads / 2u, qwen27b::kLinKeyHeadDim,
+    qwen27b::kLinValueHeads / 2u, qwen27b::kLinValueHeadDim};
+constexpr SOP GDN_TP2_SOP = MakeGdnSop(qwen27b::kHidden, kTp2Dims, DType::F32);
+constexpr qwen27b::gdn_e2e::Dims kTp4Dims{
+    qwen27b::kLinKeyHeads / 4u, qwen27b::kLinKeyHeadDim,
+    qwen27b::kLinValueHeads / 4u, qwen27b::kLinValueHeadDim};
+constexpr SOP GDN_TP4_SOP = MakeGdnSop(qwen27b::kHidden, kTp4Dims, DType::F32);
 constexpr SOP GDN_BF16_SOP = MakeGdnSop(qwen27b::kHidden, kProductionDims, DType::BF16);
 constexpr SOP GDN_E2E_SOP = MakeGdnSop(qwen27b::gdn_e2e::kHidden,
                                        qwen27b::gdn_e2e::kDims, DType::F32);
@@ -121,6 +129,12 @@ static_assert(GDN_SOP.n_stages <= tapid::capacity::kMaxStagesPerNode,
 }  // namespace
 
 REGISTER_SOP(qwen27b_gdn, qwen27b::node::LinearMixer, GDN_SOP);
+REGISTER_SOP(qwen27b_gdn_tp2, qwen27b_sopdev::kGdnTp2NodeKind, GDN_TP2_SOP);
+REGISTER_SOP_VARIANT(qwen27b_gdn_tp2_variant, qwen27b::node::LinearMixer,
+                     2, qwen27b_sopdev::kGdnTp2NodeKind);
+REGISTER_SOP(qwen27b_gdn_tp4, qwen27b_sopdev::kGdnTp4NodeKind, GDN_TP4_SOP);
+REGISTER_SOP_VARIANT(qwen27b_gdn_tp4_variant, qwen27b::node::LinearMixer,
+                     4, qwen27b_sopdev::kGdnTp4NodeKind);
 REGISTER_SOP(qwen27b_gdn_bf16, qwen27b_sopdev::kGdnBf16NodeKind, GDN_BF16_SOP);
 REGISTER_SOP(qwen27b_gdn_e2e, qwen27b::gdn_e2e::kNodeKind, GDN_E2E_SOP);
 REGISTER_SOP(qwen27b_gdn_e2e_bf16,
@@ -133,6 +147,8 @@ REGISTER_SOP(qwen27b_gdn_e2e_bf16,
         qwen27b_sopdev::GdnScanTiling, qwen27b_sopdev::GdnGateNormTiling,         \
         qwen27b_sopdev::OutProjTiling)
 REGISTER_GDN_TILING(qwen27b_gdn_tiling, qwen27b::node::LinearMixer);
+REGISTER_GDN_TILING(qwen27b_gdn_tp2_tiling, qwen27b_sopdev::kGdnTp2NodeKind);
+REGISTER_GDN_TILING(qwen27b_gdn_tp4_tiling, qwen27b_sopdev::kGdnTp4NodeKind);
 REGISTER_GDN_TILING(qwen27b_gdn_bf16_tiling, qwen27b_sopdev::kGdnBf16NodeKind);
 REGISTER_GDN_TILING(qwen27b_gdn_e2e_tiling, qwen27b::gdn_e2e::kNodeKind);
 REGISTER_GDN_TILING(qwen27b_gdn_e2e_bf16_tiling,

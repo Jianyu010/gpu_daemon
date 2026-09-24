@@ -7,6 +7,7 @@
 // Self-test path: StartSelfTest() spawns a producer thread that calls SubmitToken with
 // TEST_INPUT_VALUE data, exercising the full new path. CompareResults is a test utility.
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -64,10 +65,19 @@ bool ResultStore::TakeLocked(uint64_t request_id, Entry& out)
                               std::memcmp(e.payload.data(), ref.payload.data(),
                                           e.payload.size() * sizeof(float)) == 0;
             if (!same) {
+                size_t first = 0u;
+                const size_t common = std::min(e.payload.size(), ref.payload.size());
+                while (first < common &&
+                       std::memcmp(&e.payload[first], &ref.payload[first], sizeof(float)) == 0)
+                    ++first;
                 std::fprintf(stderr,
                              "[Host] VERIFY_REPLICAS: request %llu replica from device %u "
-                             "differs from device %u\n",
-                             (unsigned long long)request_id, e.device, ref.device);
+                             "differs from device %u (shape %ux%u vs %ux%u, "
+                             "first different element %zu: %.9g vs %.9g)\n",
+                             (unsigned long long)request_id, e.device, ref.device,
+                             e.rows, e.cols, ref.rows, ref.cols, first,
+                             first < e.payload.size() ? e.payload[first] : 0.0f,
+                             first < ref.payload.size() ? ref.payload[first] : 0.0f);
                 return false;
             }
         }

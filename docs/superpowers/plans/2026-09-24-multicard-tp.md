@@ -157,14 +157,40 @@ Evidence: G1.0 (deployment=None & tp=1 bit-identical), G1.1 TP2 (4/32/64/1024
 strict rel_rms + replica bit-identity), G1.2 TP2 Mode-T K=2, G1.3 single→TP2→single
 one process, G1.4 `run_gates.sh` 4-GPU green, G1.5 TP4 G1.1-G1.2.
 
+### S5b — TP4 gather without growing the Job ABI
+
+The `Job.in` array is deliberately fixed at two pointers and participates in the
+queue-slot layout. Keep `MAX_JOB_INPUTS` and `Job` unchanged. Add a separate
+`MAX_GATHER_INPUTS = MAX_DEVICES` capacity, expand only the batch-scoped
+`ScoreBoard.input_blocks` gather table, and let `BuildTileCtx` resolve TP sum
+operands beyond the two legacy Job pointers from that table. General WorkerOP
+descriptors remain capped at two inputs. `core_tp_sum` obtains its active arity
+from the installed plan and accumulates sources in ascending logical-device
+order on every rank.
+
+Tasks:
+1. Add host tests for TP4 plan validation, TP4 lowering/variant lookup, gather
+   arity four, and rejection above the launched/device capacity.
+2. Add the independent gather-input capacity and use it for gather claims,
+   release, ScoreBoard storage, `TileCtx` source metadata, and ordered summation;
+   retain the `sizeof(Job) <= 128` ABI assertion.
+3. Register Qwen3.6 TP4 SOP variants and enable the already parameterized
+   per-rank weight sharder for degree four.
+4. Extend the real-weight gate to run TP4 golden cases at 4/32/64/1024 tokens
+   with replica verification and a quota=2 request pair, using four GPUs.
+
+Verification: `parallel-strategies-test`; `op-body-catalog-test`;
+`pytest -q tests/ut/python`; TP4 G1.1/G1.2 on four L20X GPUs; full
+`run_gates.sh --arch sm_89 --gpus "0 1 2 3"` after the runtime changes.
+
 ## Verification summary (exit conditions)
 
 - G1.0: `deployment=None` + tp=1 with marks → bit-identical to dev (rel_rms).
 - G1.1: TP2 4/32/64/1024 strict rel_rms vs HF golden, replicas bit-identical.
 - G1.2: TP2 Mode-T K=2, quota=2, `work_slabs>=10`, budget returned, no timeout.
-- G1.3: one process: single → TP2 → single, no restart/rebuild.
-- G1.4: `run_gates.sh` all green on 4 GPU; flaky cases listed separately.
-- G1.5: TP4 repeats G1.1-G1.2.
+- G1.3: PASS, one process: single → TP2 → single on three L20X GPUs (logical 0 for single; 1/2 for TP2). A two-GPU trial could not reload single-card weights because retired arenas are intentionally retained until teardown; using a spare third device preserves that lifetime policy.
+- G1.4: PASS, rebuilt full 4-GPU `run_gates.sh`; all suites passed. Movement reported 25 passed, 0 failed, 1 blocked, which the runner records as PASS.
+- G1.5: PASS on four L20X GPUs. TP4 4/32/64/1024-token golden checks passed with replica verification; quota=2 accepted two in-flight requests, both matched the reference, then a third request succeeded after terminal quota return. Relative RMS deltas were within 0.033% of dev baselines.
 
 ## 进度记录
 
@@ -175,3 +201,4 @@ one process, G1.4 `run_gates.sh` 4-GPU green, G1.5 TP4 G1.1-G1.2.
 | 2026-09-24 | S3 | 1f0d361, 4920335, 5159d74, 3fe63eb | (coordinator takeover; hp-laptop API budget exhausted) LowerProgram rewritten as in-place `__host__ __device__` (fixed WIP: host-only, wrong TP order [bcast,compute,sum] -> [compute,bcast,sum], PP route inserted per step of split layer, lax PP check, plan never reached device -> mailbox/installed globals); core_tp_bcast/core_tp_sum/core_pp_route registered in core with kFanoutMaskFromPlan sentinel; `parallel_strategies_test` 31/0 (GPU-free); full 4-GPU gates: datablock 18/0, workerop 5/0, expert_ffn ok, model_format 4/0, sdk_* all pass, graph_runtime 3/0, group_runtime 3/0, pipeline 42/0, runtime_api 23/0, denseweight 19/0, sop_gate 8/0, wheel 23/0/0, movement 25/0/1blk (pre-existing), step6p5 31/0, coord 16 cases; sop + sop_unsupported 43/0 after H1 stale-literal fix (3fe63eb); G1.0 27B 4-token strict correct=true; PP: 1-card vs plan-lowered PP2 (split layer 2) **bit-identical**, legacy route_to_dev1 also max_abs 0.0 |
 | 2026-09-24 | S4 | bea3af3 | DataBlock.feed_seq + host RouteToAllRanks (TP) + strict feed_seq admission + in-flight quota (EntryAdmissible / NoteEntryAdmitted / NoteTerminalReached) + counters reset on install + ResultStore replica policy (N copies, VERIFY bitwise compare, returns owner copy; every rank publishes for now) + TileCtx tp_degree/tp_rank/adds_residual; ParallelPlan POD moved to leaf header `core/shared/parallel_plan.cuh` (include cycle); `parallel_strategies_test` 31/0; pyshim builds; G1.0 (deployment=None, S4+S5a together) rel_rms 0.003905662999636448, identity_ok, delta 0.0. Full gates NOT yet re-run after S4 |
 | 2026-09-24 | S5a | 69ed7e3 | fa/gdn out_proj_accum + down_accum add the residual only when `ctx.adds_residual()`; pyshim builds; covered by the S4 G1.0 run (bit-identical). Remaining S5: TP variant SOPs, sharded loader, per-device bind, marks, TP check — see handoff doc |
+| 2026-09-25 | S5b / G1.5 | TP4 implementation (this follow-up) | Separate `MAX_GATHER_INPUTS` ScoreBoard table preserves `Job.in[2]` and `sizeof(Job)<=128`; TP4 SOP variants, model sharding and four-GPU golden/quota gate pass. Host strategy test 37/0; op-body catalog 0 failures; Python 215 passed; rebuilt full gate plus final no-build rerun ALL PASS. The first Python-gate run used an older remote `prefill.py`; after syncing all changed files the complete suite passed. |

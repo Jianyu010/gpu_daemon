@@ -39,6 +39,15 @@ def test_bare_nodes_keep_position_as_legacy_layer_idx():
     assert payload.sections[0].steps[1].layer_idx == 1
 
 
+def test_terminal_step_keeps_semantic_marks():
+    payload = Pipeline(
+        [Node("qwen27b_gdn_e2e", 7, marks=0x08)], FakeAbi()).payload()
+    flags = payload.sections[0].steps[0].flags
+    assert flags & 0x08
+    assert flags & A.STEP_FLAG_TERMINAL
+    assert flags & A.STEP_FLAG_TERMINAL_META
+
+
 def test_bf16_pipeline_selects_dtype_specific_sops():
     pipeline = Pipeline([Node("qwen27b_gdn_e2e", 7),
                          Node("qwen27b_mlp_gdn_e2e", 7)],

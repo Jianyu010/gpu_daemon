@@ -105,7 +105,10 @@ __host__ __device__ inline bool QkNormTiling(
     // has no such problem: it indexes by absolute column and recomputes the
     // per-head sum_sq from the full input row per element, so GdnGateNormTiling
     // keeps its unit at kLinValueHeadDim (128).
-    return ReductionTiling(q, 8u * qwen27b::kHeadDim, out);
+    uint32_t unit = 8u * qwen27b::kHeadDim;
+    while (unit > qwen27b::kHeadDim && q.cols % unit != 0u)
+        unit /= 2u;
+    return ReductionTiling(q, unit, out);
 }
 
 struct GemmTimesUs10 {

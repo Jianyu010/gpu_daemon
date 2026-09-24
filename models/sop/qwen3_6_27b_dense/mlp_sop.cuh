@@ -18,6 +18,8 @@ inline constexpr BlockClass kMlpGdnE2eNodeKind = (BlockClass)42;
 inline constexpr BlockClass kMlpBf16NodeKind = (BlockClass)46;
 inline constexpr BlockClass kMlpGdnE2eBf16NodeKind = (BlockClass)49;
 inline constexpr BlockClass kMlpGateTestNodeKind = (BlockClass)51;
+inline constexpr BlockClass kMlpTp2NodeKind = (BlockClass)69;
+inline constexpr BlockClass kMlpTp4NodeKind = (BlockClass)78;
 
 }  // namespace qwen27b_sopdev
 

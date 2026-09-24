@@ -95,6 +95,14 @@ constexpr qwen27b::fa_e2e::Dims kProductionDims{
     qwen27b::kNumQHeads, qwen27b::kNumKVHeads, qwen27b::kHeadDim};
 
 constexpr SOP FA_SOP = MakeFaSop(qwen27b::kHidden, kProductionDims, DType::F32);
+constexpr qwen27b::fa_e2e::Dims kTp2Dims{
+    qwen27b::kNumQHeads / 2u, qwen27b::kNumKVHeads / 2u,
+    qwen27b::kHeadDim};
+constexpr SOP FA_TP2_SOP = MakeFaSop(qwen27b::kHidden, kTp2Dims, DType::F32);
+constexpr qwen27b::fa_e2e::Dims kTp4Dims{
+    qwen27b::kNumQHeads / 4u, qwen27b::kNumKVHeads / 4u,
+    qwen27b::kHeadDim};
+constexpr SOP FA_TP4_SOP = MakeFaSop(qwen27b::kHidden, kTp4Dims, DType::F32);
 constexpr SOP FA_BF16_SOP = MakeFaSop(qwen27b::kHidden, kProductionDims, DType::BF16);
 constexpr SOP FA_E2E_SOP = MakeFaSop(qwen27b::fa_e2e::kHidden,
                                      qwen27b::fa_e2e::kDims, DType::F32);
@@ -107,6 +115,12 @@ static_assert(FA_SOP.n_stages <= tapid::capacity::kMaxStagesPerNode,
 }  // namespace
 
 REGISTER_SOP(qwen27b_fa, qwen27b::node::FullMixer, FA_SOP);
+REGISTER_SOP(qwen27b_fa_tp2, qwen27b_sopdev::kFaTp2NodeKind, FA_TP2_SOP);
+REGISTER_SOP_VARIANT(qwen27b_fa_tp2_variant, qwen27b::node::FullMixer,
+                     2, qwen27b_sopdev::kFaTp2NodeKind);
+REGISTER_SOP(qwen27b_fa_tp4, qwen27b_sopdev::kFaTp4NodeKind, FA_TP4_SOP);
+REGISTER_SOP_VARIANT(qwen27b_fa_tp4_variant, qwen27b::node::FullMixer,
+                     4, qwen27b_sopdev::kFaTp4NodeKind);
 REGISTER_SOP(qwen27b_fa_bf16, qwen27b_sopdev::kFaBf16NodeKind, FA_BF16_SOP);
 REGISTER_SOP(qwen27b_fa_e2e, qwen27b::fa_e2e::kNodeKind, FA_E2E_SOP);
 REGISTER_SOP(qwen27b_fa_e2e_bf16,
@@ -118,6 +132,8 @@ REGISTER_SOP(qwen27b_fa_e2e_bf16,
         qwen27b_sopdev::QkNormTiling, qwen27b_sopdev::D1Tiling,                 \
         qwen27b_sopdev::FaOutTiling)
 REGISTER_FA_TILING(qwen27b_fa_tiling, qwen27b::node::FullMixer);
+REGISTER_FA_TILING(qwen27b_fa_tp2_tiling, qwen27b_sopdev::kFaTp2NodeKind);
+REGISTER_FA_TILING(qwen27b_fa_tp4_tiling, qwen27b_sopdev::kFaTp4NodeKind);
 REGISTER_FA_TILING(qwen27b_fa_bf16_tiling, qwen27b_sopdev::kFaBf16NodeKind);
 REGISTER_FA_TILING(qwen27b_fa_e2e_tiling, qwen27b::fa_e2e::kNodeKind);
 REGISTER_FA_TILING(qwen27b_fa_e2e_bf16_tiling,

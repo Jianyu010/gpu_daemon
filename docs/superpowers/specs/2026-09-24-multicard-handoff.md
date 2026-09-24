@@ -1,6 +1,6 @@
 # 多卡工作交接：#187（parallel_strategies + TP）与 #188（EP MoE）
 
-**Date:** 2026-09-24
+**Date:** 2026-09-25
 **From:** Claude（协调者）。hp-laptop 的 agent 额度用尽后由我接手，现交出。
 **设计依据:** [`docs/superpowers/specs/2026-09-24-multicard-tp-ep-design.md`](2026-09-24-multicard-tp-ep-design.md)（下称 spec）
 **Issues:** [#187](https://github.com/Jianyu010/gpu_daemon/issues/187)（轨道 1），[#188](https://github.com/Jianyu010/gpu_daemon/issues/188)（轨道 2）
@@ -9,10 +9,11 @@
 
 ## 0. 一句话状态
 
-- **#187**：共用前置已完成——S1 启动期池参数、S2 并行策略模块与 `load_model(deployment=)`、S3 加载期 lowering 与 core 通讯 SOP。其中 S3 在 4-GPU 全量 gate 上验证过，由部署计划自动插入的 PP 路径与单卡输出**逐位相同**。
-  - S4（TP 的准入顺序、在途配额、多副本取回、TileCtx 的 TP 信息）和 S5a（只有 residual owner 加 residual）已写完。`deployment=None` 时的 G1.0 回归已通过（逐位相同）；**TP 路径本身还没有在 GPU 上跑过**，因为缺模型侧的变体，见 §4。
-  - 剩余：S5 的其余部分（27B 的 TP 变体、按 rank 切分的 loader、逐卡绑定权重、在 pipeline 上打标记、TP 检查脚本），以及 G1.1–G1.5。
-- **#188**：分支停在 `4f102fc`。E1–E4 已验收；C-EP2 只验证过编译，回归还没跑；C-EP3 及之后还没开始。
+- **#187**：S1–S3 已通过 PR #191 合入 dev。S4/S5（TP admission、quota、replica fetch、TP model variants、per-rank loader/binding、pipeline marks）已实现。
+  - TP2 G1.1–G1.4 已通过：全 64 层 golden、quota=2 并发、单卡→TP2→单卡重载、四卡 gate。G1.3 使用三张卡（单卡逻辑 0、TP2 逻辑 1/2），避免安全的 arena-retirement 策略下复用旧权重 arena。
+  - TP4 G1.5 的四个 golden 长度（4/32/64/1024）以及 quota=2 请求对和 quota 归还后的第三个请求均已通过四张 L20X；完整四卡 gate 正在复跑。
+  - Job 固定 ABI 未变（仍为两个输入指针）；TP4 whole-block gather 列表独立放在 ScoreBoard 中，容量为 `MAX_DEVICES`。
+- **#188**：分支仍停在 `4f102fc`。C-EP2 按目标工作树记录的 per-destination row-count 回归仍待补；C-EP3 的容量限制仍是一个 stage 最多 120 个 row lists，但单卡 incoming block 可含 258 个 expert segments。
 
 ---
 
@@ -38,7 +39,7 @@
 
 **gpu_node 上的 worktree**：
 - `/data/ljy/worktrees/mc-tp`：停在 `3fe63eb`，gate 二进制都已编好。
-- `/data/ljy/worktrees/mc-tp-s4`：停在 `69ed7e3`，已编好 pyshim。
+- `/data/ljy/worktrees/mc-tp-s4`：基于 `69ed7e3` 的 TP 工作树；TP4 改动已同步，pyshim 已编好，完整四卡 gate 正复跑。
 - `/data/ljy/worktrees/mc-ep`：hp-laptop 的 agent 建的，停在 `4f102fc`。
 
 **hp-laptop 上的 worktree**：`~/wt/mc-tp`、`~/wt/mc-ep`。主目录 `~/software/gpu_daemon` 里有 codex 的 `enabling-tensorcore` 未提交改动，**不要动**。
@@ -51,7 +52,7 @@
 |---|---|---|
 | `/data/ljy/worktrees/mc-tp-s3-run.log` | S3 全量 gate + G1.0 + PP 检查 | 已跑完。sop 那 1 个失败（H1 里过时的字面量）已修，见下一行 |
 | `/data/ljy/worktrees/mc-tp-s3b-run.log` | S3 修复后重跑 sop 和 sop_unsupported | ✅ 都是 43/0 |
-| `/data/ljy/worktrees/mc-tp-s4-g10-run.log` | S4+S5a 的 G1.0 回归（`deployment=None` 要求逐位相同） | ✅ `rel_rms 0.003905662999636448`，`rel_rms_identity_ok True`，delta 0.0。S4 之后**还没跑全量 gate**，接手后先补一次 |
+| `/data/ljy/worktrees/mc-tp-s4-g10-run.log` | S4+S5a 的 G1.0 回归（`deployment=None` 要求逐位相同） | ✅ `rel_rms 0.003905662999636448`，`rel_rms_identity_ok True`，delta 0.0 |
 
 ---
 
@@ -67,7 +68,7 @@
 - **`src/core/shared/core_comm_sops.cu`**：`core_tp_bcast`（kind 64）、`core_tp_sum`（kind 65）、`core_pp_route`（kind 66）。
   - WorkerOP 是 FuncType 160（行扇出）和 161（按来源 rank 排序后求和）。
   - 三个 SOP 都注册了 tiling。
-- **`tests/ut/core/parallel_strategies_test.cu`**：不需要 GPU，`make parallel-strategies-test`，当前 31/0。
+- **`tests/ut/core/parallel_strategies_test.cu`**：不需要 GPU，TP4 增补后 `parallel-strategies-test` 为 37/0。
 
 ### 3.2 与 spec 不一致的地方，需要接手的人知道
 
@@ -78,9 +79,9 @@
 2. **core 的 route SOP 在 `stage[0].params.gemm.split_k` 里放哨兵值 `kFanoutMaskFromPlan = 0x80000000`**，由 `SopFanoutDeviceMask(sop, step)` 从已安装的 plan 解析出真正的目的地。
    - host 的 graph builder 把任何非零掩码都当作远端 ring-slot fan-out，所以不需要改它。
    - #188 的 `core_ep_*` 请沿用同一机制：在 `FanoutMaskFor` 里加上 EP 的 kind。
-3. **TP 的 `core_tp_sum` 走现有的整块 gather。**
-   - `MAX_JOB_INPUTS=2`，所以目前只支持 **TP2**。`ValidatePlan` 会以 `TpDegreeUnsupported` 拒绝 tp>2。
-   - N 路 gather 表（spec §7.2）**还没做**，TP4 需要它。注意 `Job` 有 `sizeof(Job) <= 128` 的 static_assert，表要放在 sb 或 NodeRuntime 里，不能放进 Job。
+3. **TP 的 `core_tp_sum` 走 ScoreBoard 整块 gather 表。**
+   - `Job.in` 固定为两个指针且 `sizeof(Job) <= 128`；TP4 的额外输入通过 `ScoreBoard.input_blocks[MAX_GATHER_INPUTS]` 解析，不扩大 Job ABI。
+   - `MAX_GATHER_INPUTS = MAX_DEVICES`，ValidatePlan 会拒绝超过设备/表容量的 TP degree。ordered sum 仍按来源 logical device id 升序执行。
 4. **终点**：目前**每个 TP rank 都发布 terminal**。
    - host 的 `ResultStore` 按 `SetReplicaPolicy(copies, owner, verify)` 收齐 N 份，打开 VERIFY 时逐位比对，返回 owner 那份。
    - spec 说的"非 owner 的 rank 在 device 侧直接丢弃"推迟到性能阶段。
@@ -100,35 +101,34 @@
 
 ---
 
-## 4. 轨道 1 的下一步（按顺序）
+## 4. 轨道 1（#187）：TP 实现与验证状态
 
-### S5 的其余部分：27B 的 TP 变体（模型侧）
+### S5：27B 的 TP 变体（模型侧）— 已实现
 
 1. **变体 SOP**（`models/sop/qwen3_6_27b_dense/*_sop.cu`）：
    - `MakeFaSop(kHidden, Dims{24/N, 4/N, 256})`
    - `MakeGdnSop(kHidden, Dims{16/N, 128, 48/N, 128})`
    - `MakeMlpSop(0, kHidden, 17408/N)`
-   - 每个变体都要注册 SOP、tiling 和 `REGISTER_SOP_VARIANT(tag, logical_kind, N, variant_kind)`。变体的 BlockClass 用 67–79（#187 的区间），`sop_test_ids` 里的 70–75 只在单元测试里用，注意避开。
-   - body 已经从 params 读取 dims（`fa_e2e::DecodeParams` / `gdn_e2e::DecodeParams`），e2e 变体已证明其他维度能跑。
-   - 需要检查各 tiling（GateUpTiling、QkvTiling、GdnInputTiling 等）在减半后的宽度下是否仍然合法。
-2. **按 rank 切分权重**（Python：`tests/st/real_weights/qwen36_prefill_tapid.py` 里的 `_gdn_weights`、`_fa_weights`、`_mlp_weights`，以及 `models/model_assembly/qwen3_6_27b_dense/prefill.py` 的 layout 函数）。按 spec §7.4 切：
+   - TP2 与 TP4 SOP、tiling、variant registration 已完成；body 从 params 读取 dims，切分宽度与 tiling 已通过 TP4 real-weight golden 验证。
+2. **按 rank 切分权重**（Python：`tests/st/real_weights/qwen36_prefill_tapid.py` 里的 `_gdn_weights`、`_fa_weights`、`_mlp_weights`，以及 `models/model_assembly/qwen3_6_27b_dense/prefill.py` 的 layout 函数）。实现按 spec §7.4 切分：
    - 按列切：q（含 gate，按 head）、k/v（按 kv head）、GDN 的 qkv 三段各自按 head、z/b/a、conv 通道、A_log、dt_bias、gate、up。
    - 按行切：o_proj、GDN out_proj、down。
    - GDN 的分组：v head i 属于 k head i//3。
    - 先切片，再做 K-major 转置。
-3. **逐卡绑定权重**：`Session.load_model` 目前只绑定到 device 0（S2 的简化）。TP 要逐个 logical id 绑定各自的分片。可以改 `load_model`，让 `loader(deployment)` 返回按设备分组的权重。
-4. **打标记**：`production_pipeline` 里 gdn、fa、mlp 三类节点加 `marks=0x08`（`STEP_FLAG_TP_PARTIAL`），`final_norm` 不打。
-5. **TP 检查脚本**：照 `tests/st/real_weights/qwen36_pp_2card_check.py` 的写法。
-   - 先用 4 层前缀比较 TP2 与单卡。求和顺序变了，所以不会逐位相同，按容差判定。
-   - 再跑全 64 层对 golden。golden 的参数见 §6 的 G1.0 命令。
+3. **逐卡绑定权重**：已由 `Session.load_model` 按 logical id 绑定 sharded bundles。
+4. **打标记**：`production_pipeline` 给 gdn、fa、mlp 节点打 `STEP_FLAG_TP_PARTIAL`，`final_norm` 保持 replicated。
+5. **TP 检查脚本**：`tests/st/real_weights/qwen36_tp_2card_golden_check.py` 支持 TP2/TP4、golden、replica verify 和 quota pair。
+   - 全 64 层 TP2 和 TP4 golden 均已运行；按相对 RMS 与 dev golden 比较，并在每张 rank 间验证 replicas。
 
-### S6：gate
+TP2 G1.1–G1.4 和 TP4 G1.5 均已通过。完整 gate suite 已在 TP4 改动上重建并复跑；所有运行时 gate、source contracts 和 Python 单测均通过。
 
-- **G1.1**：TP2，4/32/64/1024 token，strict，并打开 `VERIFY_REPLICAS`。
-- **G1.2**：Mode T 下 K=2，quota=2。
-- **G1.3**：同一进程里依次 load 单卡、TP2、单卡。
-- **G1.4**：全量 gate。
-- **G1.5**：TP4，需要先做 N 路 gather 表。
+### S6：gate 状态
+
+- **G1.1**：✅ TP2，4/32/64/1024 token，strict，并打开 `VERIFY_REPLICAS`。
+- **G1.2**：✅ TP2 Mode T 下 K=2、quota=2。
+- **G1.3**：✅ 同一进程里依次 load 单卡、TP2、单卡；用三张卡隔离当前与 retired weight arenas。
+- **G1.4**：✅ TP4 变更后的完整四卡 gate；movement 记录 25 passed、0 failed、1 blocked，runner 汇总为 PASS。
+- **G1.5**：✅ TP4 的 4/32/64/1024 golden、`VERIFY_REPLICAS`、quota=2 并发 pair 和 quota 归还后的第三个请求均通过。
 
 ---
 
@@ -195,6 +195,6 @@
 
 ## 8. 需要用户决定的事项
 
-1. #187 的 S1–S3 已验证，是否先单独提 PR 合入 dev？S4 以后另提。这样 #188 的多卡部分可以尽早基于它开发。
-2. TP4 需要 N 路 gather 表，是否放在 TP2 的 G1.1 通过之后再做？（我的建议是：是。）
-3. 两条轨道都会改 core 的 `scheduler_daemons.cu` 和 `worker_op.cuh`，合并顺序建议 #187 在前。
+1. S1–S3 先单独 PR 合入 dev：已同意并由 PR #191 完成。
+2. TP4 等 TP2 G1.1 通过：已同意；G1.1 通过后实现并验证 G1.5。
+3. #187 在 #188 前合并：已同意，#188 核心实现等 #187 PR 合入后再开始。

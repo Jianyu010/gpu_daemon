@@ -117,6 +117,18 @@ int main()
           qk_norm && full_attn &&
               qk_norm->param_metadata == 0u && full_attn->param_metadata == 0u);
 
+    const auto FaDimsRoundTrip = [](qwen27b::fa_e2e::Dims expected) {
+        const uint32_t encoded = qwen27b::fa_e2e::EncodeParams(expected);
+        qwen27b::fa_e2e::Dims decoded{};
+        return encoded != 0u &&
+               qwen27b::fa_e2e::DecodeParams(encoded, &decoded) &&
+               decoded.nq == expected.nq && decoded.nkv == expected.nkv &&
+               decoded.hd == expected.hd;
+    };
+    Check("FA metadata round-trips production and TP2 head_dim=256",
+          FaDimsRoundTrip({24u, 4u, 256u}) &&
+              FaDimsRoundTrip({12u, 2u, 256u}));
+
     Check("every op uses F32 activations for in/out",
           [&]() {
               for (uint32_t i = 0u; i < obb::kOpCount; i++)

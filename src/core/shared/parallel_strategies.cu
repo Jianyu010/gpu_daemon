@@ -24,9 +24,9 @@ ValidateResult ValidatePlan(const ParallelPlan& plan, const LaunchCaps& caps,
     else if ((p.mixer_group & ~live) != 0u)   r.err = ValidateErr::MixerGroupOutOfRange;
     if (r.err != ValidateErr::Ok) return r;
 
-    // core_tp_sum binds its partials through the whole-block gather until the
-    // N-way gather table lands (issue #187 S4): refuse what it cannot bind.
-    if (IsTp(p) && (uint32_t)p.tp_degree > (uint32_t)MAX_JOB_INPUTS) {
+    // Whole-block gather sources live in ScoreBoard so Job's fixed operand ABI
+    // stays compact. The launch topology caps TP arity at MAX_GATHER_INPUTS.
+    if (IsTp(p) && (uint32_t)p.tp_degree > (uint32_t)MAX_GATHER_INPUTS) {
         r.err = ValidateErr::TpDegreeUnsupported;
         return r;
     }

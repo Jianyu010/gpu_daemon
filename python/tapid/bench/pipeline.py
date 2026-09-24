@@ -272,7 +272,7 @@ class Pipeline:
         # Terminal flags land on the last step of the last (FLAT) section.
         last = p.sections[len(self._sections) - 1]
         last_step = last.steps[last.n_steps - 1]
-        last_step.flags = (
+        last_step.flags |= (
             self.abi[STEP_FLAG_TERMINAL] | self.abi[STEP_FLAG_TERMINAL_META]
         )
         last_step.next_pc = n - 1

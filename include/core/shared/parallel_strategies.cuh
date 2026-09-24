@@ -174,7 +174,7 @@ enum class ValidateErr : uint8_t {
     TpDegreeMismatch,
     PpStagesMismatch,
     PoolInsufficient,
-    TpDegreeUnsupported,   // tp_degree > MAX_JOB_INPUTS until the N-way gather table (S4)
+    TpDegreeUnsupported,   // tp_degree exceeds the whole-block gather capacity
 };
 struct ValidateResult {
     ValidateErr err;
@@ -251,10 +251,11 @@ __host__ __device__ inline uint32_t GatherArityFor(const ParallelPlan& p, BlockC
 // Rules:
 //   * a plan with tp==1, pp==1 and no TP_PARTIAL mark is a verbatim no-op
 //     (the G1.0 bit-identity path: not even next_pc is touched);
-//   * tp>1: every logical kind is switched to its registered (kind, tp) variant,
-//     and a TP_PARTIAL step becomes [compute, core_tp_bcast, core_tp_sum] — the
-//     compute emits a partial, bcast lands it on every rank, sum reduces the N
-//     partials in fixed rank order back into the replicated activation;
+//   * tp>1: a TP_PARTIAL step switches to its registered (kind, tp) variant and
+//     becomes [compute, core_tp_bcast, core_tp_sum] — the compute emits a
+//     partial, bcast lands it on every rank, sum reduces the N partials in fixed
+//     rank order back into the replicated activation. Unmarked steps remain
+//     replicated logical SOPs and do not need TP variants;
 //   * tp==1 with TP_PARTIAL marks: marks are cleared, nothing is inserted;
 //   * pp>1: one core_pp_route is inserted before the FIRST step of each split
 //     layer (so a layer that has several SOPs is not split between devices);
@@ -291,10 +292,12 @@ __host__ __device__ inline uint32_t LowerProgramInPlace(const ParallelPlan& plan
                 if ((uint32_t)L.layer_idx == (uint32_t)p.pp_split[s])
                     pp_split_seen[s] = true;
         }
+        const bool partial = (L.flags & STEP_FLAG_TP_PARTIAL) != 0u;
         if (entry_pc != nullptr && i == *entry_pc) new_entry = out;
         if (route_here) out++;
-        if (IsTp(p) && SopVariantForKind(L.node_kind, p.tp_degree) == 0u) return 0u;
-        out += (IsTp(p) && (L.flags & STEP_FLAG_TP_PARTIAL) != 0u) ? 3u : 1u;
+        if (IsTp(p) && partial && SopVariantForKind(L.node_kind, p.tp_degree) == 0u)
+            return 0u;
+        out += (IsTp(p) && partial) ? 3u : 1u;
         if (out > cap) return 0u;
     }
     for (uint32_t s = 0u; s + 1u < (uint32_t)p.pp_stages; s++)
@@ -312,7 +315,8 @@ __host__ __device__ inline uint32_t LowerProgramInPlace(const ParallelPlan& plan
         const bool partial = (L.flags & STEP_FLAG_TP_PARTIAL) != 0u;
         Step compute = L;
         compute.flags = (uint8_t)(L.flags & ~STEP_FLAG_TP_PARTIAL);
-        if (IsTp(p)) compute.node_kind = (BlockClass)SopVariantForKind(L.node_kind, p.tp_degree);
+        if (IsTp(p) && partial)
+            compute.node_kind = (BlockClass)SopVariantForKind(L.node_kind, p.tp_degree);
         if (IsTp(p) && partial) {
             Step sum{};
             sum.node_kind = kCoreTpSumKind;

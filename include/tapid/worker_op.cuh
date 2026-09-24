@@ -48,7 +48,7 @@ struct TileCtx {
     // Operand addresses are UNTYPED (issue #71). The body decides how to read them via the
     // typed accessors below; the wrapper only knows where the bytes are and what tag they
     // carry. Strides above stay in ELEMENTS — element/byte conversion lives in the substrate.
-    const void* in_[MAX_JOB_INPUTS];
+    const void* in_[MAX_GATHER_INPUTS];
     const void* wt_[MAX_JOB_WEIGHTS];
     void*    out_;
     // Zero-initialised TileCtx (`TileCtx ctx{}`, as the ABI probes build it) lands on F32 == 0,
@@ -59,14 +59,15 @@ struct TileCtx {
     DType out_dtype;
     BlockRef out_refs[MAX_DEVICES];
     DestRoute* route_out;
-    const DestRoute* route_in[MAX_JOB_INPUTS];
+    const DestRoute* route_in[MAX_GATHER_INPUTS];
     // Step 4.5 (#38): travelling TokenId sidecars — sources in, primary sink out.
     // emit_row copies token_in_[0][row] with the payload so identity travels the hop.
-    const TokenId* token_in_[MAX_JOB_INPUTS];
-    // Issue #187: logical device each input landed from (0xFFFFFFFF = local slab).
-    // A multi-input reduction orders its operands by this, not by arrival order,
-    // so every TP rank computes a bit-identical sum.
-    uint32_t in_src_dev_[MAX_JOB_INPUTS];
+    const TokenId* token_in_[MAX_GATHER_INPUTS];
+    // Issue #187: logical device each input originated from. BuildTileCtx resolves
+    // local slabs to the executing device id and recv-ring slabs to their sender id.
+    // A multi-input reduction orders operands by this, not arrival order, so every
+    // TP rank computes a bit-identical sum.
+    uint32_t in_src_dev_[MAX_GATHER_INPUTS];
     // Issue #187: this device's place in the installed TP plan. A tensor-parallel
     // body computes on its own weight shard; only the residual owner adds the
     // residual into its partial, so the ordered sum of N partials carries it once.
@@ -121,7 +122,7 @@ struct TileCtx {
     __device__ bool adds_residual() const { return adds_residual_; }
     __device__ uint32_t input_src_device(uint32_t i) const
     {
-        return (i < (uint32_t)MAX_JOB_INPUTS) ? in_src_dev_[i] : 0xFFFFFFFFu;
+        return (i < (uint32_t)MAX_GATHER_INPUTS) ? in_src_dev_[i] : 0xFFFFFFFFu;
     }
     __device__ const float* in(uint32_t i) const
     {
@@ -150,7 +151,7 @@ struct TileCtx {
     }
     __device__ DestRoute route(uint32_t in_idx, uint32_t row) const
     {
-        return (in_idx < (uint32_t)MAX_JOB_INPUTS && route_in[in_idx] != nullptr)
+        return (in_idx < (uint32_t)MAX_GATHER_INPUTS && route_in[in_idx] != nullptr)
                    ? route_in[in_idx][row]
                    : DestRoute{};
     }
@@ -436,7 +437,15 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.out_stride = j.output_stride;
     ctx.in_stride  = j.input_stride;
     ctx.weight_stride = j.weight_stride;
-    for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++)  ctx.in_[i] = j.in[i];
+    for (uint32_t i = 0; i < MAX_GATHER_INPUTS; i++) {
+        DataBlock* in_blk = (j.sb != nullptr && i < j.sb->n_input_blocks)
+                                ? j.sb->input_blocks[i] : nullptr;
+        ctx.in_[i] = (i < (uint32_t)MAX_JOB_INPUTS) ? j.in[i] : nullptr;
+        // TP4's extra operands stay in the scoreboard so Job remains within its
+        // frozen two-pointer ABI. The first two slots already mirror this table.
+        if (j.n_in > (uint8_t)MAX_JOB_INPUTS && in_blk != nullptr)
+            ctx.in_[i] = in_blk->matrix;
+    }
     for (uint32_t i = 0; i < MAX_JOB_WEIGHTS; i++) ctx.wt_[i] = j.wt[i];
     // Issue #71 step 4: the tags now come from the Job, which JobDecoder stamped from the
     // stage (activations) and the weight pool (weights). A zero-initialised Job -- what the
@@ -451,12 +460,16 @@ __device__ inline tapid::TileCtx BuildTileCtx(
         ctx.out_refs[i] = (j.sb != nullptr && i < j.sb->n_recv)
                               ? j.sb->recv_refs[i] : BlockRef{};
     }
-    for (uint32_t i = 0; i < MAX_JOB_INPUTS; i++) {
+    for (uint32_t i = 0; i < MAX_GATHER_INPUTS; i++) {
         DataBlock* in_blk = (j.sb != nullptr && i < j.sb->n_input_blocks)
                                 ? j.sb->input_blocks[i] : nullptr;
         ctx.route_in[i] = (in_blk != nullptr) ? in_blk->dest_route : nullptr;
         ctx.token_in_[i] = (in_blk != nullptr) ? in_blk->token_id : nullptr;   // #38
-        ctx.in_src_dev_[i] = (in_blk != nullptr) ? in_blk->recv_src_device : 0xFFFFFFFFu;
+        ctx.in_src_dev_[i] = (in_blk == nullptr)
+                                 ? 0xFFFFFFFFu
+                                 : (in_blk->recv_src_device == 0xFFFFFFFFu
+                                        ? d_config.self_device_id
+                                        : in_blk->recv_src_device);
     }
     ctx.out_        = j.output;
     ctx.route_out   = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->dest_route : nullptr;

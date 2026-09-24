@@ -9,6 +9,8 @@
 namespace qwen27b_sopdev {
 inline constexpr BlockClass kGdnBf16NodeKind = (BlockClass)44;
 inline constexpr BlockClass kGdnE2eBf16NodeKind = (BlockClass)47;
+inline constexpr BlockClass kGdnTp2NodeKind = (BlockClass)67;
+inline constexpr BlockClass kGdnTp4NodeKind = (BlockClass)76;
 }
 
 #endif  // QWEN27B_SOPS_GDN_SOP_CUH

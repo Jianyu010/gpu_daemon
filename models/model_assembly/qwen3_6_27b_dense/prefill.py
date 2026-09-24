@@ -11,6 +11,7 @@ NUM_LAYERS = 64
 FINAL_NORM_NAME = "model.language_model.norm.weight"
 REFERENCE_ARTIFACT_SCHEMA = "tapid.qwen36.prefill.reference.v1"
 TAPID_ARTIFACT_SCHEMA = "tapid.qwen36.prefill.output.v1"
+TP_PARTIAL_MARK = 0x08
 
 
 def load_prompts(path) -> list[str]:
@@ -121,6 +122,20 @@ def linear_kmajor(weight):
     return weight.t().contiguous()
 
 
+def shard_axis(tensor, *, axis: int, tp_degree: int, tp_rank: int):
+    """Take one contiguous TP partition before any K-major conversion."""
+
+    if tp_degree < 1 or not 0 <= tp_rank < tp_degree:
+        raise ValueError("TP rank must be within the positive TP degree")
+    if not 0 <= axis < tensor.ndim:
+        raise ValueError("TP shard axis is outside the tensor rank")
+    width = tensor.shape[axis]
+    if width % tp_degree:
+        raise ValueError(f"axis width {width} is not divisible by TP degree {tp_degree}")
+    return tensor.narrow(axis, tp_rank * (width // tp_degree),
+                         width // tp_degree).contiguous()
+
+
 def qwen_rms_scale(centered_weight):
     """Materialize Qwen3.6's zero-centered RMSNorm parameter as a BF16 scale."""
 
@@ -131,7 +146,8 @@ def qwen_rms_scale(centered_weight):
     return (centered_weight.float() + 1.0).to(torch.bfloat16).contiguous()
 
 
-def layout_fa_q_gate(weight, *, num_heads: int = 24, head_dim: int = 256):
+def layout_fa_q_gate(weight, *, num_heads: int = 24, head_dim: int = 256,
+                     tp_degree: int = 1, tp_rank: int = 0):
     """Deinterleave HF per-head [q,gate] rows into TAPID [all-q,all-gate]."""
 
     import torch
@@ -142,9 +158,50 @@ def layout_fa_q_gate(weight, *, num_heads: int = 24, head_dim: int = 256):
         raise ValueError(
             "full-attention q_proj output width does not match heads/head_dim"
         )
+    if tp_degree < 1:
+        raise ValueError("TP degree must be positive")
+    if num_heads % tp_degree:
+        raise ValueError("FA head count must be divisible by TP degree")
+    weight = shard_axis(weight, axis=0, tp_degree=tp_degree, tp_rank=tp_rank)
+    num_heads //= tp_degree
     heads = weight.reshape(num_heads, 2, head_dim, weight.shape[1])
     q_then_gate = torch.cat((heads[:, 0], heads[:, 1]), dim=0)
     return q_then_gate.reshape(num_heads * head_dim * 2, weight.shape[1]).t().contiguous()
+
+
+def shard_gdn_projections(qkv, z, b, a, conv, *, tp_degree: int,
+                          tp_rank: int, nk: int = 16, dk: int = 128,
+                          nv: int = 48, dv: int = 128):
+    """Shard each HF GDN head segment while preserving its q/k/v grouping."""
+
+    import torch
+
+    if tp_degree < 1:
+        raise ValueError("TP degree must be positive")
+    if nv != 3 * nk or nk % tp_degree or nv % tp_degree:
+        raise ValueError("GDN k/v head groups must be divisible by TP degree")
+    q_width = k_width = nk * dk
+    v_width = nv * dv
+    if qkv.shape[0] != q_width + k_width + v_width or conv.shape[0] != qkv.shape[0]:
+        raise ValueError("GDN qkv and conv channels do not match head dimensions")
+    if z.shape[0] != v_width or b.shape[0] != nv or a.shape[0] != nv:
+        raise ValueError("GDN z/b/a channels do not match value heads")
+    bounds = (0, q_width, q_width + k_width, q_width + k_width + v_width)
+
+    def segmented(tensor):
+        return torch.cat([
+            shard_axis(tensor[bounds[i]:bounds[i + 1]], axis=0,
+                       tp_degree=tp_degree, tp_rank=tp_rank)
+            for i in range(3)
+        ], dim=0).contiguous()
+
+    return (
+        segmented(qkv),
+        shard_axis(z, axis=0, tp_degree=tp_degree, tp_rank=tp_rank),
+        shard_axis(b, axis=0, tp_degree=tp_degree, tp_rank=tp_rank),
+        shard_axis(a, axis=0, tp_degree=tp_degree, tp_rank=tp_rank),
+        segmented(conv),
+    )
 
 
 def layout_gdn_projections(qkv, z, b, a, conv) -> dict[str, object]:
@@ -175,19 +232,20 @@ def production_pipeline(abi, *, include_final_norm: bool = True):
     from tapid.bench.pipeline import Node, Pipeline, Repeat
 
     group = (
-        Node("qwen27b_gdn", 0, delta=0),
-        Node("qwen27b_mlp", 0, delta=0),
-        Node("qwen27b_gdn", 0, delta=1),
-        Node("qwen27b_mlp", 0, delta=1),
-        Node("qwen27b_gdn", 0, delta=2),
-        Node("qwen27b_mlp", 0, delta=2),
-        Node("qwen27b_fa", 0, delta=3),
-        Node("qwen27b_mlp", 0, delta=3),
+        Node("qwen27b_gdn", 0, delta=0, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_mlp", 0, delta=0, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_gdn", 0, delta=1, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_mlp", 0, delta=1, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_gdn", 0, delta=2, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_mlp", 0, delta=2, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_fa", 0, delta=3, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_mlp", 0, delta=3, marks=TP_PARTIAL_MARK),
     )
     nodes = [Repeat(group, count=15, stride=4, base=0)]
     for layer in range(60, 64):
         mixer = "qwen27b_fa" if is_full_attention_layer(layer) else "qwen27b_gdn"
-        nodes.extend((Node(mixer, layer), Node("qwen27b_mlp", layer)))
+        nodes.extend((Node(mixer, layer, marks=TP_PARTIAL_MARK),
+                      Node("qwen27b_mlp", layer, marks=TP_PARTIAL_MARK)))
     if include_final_norm:
         nodes.append(Node("qwen27b_final_norm", 63))
     return Pipeline(nodes, abi)
@@ -227,14 +285,14 @@ def production_prefix_pipeline(abi, *, steps: int):
     if not 1 <= steps <= 128:
         raise ValueError("diagnostic prefix steps must be in [1, 128]")
     group = (
-        Node("qwen27b_gdn", 0, delta=0),
-        Node("qwen27b_mlp", 0, delta=0),
-        Node("qwen27b_gdn", 0, delta=1),
-        Node("qwen27b_mlp", 0, delta=1),
-        Node("qwen27b_gdn", 0, delta=2),
-        Node("qwen27b_mlp", 0, delta=2),
-        Node("qwen27b_fa", 0, delta=3),
-        Node("qwen27b_mlp", 0, delta=3),
+        Node("qwen27b_gdn", 0, delta=0, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_mlp", 0, delta=0, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_gdn", 0, delta=1, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_mlp", 0, delta=1, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_gdn", 0, delta=2, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_mlp", 0, delta=2, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_fa", 0, delta=3, marks=TP_PARTIAL_MARK),
+        Node("qwen27b_mlp", 0, delta=3, marks=TP_PARTIAL_MARK),
     )
     complete_layers, mixer_tail = divmod(steps, 2)
     complete_groups, layer_tail = divmod(complete_layers, 4)
@@ -247,11 +305,12 @@ def production_prefix_pipeline(abi, *, steps: int):
     first_tail_layer = complete_groups * 4
     for layer in range(first_tail_layer, first_tail_layer + layer_tail):
         mixer = "qwen27b_fa" if is_full_attention_layer(layer) else "qwen27b_gdn"
-        nodes.extend((Node(mixer, layer), Node("qwen27b_mlp", layer)))
+        nodes.extend((Node(mixer, layer, marks=TP_PARTIAL_MARK),
+                      Node("qwen27b_mlp", layer, marks=TP_PARTIAL_MARK)))
     if mixer_tail:
         layer = complete_layers
         mixer = "qwen27b_fa" if is_full_attention_layer(layer) else "qwen27b_gdn"
-        nodes.append(Node(mixer, layer))
+        nodes.append(Node(mixer, layer, marks=TP_PARTIAL_MARK))
     return Pipeline(nodes, abi)
 
 

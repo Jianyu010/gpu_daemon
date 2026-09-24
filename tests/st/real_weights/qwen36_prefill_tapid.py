@@ -78,7 +78,7 @@ def _checked(raw, name: str, shape: tuple[int, ...]):
     return tensor
 
 
-def _mlp_weights(raw, names, layer: int, _abi):
+def _mlp_weights(raw, names, layer: int, _abi, *, tp_degree=1, tp_rank=0):
     from models.model_assembly.qwen3_6_27b_dense.qwen27b import (
         QWEN27B_ROLE_MLP_DOWN,
         QWEN27B_ROLE_MLP_GATE,
@@ -99,33 +99,33 @@ def _mlp_weights(raw, names, layer: int, _abi):
             layer,
             QWEN27B_ROLE_MLP_GATE,
             common.linear_kmajor(
-                _checked(
+                common.shard_axis(_checked(
                     raw, names["mlp_gate"], (common.INTERMEDIATE, common.HIDDEN)
-                )
+                ), axis=0, tp_degree=tp_degree, tp_rank=tp_rank)
             ),
         ),
         DenseWeight(
             layer,
             QWEN27B_ROLE_MLP_UP,
             common.linear_kmajor(
-                _checked(
+                common.shard_axis(_checked(
                     raw, names["mlp_up"], (common.INTERMEDIATE, common.HIDDEN)
-                )
+                ), axis=0, tp_degree=tp_degree, tp_rank=tp_rank)
             ),
         ),
         DenseWeight(
             layer,
             QWEN27B_ROLE_MLP_DOWN,
             common.linear_kmajor(
-                _checked(
+                common.shard_axis(_checked(
                     raw, names["mlp_down"], (common.HIDDEN, common.INTERMEDIATE)
-                )
+                ), axis=1, tp_degree=tp_degree, tp_rank=tp_rank)
             ),
         ),
     ]
 
 
-def _gdn_weights(raw, names, layer: int, _abi):
+def _gdn_weights(raw, names, layer: int, _abi, *, tp_degree=1, tp_rank=0):
     from models.model_assembly.qwen3_6_27b_dense.qwen27b import (
         QWEN27B_ROLE_GDN_A_LOG,
         QWEN27B_ROLE_GDN_CONV,
@@ -138,13 +138,17 @@ def _gdn_weights(raw, names, layer: int, _abi):
     )
     from tapid.bench.session import DenseWeight
 
-    projections = common.layout_gdn_projections(
+    raw_projections = (
         _checked(raw, names["in_proj_qkv"], (10240, common.HIDDEN)),
         _checked(raw, names["in_proj_z"], (6144, common.HIDDEN)),
         _checked(raw, names["in_proj_b"], (48, common.HIDDEN)),
         _checked(raw, names["in_proj_a"], (48, common.HIDDEN)),
         _checked(raw, names["conv"], (10240, 1, 4)),
     )
+    if tp_degree > 1:
+        raw_projections = common.shard_gdn_projections(
+            *raw_projections, tp_degree=tp_degree, tp_rank=tp_rank)
+    projections = common.layout_gdn_projections(*raw_projections)
     return [
         DenseWeight(
             layer,
@@ -159,12 +163,14 @@ def _gdn_weights(raw, names, layer: int, _abi):
         DenseWeight(
             layer,
             QWEN27B_ROLE_GDN_A_LOG,
-            _checked(raw, names["a_log"], (48,)).contiguous(),
+            common.shard_axis(_checked(raw, names["a_log"], (48,)),
+                              axis=0, tp_degree=tp_degree, tp_rank=tp_rank),
         ),
         DenseWeight(
             layer,
             QWEN27B_ROLE_GDN_DT_BIAS,
-            _checked(raw, names["dt_bias"], (48,)).contiguous(),
+            common.shard_axis(_checked(raw, names["dt_bias"], (48,)),
+                              axis=0, tp_degree=tp_degree, tp_rank=tp_rank),
         ),
         DenseWeight(
             layer,
@@ -175,13 +181,15 @@ def _gdn_weights(raw, names, layer: int, _abi):
             layer,
             QWEN27B_ROLE_GDN_OUT,
             common.linear_kmajor(
-                _checked(raw, names["gdn_out"], (common.HIDDEN, 6144))
+                common.shard_axis(
+                    _checked(raw, names["gdn_out"], (common.HIDDEN, 6144)),
+                    axis=1, tp_degree=tp_degree, tp_rank=tp_rank)
             ),
         ),
     ]
 
 
-def _fa_weights(raw, names, layer: int, _abi):
+def _fa_weights(raw, names, layer: int, _abi, *, tp_degree=1, tp_rank=0):
     from models.model_assembly.qwen3_6_27b_dense.qwen27b import (
         QWEN27B_ROLE_ATTN_K,
         QWEN27B_ROLE_ATTN_K_NORM,
@@ -206,8 +214,12 @@ def _fa_weights(raw, names, layer: int, _abi):
     for role, key, shape, transpose, zero_centered_norm in specs:
         tensor = _checked(raw, names[key], shape)
         tensor = (
-            common.layout_fa_q_gate(tensor) if key == "attn_q"
-            else common.linear_kmajor(tensor) if transpose
+            common.layout_fa_q_gate(
+                tensor, tp_degree=tp_degree, tp_rank=tp_rank)
+            if key == "attn_q"
+            else common.linear_kmajor(common.shard_axis(
+                tensor, axis=1 if key == "attn_o" else 0,
+                tp_degree=tp_degree, tp_rank=tp_rank)) if transpose
             else common.qwen_rms_scale(tensor) if zero_centered_norm
             else tensor.contiguous()
         )
@@ -215,7 +227,7 @@ def _fa_weights(raw, names, layer: int, _abi):
     return out
 
 
-def build_dense_weights(raw, abi):
+def build_dense_weights(raw, abi, *, tp_degree=1, tp_rank=0):
     from models.model_assembly.qwen3_6_27b_dense.qwen27b import QWEN27B_ROLE_GDN_NORM_SCALE
     from tapid.bench.session import DenseWeight
 
@@ -227,11 +239,12 @@ def build_dense_weights(raw, abi):
         )
         names = common.layer_tensor_names(layer, layer_type)
         weights.extend(
-            _fa_weights(raw, names, layer, abi)
+            _fa_weights(raw, names, layer, abi, tp_degree=tp_degree, tp_rank=tp_rank)
             if layer_type == "full_attention"
-            else _gdn_weights(raw, names, layer, abi)
+            else _gdn_weights(raw, names, layer, abi, tp_degree=tp_degree, tp_rank=tp_rank)
         )
-        weights.extend(_mlp_weights(raw, names, layer, abi))
+        weights.extend(_mlp_weights(
+            raw, names, layer, abi, tp_degree=tp_degree, tp_rank=tp_rank))
     weights.append(DenseWeight(
         63,
         QWEN27B_ROLE_GDN_NORM_SCALE,
@@ -246,6 +259,22 @@ def build_dense_weights(raw, abi):
             f"got {len(weights)} entries and {len(set(keys))} unique keys"
         )
     return weights
+
+
+def build_deployment_weights(raw, abi, deployment):
+    """Return one host weight bundle per logical TP device for Session.load_model."""
+
+    if deployment.tp_degree == 1:
+        return build_dense_weights(raw, abi)
+    logical_ids = [device for device in range(8)
+                   if deployment.tp_group & (1 << device)]
+    if len(logical_ids) != deployment.tp_degree:
+        raise ValueError("TP group size must equal tp_degree")
+    return {
+        device: build_dense_weights(raw, abi,
+                                    tp_degree=deployment.tp_degree, tp_rank=rank)
+        for rank, device in enumerate(logical_ids)
+    }
 
 
 def _load_manifest(path: Path) -> dict:

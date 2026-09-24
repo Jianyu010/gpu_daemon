@@ -27,6 +27,8 @@ constexpr BlockClass kT  = (BlockClass)72;
 constexpr BlockClass kA2 = (BlockClass)73;
 constexpr BlockClass kB2 = (BlockClass)74;
 constexpr BlockClass kT2 = (BlockClass)75;
+constexpr BlockClass kA4 = (BlockClass)77;
+constexpr BlockClass kT4 = (BlockClass)79;
 
 Step MakeStep(BlockClass kind, uint16_t layer, uint32_t next, uint8_t flags)
 {
@@ -55,6 +57,14 @@ ParallelPlan Tp2()
     ParallelPlan p = MakeDefaultPlan();
     p.tp_degree = 2u;
     p.tp_group = 0x3u;
+    return p;
+}
+
+ParallelPlan Tp4()
+{
+    ParallelPlan p = MakeDefaultPlan();
+    p.tp_degree = 4u;
+    p.tp_group = 0xFu;
     return p;
 }
 
@@ -99,10 +109,10 @@ void TestTp2()
     const uint32_t n = LowerProgramInPlace(Tp2(), st, 4u, 16u, &entry);
     const BlockClass want[10] = {kA2, kCoreTpBcastKind, kCoreTpSumKind,
                                  kB2, kCoreTpBcastKind, kCoreTpSumKind,
-                                 kA2, kCoreTpBcastKind, kCoreTpSumKind, kT2};
+                                 kA2, kCoreTpBcastKind, kCoreTpSumKind, kT};
     bool kinds_ok = n == 10u;
     for (uint32_t i = 0u; kinds_ok && i < 10u; i++) kinds_ok = st[i].node_kind == want[i];
-    Check("tp2: [compute, bcast, sum] per partial, variants switched", kinds_ok);
+    Check("tp2: variants and communication apply only to partial steps", kinds_ok);
     bool pc_ok = true;
     for (uint32_t i = 0u; i + 1u < n; i++) pc_ok = pc_ok && st[i].next_pc == i + 1u;
     Check("tp2: straight fallthrough", pc_ok);
@@ -115,15 +125,51 @@ void TestTp2()
     Check("tp2: entry stays 0", entry == 0u);
 }
 
+void TestTp2ReplicatedStep()
+{
+    constexpr BlockClass kReplicated = (BlockClass)76;  // deliberately has no TP2 variant
+    Step st[8];
+    const BlockClass k[2] = {kA, kReplicated};
+    const uint16_t l[2] = {0u, 63u};
+    const uint8_t m[2] = {STEP_FLAG_TP_PARTIAL, 0u};
+    Build(st, k, l, m, 2u);
+    const uint32_t n = LowerProgramInPlace(Tp2(), st, 2u, 8u, nullptr);
+    Check("tp2: unmarked replicated op needs no TP variant",
+          n == 4u && st[0].node_kind == kA2 &&
+              st[1].node_kind == kCoreTpBcastKind &&
+              st[2].node_kind == kCoreTpSumKind &&
+              st[3].node_kind == kReplicated &&
+              (st[3].flags & STEP_FLAG_TERMINAL) != 0u);
+}
+
 void TestTp2MissingVariant()
 {
     Step st[16];
     const BlockClass k[2] = {kA, (BlockClass)76};   // 76 has no TP2 variant
     const uint16_t l[2] = {0, 0};
-    const uint8_t m[2] = {STEP_FLAG_TP_PARTIAL, 0};
+    const uint8_t m[2] = {STEP_FLAG_TP_PARTIAL, STEP_FLAG_TP_PARTIAL};
     Build(st, k, l, m, 2u);
     Check("tp2: missing variant is a load error",
           LowerProgramInPlace(Tp2(), st, 2u, 16u, nullptr) == 0u);
+}
+
+void TestTp4()
+{
+    Step st[16];
+    const BlockClass k[2] = {kA, kT};
+    const uint16_t l[2] = {0u, 1u};
+    const uint8_t m[2] = {STEP_FLAG_TP_PARTIAL, STEP_FLAG_TP_PARTIAL};
+    Build(st, k, l, m, 2u);
+    const uint32_t n = LowerProgramInPlace(Tp4(), st, 2u, 16u, nullptr);
+    const BlockClass want[6] = {kA4, kCoreTpBcastKind, kCoreTpSumKind,
+                                kT4, kCoreTpBcastKind, kCoreTpSumKind};
+    bool kinds_ok = n == 6u;
+    for (uint32_t i = 0u; kinds_ok && i < 6u; i++)
+        kinds_ok = st[i].node_kind == want[i];
+    Check("tp4: variants and communication lower in source order", kinds_ok);
+    Check("tp4: terminal flag stays on the final reduce",
+          n == 6u && st[5].next_pc == 5u &&
+              (st[5].flags & STEP_FLAG_TERMINAL) != 0u);
 }
 
 void TestPp2()
@@ -177,10 +223,13 @@ void TestValidateAndMasks()
     q.tp_group = 0x4u | 0x1u;
     Check("validate: group outside launched devices", ValidatePlan(q, caps, 4u).err == ValidateErr::TpGroupOutOfRange);
     LaunchCaps caps4{4u, 16u, 4u};
-    q = MakeDefaultPlan();
-    q.tp_degree = 4u;
-    q.tp_group = 0xFu;
-    Check("validate: tp4 refused until the N-way gather table",
+    q = Tp4();
+    Check("validate: tp4 accepted with the N-way gather table",
+          ValidatePlan(q, caps4, 4u).err == ValidateErr::Ok);
+    Check("validate: TP4 gather arity is four",
+          GatherArityFor(q, kCoreTpSumKind, 0u) == 4u);
+    q.tp_degree = 5u;
+    Check("validate: TP5 rejected beyond the gather capacity",
           ValidatePlan(q, caps4, 4u).err == ValidateErr::TpDegreeUnsupported);
     q = MakeDefaultPlan();
     q.pp_stages = 2u;
@@ -189,7 +238,6 @@ void TestValidateAndMasks()
     Check("validate: pp split must be > 0", ValidatePlan(q, caps, 4u).err == ValidateErr::PpStagesMismatch);
     q.pp_split[0] = 32u;
     Check("validate: pp2 at layer 32 ok", ValidatePlan(q, caps, 4u).err == ValidateErr::Ok);
-
     Step short_pp[3];
     const BlockClass pp_kinds[3] = {kA, kB, kT};
     const uint16_t pp_layers[3] = {0u, 0u, 1u};
@@ -213,13 +261,17 @@ void TestValidateAndMasks()
 REGISTER_SOP_VARIANT(ps_test_a2, kA, 2, kA2);
 REGISTER_SOP_VARIANT(ps_test_b2, kB, 2, kB2);
 REGISTER_SOP_VARIANT(ps_test_t2, kT, 2, kT2);
+REGISTER_SOP_VARIANT(ps_test_a4, kA, 4, kA4);
+REGISTER_SOP_VARIANT(ps_test_t4, kT, 4, kT4);
 
 int main()
 {
     TestIdentity();
     TestMarksWithoutTp();
     TestTp2();
+    TestTp2ReplicatedStep();
     TestTp2MissingVariant();
+    TestTp4();
     TestPp2();
     TestRejects();
     TestValidateAndMasks();
