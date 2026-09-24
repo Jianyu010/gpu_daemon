@@ -95,7 +95,7 @@ static constexpr uint32_t WAITLIST_DIRECT_PROBE_LIMIT = 8u;
 // Qwen3.6-27B is dense with a 17408-wide MLP intermediate, so an activation row did
 // not fit a block at all (models/model_assembly/qwen3_6_27b_dense/model_spec.cuh tripped a static_assert on it).
 // Now it is stated independently, and the row budget below pays for the extra width.
-static const size_t TOKEN_COL_CAP     = 17408;   // >= the selected model's MLP intermediate width
+static const size_t TOKEN_COL_CAP     = 20480;   // >= Qwen3.5-122B GDN qkvz width (issue #188)
 // Rows per buffer. Lowered from 8192 in the same change that widened TOKEN_COL_CAP:
 // a block is rows x cols x 4B, and 8192 x 17408 x 4 would be 544 MiB per block --
 // ~37 blocks of that is 20 GiB of pools before a single weight is loaded.
