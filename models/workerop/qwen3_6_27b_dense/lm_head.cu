@@ -152,7 +152,7 @@ __device__ void LmHeadMicroTile(tapid::TileCtx& ctx, uint32_t weight_col_base,
             return;
         }
         auto valid = [&](uint32_t i) -> bool {
-            const uint32_t k = i / COL_DIM_PER_BLOCK, n = i % COL_DIM_PER_BLOCK;
+            const uint32_t k = i / COL_DIM_PER_BLOCK;
             return i < b_elements && k_base + k < K;
         };
         if (W.dtype() == DType::F32) {
