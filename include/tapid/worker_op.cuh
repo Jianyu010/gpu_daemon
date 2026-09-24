@@ -62,6 +62,10 @@ struct TileCtx {
     // Step 4.5 (#38): travelling TokenId sidecars — sources in, primary sink out.
     // emit_row copies token_in_[0][row] with the payload so identity travels the hop.
     const TokenId* token_in_[MAX_JOB_INPUTS];
+    // Issue #187: logical device each input landed from (0xFFFFFFFF = local slab).
+    // A multi-input reduction orders its operands by this, not by arrival order,
+    // so every TP rank computes a bit-identical sum.
+    uint32_t in_src_dev_[MAX_JOB_INPUTS];
     TokenId* token_out_;
     uint8_t* valid;
     uint8_t  n_in;
@@ -105,6 +109,10 @@ struct TileCtx {
     // garbage with no signal at all (issue #71 T7). nullptr instead of a device assert:
     // bodies already null-check their operands, so the failure surfaces through the path
     // they have, at no cost on the hot path.
+    __device__ uint32_t input_src_device(uint32_t i) const
+    {
+        return (i < (uint32_t)MAX_JOB_INPUTS) ? in_src_dev_[i] : 0xFFFFFFFFu;
+    }
     __device__ const float* in(uint32_t i) const
     {
         return (in_dtype == DType::F32) ? static_cast<const float*>(in_[i]) : nullptr;
@@ -438,6 +446,7 @@ __device__ inline tapid::TileCtx BuildTileCtx(
                                 ? j.sb->input_blocks[i] : nullptr;
         ctx.route_in[i] = (in_blk != nullptr) ? in_blk->dest_route : nullptr;
         ctx.token_in_[i] = (in_blk != nullptr) ? in_blk->token_id : nullptr;   // #38
+        ctx.in_src_dev_[i] = (in_blk != nullptr) ? in_blk->recv_src_device : 0xFFFFFFFFu;
     }
     ctx.out_        = j.output;
     ctx.route_out   = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->dest_route : nullptr;

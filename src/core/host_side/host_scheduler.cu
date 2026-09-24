@@ -722,7 +722,9 @@ HostCommandResult HostScheduler::set_program(
     //     block — the SAME validator the device install and Gate A use.
     const tapid::ps::ParallelPlan normalized = tapid::ps::NormalizePlan(plan);
     ProgramUnroll unroll;
-    HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll, work_slabs_);
+    // Lower with the plan exactly as the device will, so the graph below is
+    // built over the PHYSICAL program and reserve_peak includes inserted nodes.
+    HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll, work_slabs_, &normalized);
     if (vr != HostCommandResult::Ok) return vr;
 
     // (0a) Load-time plan validation (issue #187, §5): groups vs the launched
@@ -825,6 +827,18 @@ HostCommandResult HostScheduler::set_program(
         }
     }
 
+    // (1c) Publish the plan into every device's mailbox. Admission is blocked
+    //      and old work drained, so no JobIssuer reads a plan mid-change; the
+    //      device copies mailbox -> installed inside the SetProgram seqlock.
+    for (int i = 0; i < (int)active_device_count_; i++) {
+        cudaSetDevice(gpu_ids_[i]);
+        if (!tapid::ps::PublishPlanMailbox(normalized)) {
+            fprintf(stderr, "[Host] set_program: plan publish failed on device %d\n", i);
+            UnblockInputAdmission();
+            return HostCommandResult::Timeout;
+        }
+    }
+
     // (2) Install on every device, collect acks.
     HostCommandResult final_result = HostCommandResult::Ok;
     for (int i = 0; i < (int)active_device_count_; i++) {
@@ -846,9 +860,11 @@ HostCommandResult HostScheduler::set_program(
     if (final_result == HostCommandResult::Ok) {
         plan_ = normalized;   // publish the plan only on a full install
         for (int i = 0; i < (int)active_device_count_; i++) {
-            agents_[i]->SetActiveProgramEntryPc(payload.entry_pc);
+            // The PHYSICAL entry: lowering can shift it (a PP route before the
+            // entry step); equal to payload.entry_pc for every non-lowered plan.
+            agents_[i]->SetActiveProgramEntryPc(unroll.entry_pc);
             if (agents_[i]->GetHostProgram() != nullptr) {
-                agents_[i]->GetHostProgram()->entry_pc = payload.entry_pc;
+                agents_[i]->GetHostProgram()->entry_pc = unroll.entry_pc;
                 agents_[i]->GetHostProgram()->n_steps  = unroll.n_steps;
             }
         }

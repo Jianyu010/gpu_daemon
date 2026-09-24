@@ -37,6 +37,17 @@ enum class Plane : uint8_t {
     CoordProtocol = 5,
     HostSignal = 6,
     SopTiling = 7,
+    SopVariant = 8,   // issue #187: (logical kind, tp_degree) -> variant kind
+};
+
+// Payload of a SopVariant registration: maps a logical node kind under a given
+// TP degree to the BlockClass of its registered variant SOP (the variant SOP is
+// itself a normal REGISTER_SOP under `variant_kind`).
+struct SopVariantRef {
+    uint16_t logical_kind;
+    uint8_t  tp_degree;      // 2/4/8 (1 = the base SOP, never registered)
+    uint8_t  _pad;
+    uint16_t variant_kind;
 };
 
 // One registered leaf. `payload` points at the author's static descriptor

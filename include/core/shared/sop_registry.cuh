@@ -41,6 +41,39 @@ static const size_t MAX_WORKER_OP = 256;   // FuncType is uint8_t: the entire ke
 extern __device__ SOP     g_sop_table[MAX_BLOCK_CLASS];
 extern __device__ uint8_t g_sop_available[MAX_BLOCK_CLASS];
 
+// Issue #187 variant table: g_sop_variant[logical_kind][degree_idx] is the
+// BlockClass of the registered TP-variant SOP (0 = none). degree_idx maps
+// tp_degree {1,2,4,8} -> {0,1,2,3}. Filled by REGISTER_SOP_VARIANT and uploaded
+// by InitRegistries; read by LowerProgram on the host (fail-fast mirror) and
+// device (ApplySetProgram) through SopVariantFor.
+extern __device__ uint16_t g_sop_variant[MAX_BLOCK_CLASS][4];
+
+__host__ __device__ inline int SoptpDegreeIndex(uint8_t tp_degree)
+{
+    if (tp_degree == 2u) return 1;
+    if (tp_degree == 4u) return 2;
+    if (tp_degree == 8u) return 3;
+    return 0;
+}
+
+// 0 = no variant registered for (kind, tp_degree).
+uint16_t HostSopVariantFor(BlockClass logical_kind, uint8_t tp_degree);
+__device__ inline uint16_t SopVariantFor(BlockClass logical_kind, uint8_t tp_degree)
+{
+    const uint16_t id = (uint16_t)logical_kind;
+    if (id >= (uint16_t)MAX_BLOCK_CLASS) return 0u;
+    return g_sop_variant[id][SoptpDegreeIndex(tp_degree)];
+}
+// Unified host/device entry used by LowerProgram (same code both sides).
+__host__ __device__ inline uint16_t SopVariantForKind(BlockClass k, uint8_t tp_degree)
+{
+#ifdef __CUDA_ARCH__
+    return SopVariantFor(k, tp_degree);
+#else
+    return HostSopVariantFor(k, tp_degree);
+#endif
+}
+
 extern __device__ tapid::KernelDescriptor g_worker_desc_table[MAX_WORKER_OP];
 extern __device__ uint8_t                 g_worker_desc_available[MAX_WORKER_OP];
 // Registered body table: WorkerDispatch runs EVERY op through here, the in-tree

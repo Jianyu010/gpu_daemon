@@ -4,6 +4,7 @@
 #include "core/shared/data_substrate.cuh"
 #include "tapid/weights.cuh"  // DenseWeightStageRoleSlot — union-safe role read
 #include "core/shared/sop_registry.cuh"    // Step 3: SopFor + closed tile-strategy hook ids
+#include "core/shared/parallel_strategies.cuh"  // issue #187: installed plan (fan-out mask, gather arity)
 #include "core/shared/auxiliary.cuh"        // TapidGlobalClockNs (issue #122 probe)
 #include "core/device_side/daemon/graph_orchestration.cuh"  // graph instance publication
 
@@ -494,9 +495,17 @@ __device__ uint32_t SopFanoutCount(const SOP* sop)
     return (n > active) ? active : n;
 }
 
-__device__ uint32_t SopGatherSourceCount(const SOP* sop)
+__device__ uint32_t SopGatherSourceCount(const SOP* sop, BlockClass kind)
 {
     if (sop == nullptr || sop->fetch != FetchRule::GatherByKeyWindow) return 1u;
+    // Issue #187: core_tp_sum reduces one partial per TP rank of the INSTALLED
+    // plan; its SOP declares no static arity. Above MAX_JOB_INPUTS the whole-block
+    // gather cannot bind it (N-way gather table is issue #187 S4) -> 0 = refuse.
+    if (kind == tapid::ps::kCoreTpSumKind) {
+        const tapid::ps::ParallelPlan plan = tapid::ps::LoadPlan(&tapid::ps::g_plan_installed);
+        const uint32_t n = tapid::ps::GatherArityFor(plan, kind, 0u);
+        return (n == 0u || n > (uint32_t)MAX_JOB_INPUTS) ? 0u : n;
+    }
     // #34: the per-sequence window recipe consumes contributions ON ARRIVAL — one source
     // per issue, no K-whole-block barrier (that barrier is exactly what parked ring slots).
     if (sop->has_combine != 0u && sop->combine_rule.emit == EmitRule::EmitPerSequence) {
@@ -512,10 +521,14 @@ __device__ uint32_t SopGatherSourceCount(const SOP* sop)
 // Destination mask convention for BulkByDevice SOPs: stage[0].params.gemm.split_k is a
 // logical-device bitmask (bit d => device d is a fan-out destination). 0 = Tier-1 local
 // fan-out (recv table = local reserved slabs, slot-indexed) — unchanged behavior.
-__device__ uint32_t SopFanoutDeviceMask(const SOP* sop)
+__device__ uint32_t SopFanoutDeviceMask(const SOP* sop, const Step& step)
 {
     if (sop == nullptr || sop->fanout != FanoutRule::BulkByDevice) return 0u;
-    return sop->stage[0].params.gemm.split_k;
+    const uint32_t legacy = sop->stage[0].params.gemm.split_k;
+    if (legacy != tapid::ps::kFanoutMaskFromPlan) return legacy;
+    // Issue #187: a core route SOP names no device; the installed plan does.
+    const tapid::ps::ParallelPlan plan = tapid::ps::LoadPlan(&tapid::ps::g_plan_installed);
+    return tapid::ps::FanoutMaskFor(plan, step.node_kind, step.layer_idx, legacy);
 }
 
 // Sender-local ring mirror: claims issued to each destination device's ring (this device's
@@ -955,7 +968,7 @@ __device__ bool FetchCandidateReady(
     if (!ReadProgramStep(blk->pc, step)) return true;
     SopLookup lk = SopFor(step.node_kind);
     if (!lk.available) return true;
-    const uint32_t need = SopGatherSourceCount(lk.sop);
+    const uint32_t need = SopGatherSourceCount(lk.sop, step.node_kind);
     if (need <= 1u) return true;
     return CountReadySameGatherKey(blk, pool_a, n_a, pool_b, n_b) >= need;
 }
@@ -2336,7 +2349,7 @@ __device__ void JobIssuer()
 
                 if (!b_exit && frontier.program_path && sop != nullptr &&
                     sop->fetch == FetchRule::GatherByKeyWindow) {
-                    gather_n_inputs = SopGatherSourceCount(sop);
+                    gather_n_inputs = SopGatherSourceCount(sop, frontier.step.node_kind);
                     if (gather_n_inputs == 0u || gather_n_inputs > (uint32_t)MAX_JOB_INPUTS ||
                         !ClaimGatherInputs(this_buffer_in, gather_n_inputs, gather_inputs)) {
                         this_buffer_in->status.store(B_READY, cuda::memory_order_release);
@@ -2763,7 +2776,7 @@ __device__ void JobIssuer()
                         b_exit = true;
                     } else if (frontier.program_path && sop != nullptr &&
                                sop->fanout == FanoutRule::BulkByDevice &&
-                               ((fanout_mask = SopFanoutDeviceMask(sop)),
+                               ((fanout_mask = SopFanoutDeviceMask(sop, frontier.step)),
                                 (fanout_mask == 0u
                                      ? !BindGraphFanoutOutputs(
                                            this_sb, graph_slots, graph_slabs,

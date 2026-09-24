@@ -1,11 +1,10 @@
 // parallel_strategies.cu — host-side invalid-plan specifics + the shared
 // LowerProgram lowering authority for issue #187 (track 1: TP on 27B).
 //
-// ValidatePlan is host-only in practice (it prints/returns the knob to raise),
-// but is declared in the header as a plain function so the compile-time matrix
-// stays in one place. LowerProgram is __host__ __device__: the SAME code runs
-// on the host (fail-fast in set_program) and on the device (ApplySetProgram),
-// which is what keeps the two views of a plan bit-for-bit consistent.
+// ValidatePlan is host-only (it reports which launch knob to raise). LowerProgram
+// lives in the header as __host__ __device__ inline so the SAME code runs in the
+// host fail-fast validation and in the device install. This file also owns the
+// per-device plan mailbox / installed-plan globals and the host publish helper.
 
 #include "core/shared/parallel_strategies.cuh"
 
@@ -25,15 +24,33 @@ ValidateResult ValidatePlan(const ParallelPlan& plan, const LaunchCaps& caps,
     else if ((p.mixer_group & ~live) != 0u)   r.err = ValidateErr::MixerGroupOutOfRange;
     if (r.err != ValidateErr::Ok) return r;
 
+    // core_tp_sum binds its partials through the whole-block gather until the
+    // N-way gather table lands (issue #187 S4): refuse what it cannot bind.
+    if (IsTp(p) && (uint32_t)p.tp_degree > (uint32_t)MAX_JOB_INPUTS) {
+        r.err = ValidateErr::TpDegreeUnsupported;
+        return r;
+    }
+
     // tp_degree and pp_stages must agree with their masks' population counts.
     if (IsTp(p) && PopcountDevices(p.tp_group) != (uint32_t)p.tp_degree) {
         r.err = ValidateErr::TpDegreeMismatch;
         return r;
     }
-    if (p.pp_stages > 1u && PopcountDevices(p.pp_group) + 1u != (uint32_t)p.pp_stages &&
-        PopcountDevices(p.pp_group) != (uint32_t)p.pp_stages) {
-        r.err = ValidateErr::PpStagesMismatch;
-        return r;
+    // PP: one device per stage (pp_group has exactly pp_stages bits) and the
+    // split layers strictly increase from 1 (layer 0 always opens stage 0).
+    if (p.pp_stages > 1u) {
+        bool ok = PopcountDevices(p.pp_group) == (uint32_t)p.pp_stages &&
+                  (uint32_t)p.pp_stages <= 4u;
+        uint32_t prev = 0u;
+        for (uint32_t s = 1u; ok && s < (uint32_t)p.pp_stages; s++) {
+            const uint32_t split = p.pp_split[s - 1u];
+            ok = split > prev;
+            prev = split;
+        }
+        if (!ok) {
+            r.err = ValidateErr::PpStagesMismatch;
+            return r;
+        }
     }
 
     // I1/I2 pool sufficiency.
@@ -47,30 +64,18 @@ ValidateResult ValidatePlan(const ParallelPlan& plan, const LaunchCaps& caps,
     return r;
 }
 
-// ---- LowerProgram -----------------------------------------------------
-// S3 fills in the physical-lowering expansion. This S2 shape handles the two
-// degrees that must be bit-identical to today (deployment=None and tp=1 with no
-// marks): a verbatim copy. Any actual lowering request returns 0, which the
-// callers turn into InvalidPayload until S3 lands the insertion rules.
-uint32_t LowerProgram(const ParallelPlan& plan, const Step* logical, uint32_t n_logical,
-                      Step* physical, uint32_t physical_cap)
+// ---- plan transport -----------------------------------------------------
+// Per-device globals (every device has its own copy of a __device__ symbol).
+__device__ ParallelPlan g_plan_mailbox{1u, 0u, 0u, 0u, 1u, 0u, {0u, 0u, 0u}, 0u, 0u, 0u, 0u};
+__device__ ParallelPlan g_plan_installed{1u, 0u, 0u, 0u, 1u, 0u, {0u, 0u, 0u}, 0u, 0u, 0u, 0u};
+
+bool PublishPlanMailbox(const ParallelPlan& plan)
 {
-    const ParallelPlan p = NormalizePlan(plan);
-    if (logical == nullptr || physical == nullptr) return 0u;
-
-    bool requires_lowering = false;
-    for (uint32_t i = 0u; i < n_logical; i++) {
-        if ((logical[i].flags & STEP_FLAG_TP_PARTIAL) != 0u) requires_lowering = true;
-    }
-    if (IsTp(p) || p.pp_stages > 1u || requires_lowering) {
-        // TODO(#187 S3): insert core_tp_bcast/core_tp_sum around TP_PARTIAL,
-        // core_pp_route at pp_split, and switch kinds via the variant table.
-        return 0u;
-    }
-
-    if (n_logical > physical_cap) return 0u;
-    for (uint32_t i = 0u; i < n_logical; i++) physical[i] = logical[i];
-    return n_logical;
+    const ParallelPlan n = NormalizePlan(plan);
+    // Synchronous copy on the legacy stream. The persistent kernel runs on a
+    // non-blocking stream, so this does not wait on it (same as the graph
+    // header publish in DeviceAgent::CommitGraphProgram).
+    return cudaMemcpyToSymbol(g_plan_mailbox, &n, sizeof(n)) == cudaSuccess;
 }
 
 }  // namespace tapid::ps

@@ -21,6 +21,7 @@
 
 __device__ SOP     g_sop_table[MAX_BLOCK_CLASS];
 __device__ uint8_t g_sop_available[MAX_BLOCK_CLASS];
+__device__ uint16_t g_sop_variant[MAX_BLOCK_CLASS][4];
 
 __device__ tapid::KernelDescriptor g_worker_desc_table[MAX_WORKER_OP];
 __device__ uint8_t                 g_worker_desc_available[MAX_WORKER_OP];
@@ -58,6 +59,16 @@ namespace {
 struct HostSopMirror {
     const SOP* sop[MAX_BLOCK_CLASS];
 };
+
+// Issue #187: host mirror of the (logical kind, tp_degree) -> variant kind map.
+struct HostSopVariantMirror {
+    uint16_t variant_kind[MAX_BLOCK_CLASS][4];
+};
+HostSopVariantMirror& SopVariantMirror()
+{
+    static HostSopVariantMirror m{};
+    return m;
+}
 
 struct HostWorkerDescriptorMirror {
     KernelDescriptor descriptor[MAX_WORKER_OP];
@@ -106,6 +117,13 @@ const SOP* HostSopFor(uint16_t node_kind)
     return SopMirror().sop[node_kind];
 }
 
+uint16_t HostSopVariantFor(BlockClass logical_kind, uint8_t tp_degree)
+{
+    const uint16_t id = (uint16_t)logical_kind;
+    if (id >= (uint16_t)MAX_BLOCK_CLASS) return 0u;
+    return SopVariantMirror().variant_kind[id][SoptpDegreeIndex(tp_degree)];
+}
+
 const KernelDescriptor* HostWorkerDescriptorFor(FuncType func)
 {
     const uint16_t id = (uint16_t)func;
@@ -144,6 +162,13 @@ Registrar::Registrar(Plane plane, uint16_t id, const void* payload, size_t paylo
     if (plane == Plane::Sop && id < (uint16_t)MAX_BLOCK_CLASS &&
         SopMirror().sop[id] == nullptr) {
         SopMirror().sop[id] = (const SOP*)payload;
+    }
+    if (plane == Plane::SopVariant && payload_bytes == sizeof(SopVariantRef)) {
+        const SopVariantRef* v = (const SopVariantRef*)payload;
+        if (id < (uint16_t)MAX_BLOCK_CLASS) {
+            SopVariantMirror().variant_kind[id][SoptpDegreeIndex(v->tp_degree)] =
+                v->variant_kind;
+        }
     }
     if (plane == Plane::WorkerOp && id < (uint16_t)MAX_WORKER_OP &&
         payload_bytes == sizeof(KernelDescriptor)) {
@@ -439,6 +464,27 @@ bool InitRegistries()
             }
             seen_sop_tiling[r.id] = true;
             device_sop_tiling[r.id] = device_entry;
+        } else if (r.plane == Plane::SopVariant) {
+            if (r.id >= (uint16_t)MAX_BLOCK_CLASS ||
+                r.payload_bytes != sizeof(SopVariantRef)) {
+                printf("[tapid] REGISTER_SOP_VARIANT %s: invalid id/payload\n", r.name);
+                return false;
+            }
+            const SopVariantRef* v = (const SopVariantRef*)r.payload;
+            if (v->tp_degree == 1u || SoptpDegreeIndex(v->tp_degree) == 0) {
+                printf("[tapid] REGISTER_SOP_VARIANT %s: tp_degree %u is not a supported variant degree\n",
+                       r.name, v->tp_degree);
+                return false;
+            }
+            cudaError_t e = cudaMemcpyToSymbol(
+                g_sop_variant, &v->variant_kind, sizeof(uint16_t),
+                ((size_t)r.id * 4u + (size_t)SoptpDegreeIndex(v->tp_degree)) *
+                    sizeof(uint16_t));
+            if (e != cudaSuccess) {
+                printf("[tapid] REGISTER_SOP_VARIANT %s: device upload failed (%s)\n",
+                       r.name, cudaGetErrorString(e));
+                return false;
+            }
         } else if (r.plane == Plane::CoordTrigger) {
             if (r.id >= (uint16_t)MAX_CONDITION_TYPE || seen_ctrigger[r.id] ||
                 r.payload_bytes != sizeof(CoordTrigger)) {
