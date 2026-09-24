@@ -369,7 +369,10 @@ def load_reference_artifact(path, *, expected_tokens: int) -> dict[str, object]:
         )
     import re
 
-    extras = set(tensors) - required
+    # Optional output-head references (qwen36_prefill_reference.py captures
+    # them from the fp32 HF logits): per-row argmax token id and max logit.
+    head_keys = {"argmax_ids", "max_logit"}
+    extras = set(tensors) - required - head_keys
     invalid = [
         name for name in extras
         if re.fullmatch(r"layer_(?:[0-5][0-9]|6[0-3])_(?:mixer_)?output", name)
@@ -383,7 +386,25 @@ def load_reference_artifact(path, *, expected_tokens: int) -> dict[str, object]:
             f"input_ids token shape/dtype {tuple(ids.shape)}/{ids.dtype}, "
             f"expected (1, {expected_tokens})/int64"
         )
-    for name in sorted(set(tensors) - {"input_ids"}):
+    head_ids = tensors.get("argmax_ids")
+    if head_ids is not None and (
+        head_ids.dtype != torch.int64
+        or tuple(head_ids.shape) != (expected_tokens,)
+    ):
+        raise ValueError(
+            f"argmax_ids shape/dtype {tuple(head_ids.shape)}/{head_ids.dtype}, "
+            f"expected ({expected_tokens},)/int64"
+        )
+    head_max = tensors.get("max_logit")
+    if head_max is not None and (
+        head_max.dtype != torch.float32
+        or tuple(head_max.shape) != (expected_tokens, 1)
+    ):
+        raise ValueError(
+            f"max_logit shape/dtype {tuple(head_max.shape)}/{head_max.dtype}, "
+            f"expected ({expected_tokens}, 1)/float32"
+        )
+    for name in sorted(set(tensors) - {"input_ids", *head_keys}):
         tensor = tensors[name]
         if tensor.dtype != torch.float32 or tuple(tensor.shape) != (
             expected_tokens,

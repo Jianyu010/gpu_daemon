@@ -485,6 +485,40 @@ def test_artifact_round_trip_rejects_shape_mismatch(tmp_path):
         common.load_reference_artifact(path, expected_tokens=3)
 
 
+def test_reference_artifact_round_trips_output_head_references(tmp_path):
+    torch = pytest.importorskip("torch")
+    common = _common()
+    path = tmp_path / "prompt-00.safetensors"
+    base = {
+        "input_ids": torch.tensor([[1, 2]], dtype=torch.int64),
+        "embedding": torch.zeros((2, common.HIDDEN), dtype=torch.float32),
+        "decoder_output": torch.ones((2, common.HIDDEN), dtype=torch.float32),
+        "lm_head_input": torch.full((2, common.HIDDEN), 2.0, dtype=torch.float32),
+    }
+    tensors = {
+        **base,
+        "argmax_ids": torch.tensor([5, 3], dtype=torch.int64),
+        "max_logit": torch.tensor([[0.5], [-1.25]], dtype=torch.float32),
+    }
+    common.save_tensor_artifact(path, tensors)
+    loaded = common.load_reference_artifact(path, expected_tokens=2)
+    assert torch.equal(loaded["argmax_ids"], tensors["argmax_ids"])
+    assert torch.equal(loaded["max_logit"], tensors["max_logit"])
+    bad = {**base, "max_logit": torch.ones((3, 1), dtype=torch.float32)}
+    bad_path = tmp_path / "prompt-01.safetensors"
+    common.save_tensor_artifact(bad_path, bad)
+    with pytest.raises(ValueError, match="max_logit"):
+        common.load_reference_artifact(bad_path, expected_tokens=2)
+
+
+def test_core_profile_head_mode_compares_reference_argmax():
+    source = (REPO_ROOT / "scripts/benchmark/prefill_core_profile.py").read_text(
+        encoding="utf-8"
+    )
+    assert 'reference["argmax_ids"]' in source
+    assert "argmax_match" in source
+
+
 def test_metrics_report_relative_rms_cosine_and_worst_coordinate():
     torch = pytest.importorskip("torch")
     common = _common()

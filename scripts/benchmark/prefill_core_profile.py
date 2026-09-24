@@ -335,14 +335,23 @@ def run(args) -> list[dict]:
                         f"repeat {repeat}/{mode} output contains non-finite values"
                     )
                 if args.output_head:
-                    # Bring-up mode: no logits reference artifact exists yet, so
-                    # correctness is (max, token id) sanity — ids in vocab range.
+                    # Head mode: the reference artifact carries the fp32 HF
+                    # argmax — token ids must match exactly, and the per-row
+                    # max logit feeds the usual matrix metrics.
+                    if "argmax_ids" not in reference or "max_logit" not in reference:
+                        raise ValueError(
+                            "reference artifact lacks argmax_ids/max_logit; "
+                            "re-run tests/st/real_weights/qwen36_prefill_reference.py "
+                            "to capture the output-head references"
+                        )
                     argmax_ids = output[:, 1].round().to(torch.int64)
-                    metrics = None
-                    correctness_ok = bool(
-                        ((argmax_ids >= 0) & (argmax_ids < common.VOCAB)).all()
+                    want_ids = reference["argmax_ids"].reshape(-1)
+                    argmax_match = bool(torch.equal(argmax_ids, want_ids))
+                    metrics = common.matrix_metrics(
+                        output[:, :1].contiguous(), reference["max_logit"]
                     )
-                    diagnostic_trigger = None
+                    correctness_ok = argmax_match and metrics_are_finite(metrics)
+                    diagnostic_trigger = compare.diagnostic_trigger(metrics)
                     identity = {
                         "has_expectation": False, "expected": None,
                         "relative_delta": None, "ok": None,
@@ -393,7 +402,8 @@ def run(args) -> list[dict]:
                 "correctness": (
                     {
                         "ok": correctness_ok,
-                        "mode": "head_argmax_range",
+                        "mode": "head_argmax",
+                        "argmax_match": argmax_match,
                         "argmax_last_token": int(argmax_ids[-1]),
                     }
                     if args.output_head
@@ -415,6 +425,15 @@ def run(args) -> list[dict]:
                 if abi.core_profile_size:
                     print(format_profile_summary(report))
                 if not correctness_ok:
+                    if args.output_head:
+                        mismatched = int((argmax_ids != want_ids).sum())
+                        raise ValueError(
+                            f"repeat {repeat}/{mode} head output wrong: "
+                            f"{mismatched}/{tokens} argmax token ids differ from "
+                            f"the reference (last token measured "
+                            f"{int(argmax_ids[-1])}, expected "
+                            f"{int(want_ids[-1])})"
+                        )
                     raise ValueError(
                         f"repeat {repeat}/{mode} produced non-finite comparison metrics"
                     )
