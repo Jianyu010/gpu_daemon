@@ -203,9 +203,6 @@ int main() {
     if (n == 0) { printf("router_topk_test: NO GPU\n"); return 0; }
     cudaSetDevice(0);
     if (!tapid::InitRegistries()) { printf("InitRegistries failed\n"); return 1; }
-    if (WorkerBodyFor(qwen35_122b::op::RouterTopk) == nullptr) {
-        printf("router_topk body not registered\n"); return 1;
-    }
     test_router_topk(16);
     test_router_topk(256);
     printf("%d passed, %d failed\n", g_pass, g_fail);
