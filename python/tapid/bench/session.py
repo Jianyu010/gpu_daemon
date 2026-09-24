@@ -103,6 +103,49 @@ class DenseWeight:
     dtype: int | None = None
 
 
+@dataclass(frozen=True)
+class Deployment:
+    """Load-time deployment declaration (issue #187 §6.5).
+
+    Mirrors `tapid::ps::ParallelPlan` (16 bytes) plus the loader-owned
+    `expert_placement` hint that is NOT part of the plan ABI. All fields default
+    to the single-card plan, so `Deployment()` == `None` == today's behavior.
+
+    Masks are logical-device bitmasks (MAX_DEVICES <= 8). `tp_degree`/`pp_stages`
+    are 1 = off; `inflight_quota` 0 = unlimited (legacy).
+    """
+
+    tp_degree: int = 1
+    tp_group: int = 0
+    ep_group: int = 0
+    mixer_group: int = 0
+    pp_stages: int = 1
+    pp_group: int = 0
+    pp_split: tuple = (0, 0, 0)
+    inflight_quota: int = 0
+    residual_owner: int = 0
+    flags: int = 0
+    expert_placement: object = None
+
+    def plan_bytes(self) -> bytes:
+        """Pack the ParallelPlan ABI fields into exactly 16 bytes."""
+        from .abi import ParallelPlan
+
+        p = ParallelPlan()
+        p.tp_degree = self.tp_degree
+        p.tp_group = self.tp_group
+        p.ep_group = self.ep_group
+        p.mixer_group = self.mixer_group
+        p.pp_stages = self.pp_stages
+        p.pp_group = self.pp_group
+        for i, v in enumerate(self.pp_split[:3]):
+            p.pp_split[i] = v
+        p.inflight_quota = self.inflight_quota
+        p.residual_owner = self.residual_owner
+        p.flags = self.flags
+        return bytes(p)
+
+
 class Session:
     """Open -> (bind weights) -> launch -> set_program -> submit -> fetch.
 
@@ -279,6 +322,41 @@ class Session:
         self._require_open()
         self._check(self._lib.tapid_set_program(
             self._handle, ctypes.byref(payload), ctypes.sizeof(payload), timeout_ms))
+        return self
+
+    def load_program(self, payload, deployment: Deployment | None = None,
+                     timeout_ms: int = 10000) -> "Session":
+        """Install a program AND its load-time plan (issue #187).
+
+        `deployment=None` (or Deployment()) is the single-card default and is
+        byte-identical to set_program's behaviour.
+        """
+        self._require_open()
+        if not hasattr(self._lib, "tapid_load_program"):
+            raise TapidError("this libtapid_py.so predates tapid_load_program; rebuild the shim")
+        plan = (deployment or Deployment()).plan_bytes()
+        buf = ctypes.create_string_buffer(plan, len(plan))
+        self._check(self._lib.tapid_load_program(
+            self._handle, ctypes.byref(payload), ctypes.sizeof(payload),
+            buf, timeout_ms))
+        return self
+
+    def load_model(self, pipeline, loader, deployment: Deployment | None = None,
+                   timeout_ms: int = 10000) -> "Session":
+        """Load a model end-to-end: shard+load weights, bind, install program+plan.
+
+        `loader` is a callable `loader(deployment) -> Sequence[DenseWeight]` that
+        shards and lays out the checkpoint tensors per `deployment` (None ==
+        single card), returning host tensors to bind. The pipeline is a
+        `Pipeline` (or payload); its terminal/marks flow through load_program.
+        """
+        self._require_open()
+        deployment = deployment or Deployment()
+        weights = loader(deployment)
+        if weights:
+            self.bind_weights_from_host(0, weights, timeout_ms=timeout_ms)
+        payload = pipeline.payload() if hasattr(pipeline, "payload") else pipeline
+        self.load_program(payload, deployment, timeout_ms=timeout_ms)
         return self
 
     # ---- data ----

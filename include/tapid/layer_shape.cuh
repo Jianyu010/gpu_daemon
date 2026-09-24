@@ -42,6 +42,7 @@
 
 #include "core/shared/config.cuh"
 #include "core/shared/buffer_types.cuh"   // shared ABI: Step, BlockClass, STEP_FLAG_*
+#include "core/shared/parallel_strategies.cuh"   // ParallelPlan (load-time deployment)
 
 namespace tapid {
 
@@ -73,6 +74,10 @@ enum class LayerShapeId : uint16_t {
 struct Placement {
     uint32_t n_devices;          // deployment device count (5a: = MAX_DEVICES)
     uint32_t n_local_experts;    // per-device expert count (5a: N_LOCAL_EXPERT_PER_DEVICE)
+    // Issue #187: the load-time parallel plan (TP/EP/PP/AFD). The template's
+    // body/budget callbacks read this to shape per-rank head/intermediate widths
+    // and boundary demand. Zero-init == MakeDefaultPlan() == single card.
+    tapid::ps::ParallelPlan plan;
 };
 
 // BoundaryBudget — a template's PER-FRAGMENT demand (D6.10). load_model does

@@ -223,6 +223,11 @@ static const size_t   M_MAX                = 4;
 // reserve). The loader validates the realized placement against discovered capacity.
 static const size_t WEIGHT_POOL_CAP_BYTES = 96ull << 30;  // 96 GiB
 
+// --- Combine-window capacity (Step 4.5 #34; referenced by ValidatePlan I1) ---
+// One active combine window per combine pc per device; two suffices because a
+// batch holds at most one in-flight combine frontier per device.
+static const uint32_t MAX_COMBINE_WINDOWS     = 2;
+
 // --- Coordination ---
 static const size_t MAX_EXPERT_ID             = TOTAL_NUM_EXPERT;
 static const size_t MAX_COORD_TYPE            = 32;

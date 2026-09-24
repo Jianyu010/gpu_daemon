@@ -715,13 +715,37 @@ HostCommandResult HostScheduler::set_pipeline(
 
 HostCommandResult HostScheduler::set_program(
     const SetProgramPayload& payload,
-    std::chrono::milliseconds timeout)
+    std::chrono::milliseconds timeout,
+    const tapid::ps::ParallelPlan& plan)
 {
     // (0) Host fail-fast: reject a malformed program before any device round-trip or admission
     //     block — the SAME validator the device install and Gate A use.
+    const tapid::ps::ParallelPlan normalized = tapid::ps::NormalizePlan(plan);
     ProgramUnroll unroll;
     HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll, work_slabs_);
     if (vr != HostCommandResult::Ok) return vr;
+
+    // (0a) Load-time plan validation (issue #187, §5): groups vs the launched
+    //     device set, tp/pp arity, and the I1/I2 pool sufficiency against the
+    //     program's real entry reserve peak. Fails with a pointer to the launch
+    //     knob to raise — never a rebuild.
+    {
+        tapid::ps::LaunchCaps caps{active_device_count_, work_slabs_, recv_ring_depth_};
+        const tapid::ps::ValidateResult vr_plan =
+            tapid::ps::ValidatePlan(normalized, caps, unroll.reserve_peak[unroll.entry_pc]);
+        if (vr_plan.err != tapid::ps::ValidateErr::Ok) {
+            if (vr_plan.err == tapid::ps::ValidateErr::PoolInsufficient) {
+                fprintf(stderr,
+                        "[Host] set_program: plan rejected — launch pools too small. "
+                        "Raise work_slabs to >= %u and/or recv_ring_depth to >= %u at launch\n",
+                        vr_plan.pool.need_work_slabs, vr_plan.pool.need_recv_ring_depth);
+            } else {
+                fprintf(stderr, "[Host] set_program: plan rejected — ValidatePlan err %u\n",
+                        (uint32_t)vr_plan.err);
+            }
+            return HostCommandResult::InvalidPayload;
+        }
+    }
 
     // (0b) ...and reject one that cannot be TEMPLATED, for the same reason and
     //      in the same place. The graph is the acquisition authority since S5:
@@ -820,6 +844,7 @@ HostCommandResult HostScheduler::set_program(
     //     ORDER IS LOAD-BEARING — entry publish (3) must precede UnblockInputAdmission (4), else
     //     the feeder could resume and stamp blocks with the stale/INVALID_PC entry.
     if (final_result == HostCommandResult::Ok) {
+        plan_ = normalized;   // publish the plan only on a full install
         for (int i = 0; i < (int)active_device_count_; i++) {
             agents_[i]->SetActiveProgramEntryPc(payload.entry_pc);
             if (agents_[i]->GetHostProgram() != nullptr) {

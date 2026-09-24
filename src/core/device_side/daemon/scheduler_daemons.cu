@@ -607,7 +607,8 @@ __device__ void RecvReleaseSlab(DataBlock* blk)
 // whole-block fire (D3.6 discriminant). Bookkeeping is JobIssuer-thread-0-owned; SBW only
 // clears the in-flight flag at batch completion (single-writer split, #41 discipline).
 
-static const uint32_t MAX_COMBINE_WINDOWS = 2;
+// MAX_COMBINE_WINDOWS is a shared core capacity (config.cuh, issue #187 — the
+// ValidatePlan I1 bound references it); the seq-bookkeeping cap below stays local.
 static const uint32_t MAX_WINDOW_SEQS     = 8;
 enum : uint32_t { WIN_FREE = 0, WIN_CONSUME = 1, WIN_EMIT = 2 };
 

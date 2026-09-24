@@ -44,7 +44,8 @@ from pathlib import Path
     N_RECV_RING_DEPTH,
     MAX_WORK_SLABS_CAP,
     MAX_RECV_RING_DEPTH_CAP,
-) = range(23)
+    SZ_PARALLEL_PLAN,
+) = range(24)
 
 SECTION_REPEAT = 1
 SECTION_FLAT = 2
@@ -86,6 +87,25 @@ class Step(ctypes.Structure):
         ("flags", ctypes.c_uint8),
         ("layer_delta", ctypes.c_uint8),   # Direction 1 (#111): per-step offset within a REPEAT body
         ("_rsvd", ctypes.c_uint8 * 2),
+    ]
+
+
+# Issue #187: ParallelPlan is packed (pack=1) on the C++ side — the C struct
+# spells `#pragma pack(push,1)` and is byte-walked in the program header.
+class ParallelPlan(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("tp_degree", ctypes.c_uint8),
+        ("tp_group", ctypes.c_uint8),
+        ("ep_group", ctypes.c_uint8),
+        ("mixer_group", ctypes.c_uint8),
+        ("pp_stages", ctypes.c_uint8),
+        ("pp_group", ctypes.c_uint8),
+        ("pp_split", ctypes.c_uint16 * 3),
+        ("inflight_quota", ctypes.c_uint8),
+        ("residual_owner", ctypes.c_uint8),
+        ("flags", ctypes.c_uint8),
+        ("_pad", ctypes.c_uint8),
     ]
 
 
@@ -274,6 +294,12 @@ def _declare(lib: ctypes.CDLL) -> None:
     ]
     lib.tapid_set_program.restype = ctypes.c_int
 
+    lib.tapid_load_program.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+        ctypes.c_void_p, ctypes.c_uint32,
+    ]
+    lib.tapid_load_program.restype = ctypes.c_int
+
     lib.tapid_submit.argtypes = [
         ctypes.c_void_p, ctypes.c_uint64, ctypes.POINTER(ctypes.c_float),
         ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
@@ -396,6 +422,7 @@ class Abi:
             ("DenseWeightSpec", ctypes.sizeof(DenseWeightSpec), SZ_DENSE_WEIGHT_SPEC),
             ("DenseWeightSpecV2", ctypes.sizeof(DenseWeightSpecV2),
              SZ_DENSE_WEIGHT_SPEC_V2),
+            ("ParallelPlan", ctypes.sizeof(ParallelPlan), SZ_PARALLEL_PLAN),
         ):
             want = self.values[want_idx]
             if got != want:

@@ -161,7 +161,7 @@ ModelHandle TapidRuntime::load_model(const ModelManifest& manifest, std::chrono:
 
     // Program publication is intentionally independent from weight binding:
     // adapters may bind once and publish/reload compatible programs repeatedly.
-    HostCommandResult r = sched_.set_program(payload, timeout);
+    HostCommandResult r = sched_.set_program(payload, timeout, manifest.placement.plan);
     if (r != HostCommandResult::Ok) {
         fprintf(stderr, "[tapid] load_model: set_program ack failed (result=%u)\n",
                 (unsigned)r);

@@ -56,6 +56,7 @@ class Node:
     kind: object
     layer_idx: int
     delta: int = 0
+    marks: int = 0   # issue #187: STEP_FLAG_TP_PARTIAL (0x08) etc., OR-ed into Step.flags
 
 
 @dataclass(frozen=True)
@@ -184,10 +185,10 @@ class Pipeline:
                     )
                 if entry.count <= 0:
                     raise TapidError(f"Repeat count must be > 0, got {entry.count}")
-                body = [(self._resolve(n.kind), n.delta) for n in entry.body]
+                body = [(self._resolve(n.kind), n.delta, n.marks) for n in entry.body]
                 sections.append(("repeat", body, entry.count, entry.stride, entry.base))
             else:
-                flat_run.append((self._resolve(entry.kind), entry.layer_idx))
+                flat_run.append((self._resolve(entry.kind), entry.layer_idx, entry.marks))
         flush_flat()
 
         if not sections:
@@ -243,13 +244,13 @@ class Pipeline:
                 s.base_layer = base
                 s.layer_stride = stride
                 s.count = count
-                for i, (kind, delta) in enumerate(body):
+                for i, (kind, delta, marks) in enumerate(body):
                     st = s.steps[i]
                     st.node_kind = kind
                     st.layer_idx = 0       # placeholder; unroll stamps base+r*stride+delta
                     st.layer_delta = delta
                     st.next_pc = 0         # placeholder; unroll owns absolute fallthrough
-                    st.flags = 0
+                    st.flags = marks
                 offset += count * len(body)
             else:
                 _, steps = sec
@@ -258,14 +259,14 @@ class Pipeline:
                 s.base_layer = 0
                 s.layer_stride = 0
                 s.count = 1
-                for i, (kind, layer_idx) in enumerate(steps):
+                for i, (kind, layer_idx, marks) in enumerate(steps):
                     st = s.steps[i]
                     st.node_kind = kind
                     st.layer_idx = layer_idx
                     st.layer_delta = 0
                     abs_i = offset + i
                     st.next_pc = abs_i + 1 if abs_i + 1 < n else abs_i
-                    st.flags = 0
+                    st.flags = marks
                 offset += len(steps)
 
         # Terminal flags land on the last step of the last (FLAT) section.

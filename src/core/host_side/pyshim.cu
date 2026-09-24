@@ -210,6 +210,7 @@ int tapid_abi_sizes(uint32_t* out, size_t n)
         (uint32_t)N_RECV_RING_DEPTH,             // 20
         (uint32_t)MAX_WORK_SLABS_CAP,            // 21
         (uint32_t)MAX_RECV_RING_DEPTH_CAP,       // 22
+        (uint32_t)sizeof(tapid::ps::ParallelPlan), // 23
     };
     const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
     if (out == nullptr) return count;          // query the count with a null buffer
@@ -433,7 +434,44 @@ int tapid_set_program(TapidSession* s, const void* payload, size_t nbytes,
             s->sched.set_program(p, std::chrono::milliseconds(timeout_ms));
         if (r != HostCommandResult::Ok) {
             SetError("set_program rejected the program — is every node kind REGISTER_SOP'd "
-                     "in this binary, and does its declared demand fit N_WORK_SLABS?");
+                     "in this binary, and does its declared demand fit work_slabs?");
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// Issue #187: install a program AND its load-time parallel plan in one host
+// round-trip. plan is a 16-byte tapid::ps::ParallelPlan (packed). Passing an
+// all-zero plan is the single-card default (NormalizePlan on the host side).
+int tapid_load_program(TapidSession* s, const void* payload, size_t nbytes,
+                       const void* plan, uint32_t timeout_ms)
+{
+    try {
+        if (s == nullptr || payload == nullptr) {
+            SetError("tapid_load_program: null session or payload");
+            return TAPID_ERR_ARG;
+        }
+        if (nbytes != sizeof(SetProgramPayload)) {
+            SetError("tapid_load_program: payload size is not the current "
+                     "SetProgramPayload ABI — check tapid_abi_sizes");
+            return TAPID_ERR_ARG;
+        }
+        SetProgramPayload p{};
+        std::memcpy(&p, payload, nbytes);
+
+        tapid::ps::ParallelPlan pl{};
+        if (plan != nullptr) std::memcpy(&pl, plan, sizeof(pl));
+
+        const HostCommandResult r =
+            s->sched.set_program(p, std::chrono::milliseconds(timeout_ms), pl);
+        if (r != HostCommandResult::Ok) {
+            SetError("load_program rejected — program invalid for the plan, or the "
+                     "plan's launch pools are too small (see stderr)");
             return TAPID_ERR_REFUSED;
         }
         ClearError();

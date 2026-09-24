@@ -15,6 +15,7 @@
 
 #include "device_agent.cuh"
 #include "core/device_side/daemon/coordinate_daemons.cuh"
+#include "core/shared/parallel_strategies.cuh"
 #include "result_store.cuh"
 #include "ipc_server.cuh"
 #include "synthetic_expert_pool.cuh"
@@ -54,6 +55,8 @@ public:
     // Issue #187 launch-time pools (realized work-slab / recv-ring-depth counts).
     uint32_t work_slabs() const { return work_slabs_; }
     uint32_t recv_ring_depth() const { return recv_ring_depth_; }
+    // Issue #187 load-time parallel plan (default = single card).
+    const tapid::ps::ParallelPlan& plan() const { return plan_; }
     // Logical -> physical GPU id for the active prefix; -1 out of range.
     int physical_gpu_id(uint32_t logical_id) const
     {
@@ -171,7 +174,8 @@ public:
     // resuming admission. Partial failure leaves the previous active program + feeder entry intact.
     HostCommandResult set_program(
         const SetProgramPayload& payload,
-        std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(1000),
+        const tapid::ps::ParallelPlan& plan = tapid::ps::MakeDefaultPlan());
     HostCommandResult update_directive(
         uint32_t stage_idx,
         const StageDirective& directive,
@@ -300,6 +304,9 @@ private:
     // N_RECV_RING_DEPTH). Threaded into every DeviceAgent + d_config at launch.
     uint32_t                     work_slabs_{(uint32_t)N_WORK_SLABS};
     uint32_t                     recv_ring_depth_{(uint32_t)N_RECV_RING_DEPTH};
+    // Issue #187 load-time parallel plan (last successful set_program). Default
+    // = single card; swapped by the overloaded set_program / load_model path.
+    tapid::ps::ParallelPlan      plan_{tapid::ps::MakeDefaultPlan()};
 
     ExpertRouterMap*             h_router_map_{nullptr};
     cudaStream_t                 memcpy_streams_[MAX_DEVICES]{};
