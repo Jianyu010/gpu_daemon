@@ -192,6 +192,39 @@ bool TapidRuntime::bind_weights_from_host(int logical_id,
     return ok;
 }
 
+bool TapidRuntime::bind_expert_weights(int logical_id, const ExpertWeightPoolDesc& desc,
+                                       std::chrono::milliseconds timeout)
+{
+    if (desc.bindings == nullptr || desc.n == 0u) {
+        fprintf(stderr, "[tapid] bind_expert_weights: null or empty binding list\n");
+        return false;
+    }
+    ExpertWeightTable table{};
+    for (uint32_t l = 0; l < (uint32_t)MAX_LAYERS; l++) {
+        for (uint32_t e = 0; e <= (uint32_t)MAX_EXPERTS_PER_LAYER; e++) {
+            table.local_slot[l][e] = EXPERT_SLOT_UNBOUND;
+        }
+    }
+    uint32_t slot = 0u;
+    for (uint32_t i = 0; i < desc.n; i++) {
+        const ExpertWeightBinding& b = desc.bindings[i];
+        if (b.layer >= (uint32_t)MAX_LAYERS || b.expert_id > (uint32_t)MAX_EXPERTS_PER_LAYER) {
+            fprintf(stderr, "[tapid] bind_expert_weights: out-of-range (layer=%u expert=%u)\n",
+                    b.layer, b.expert_id);
+            return false;
+        }
+        if (slot >= (uint32_t)MAX_LOCAL_EXPERT_SLOTS) {
+            fprintf(stderr, "[tapid] bind_expert_weights: exceeds MAX_LOCAL_EXPERT_SLOTS %zu\n",
+                    MAX_LOCAL_EXPERT_SLOTS);
+            return false;
+        }
+        ExpertWeightEntry entry{b.gate_up, b.down, b.dtype};
+        table.local_slot[b.layer][b.expert_id] = (uint16_t)slot;
+        table.entry[slot++] = entry;
+    }
+    return sched_.BindExpertWeights(logical_id, table, timeout);
+}
+
 bool TapidRuntime::weights_bound() const
 {
     const uint32_t n = sched_.active_device_count();

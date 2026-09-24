@@ -177,6 +177,12 @@ public:
     bool bind_weights_from_host(
         int logical_id, const HostWeightPoolDesc& desc,
         std::chrono::milliseconds timeout = std::chrono::milliseconds(5000));
+    // C-EP1: bind the MoE expert weight table (spec §8.5). The caller owns the
+    // per-expert device pointers (borrowed, never freed by TAPID). desc.bindings
+    // is consumed during the call; slot packing into local_slot/entry happens here.
+    bool bind_expert_weights(
+        int logical_id, const ExpertWeightPoolDesc& desc,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(5000));
     bool weights_bound() const;
 
     // Coordination control — delegate to HostScheduler. Caller supplies the

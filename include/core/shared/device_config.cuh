@@ -56,6 +56,9 @@ struct DeviceConfig {
     // lifetime; load_model may replace WeightPool::base before program install.
     WeightPool*       weight_pool;
     DenseWeightTable* dense_weights;
+    // C-EP1: MoE expert weight table (per-(layer, expert) pointers). Distinct
+    // from dense_weights; a device runs one or the other per program install.
+    ExpertWeightTable* expert_weights;
 
     // Host-signaling queue — pinned-mapped; device writes instructions, host reads and dispatches
     HostActionQueue*  local_haq;
