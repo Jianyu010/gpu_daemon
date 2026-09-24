@@ -21,8 +21,8 @@
 | 分支 | 最新提交 | 所在位置 |
 |---|---|---|
 | `docs/multicard-tp-ep-spec` | `6351dab`（spec） | GitHub、hp-laptop、gpu_node |
-| `multicard/issue187-tp` | 见 `git log`；包含本文件和 `390aa2b` 进度记录 | gpu_node（`gpunode` remote）、hp-laptop（`hplap`）；GitHub 见 §8 |
-| `multicard/issue188-ep-moe` | `4f102fc` | hp-laptop、gpu_node |
+| `multicard/issue187-tp` | 见 `git log`；包含本文件和进度记录 | GitHub、gpu_node。hp-laptop 上是 `multicard/issue187-tp-handoff`，因为同名分支已被 `~/wt/mc-tp` 检出；那个 worktree 里残留的是 S3 的旧未提交改动，续用前先 `git checkout .`，再快进到 `-handoff` |
+| `multicard/issue188-ep-moe` | `4f102fc` | GitHub、hp-laptop、gpu_node |
 
 **#187 的提交序列**（从 `6351dab` 之后）：
 
