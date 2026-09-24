@@ -171,3 +171,4 @@ one process, G1.4 `run_gates.sh` 4-GPU green, G1.5 TP4 G1.1-G1.2.
 | date | step | commit | evidence |
 |---|---|---|---|
 | 2026-09-24 | S1 | c735f5d, 648f745 | pyshim + gates build clean; source contracts ALL PASS; python 194 passed; gates: pipeline 42/0, sop 43/0, sop_gate 8/0, wheel 23/0, movement 25/0/1blocked; G1.0 4-token prefill rel_rms 0.003905662999636448, relative_delta 0.0 (bit-identical vs dev), correct=true |
+| 2026-09-24 | S2 | 9b7671c, 29430e9 | parallel_strategies.cuh/.cu + ParallelPlan(16B) + Placement.plan + Deployment/Node.marks/Session.load_model + host_scheduler set_program(plan)+ValidatePlan; build clean (parallel_strategies.o linked), sdk-boundary/core-model-boundary OK, python 194 passed, runtime_api gate 23/0, G1.0 deployment=None rel_rms 0.003905662999636448 delta 0.0 bit-identical |
