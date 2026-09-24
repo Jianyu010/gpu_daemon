@@ -2066,6 +2066,7 @@ __device__ void JobIssuer()
     __shared__ uint32_t stage_cols_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_inner_dim[MAX_PIPELINE_STAGES];
     __shared__ tapid::TileChoice stage_tile_choice[MAX_PIPELINE_STAGES];
+    __shared__ tapid::RowSegmentView stage_row_segments[MAX_PIPELINE_STAGES];
     __shared__ tapid::RuntimeStageShape stage_runtime_shape[MAX_PIPELINE_STAGES];
     __shared__ uint32_t input_buf_cursor;
     __shared__ PipelineSnapshot pipeline_snapshot;
@@ -2645,6 +2646,7 @@ __device__ void JobIssuer()
                         stage_cols_logical[s] = 0u;
                         stage_inner_dim[s] = 0u;
                         stage_tile_choice[s] = tapid::TileChoice{};
+                        stage_row_segments[s] = tapid::RowSegmentView{};
                         stage_runtime_shape[s] = tapid::RuntimeStageShape{};
                     }
                     // #34 consume: the job grid covers the ARRIVAL's rows (the window sink
@@ -2665,6 +2667,16 @@ __device__ void JobIssuer()
                                    ? (frontier.program_path ? this_buffer_in->pc : 0u)
                                    : INVALID_PC;
                     bool tile_plan_ok = true;
+                    tapid::RowSegmentView row_segments{};
+                    tapid::graph::NodeRuntime* segment_runtime = nullptr;
+                    if (frontier.program_path && d_config.node_rt != nullptr &&
+                        this_sb != nullptr) {
+                        const uint32_t sb_idx = ScoreBoardIndexOf(this_sb);
+                        if (sb_idx < (uint32_t)d_config.sb_size) {
+                            segment_runtime = &d_config.node_rt[sb_idx];
+                            segment_runtime->n_row_segments = 0u;
+                        }
+                    }
                     for (uint32_t s = 0; s < n_pipeline_stages; s++) {
                         const uint32_t stage_input_rows =
                             (s == 0u) ? grid_rows : stage_rows_logical[s - 1u];
@@ -2691,13 +2703,34 @@ __device__ void JobIssuer()
                             frontier.program_path
                                 ? sop_tiling_lookup.tiling.stage[tiling_stage]
                                 : tapid::DefaultStageTiling;
-                        const tapid::TileQuery tile_query{
+                        tapid::TileQuery tile_query{
                             StageDirectiveShape(pipeline_snapshot.stages[s]),
                             pipeline_snapshot.stages[s].dep,
                             ext.rows, ext.cols, ext.inner_K,
-                            (uint32_t)N_WORKERS_PER_DEVICE};
-                        const bool choice_ok = tiling_fn != nullptr &&
+                            (uint32_t)N_WORKERS_PER_DEVICE, row_segments};
+                        bool choice_ok = tiling_fn != nullptr &&
                             tiling_fn(tile_query, &tile_choice);
+                        if (choice_ok && tile_choice.segment_rows &&
+                            row_segments.count == 0u) {
+                            uint32_t n_segments = 0u;
+                            const bool segments_ok =
+                                segment_runtime != nullptr &&
+                                this_buffer_in != nullptr &&
+                                tapid::BuildRowSegments(
+                                    this_buffer_in->dest_route, ext.rows,
+                                    segment_runtime->row_segments,
+                                    tapid::kMaxExpertSegments, &n_segments);
+                            if (!segments_ok) {
+                                choice_ok = false;
+                            } else {
+                                segment_runtime->n_row_segments = n_segments;
+                                row_segments = tapid::RowSegmentView{
+                                    segment_runtime->row_segments, n_segments};
+                                tile_query.row_segments = row_segments;
+                                choice_ok = tiling_fn(tile_query, &tile_choice) &&
+                                            tile_choice.segment_rows;
+                            }
+                        }
 
                         const tapid::RuntimeStageShape runtime_shape =
                             tapid::ResolveStageShape(
@@ -2705,7 +2738,8 @@ __device__ void JobIssuer()
                                 pipeline_snapshot.stages[s].dep,
                                 ext.rows, ext.cols, tile_choice,
                                 worker_lookup.available
-                                    ? worker_lookup.desc->reduction_width : 0u);
+                                    ? worker_lookup.desc->reduction_width : 0u,
+                                row_segments);
                         if (!worker_lookup.available ||
                             !choice_ok ||
                             !tapid::StageExtentFits(
@@ -2732,6 +2766,7 @@ __device__ void JobIssuer()
                             break;
                         }
                         stage_tile_choice[s] = tile_choice;
+                        stage_row_segments[s] = row_segments;
                         stage_runtime_shape[s] = runtime_shape;
                         stage_n_tiles[s] = runtime_shape.total_jobs;
                         n_jobs_total += stage_n_tiles[s];
@@ -3040,6 +3075,7 @@ __device__ void JobIssuer()
             if (sb_idx < (uint32_t)d_config.sb_size) {
                 tapid::graph::NodeRuntime& rt = d_config.node_rt[sb_idx];
                 rt.n_stages = n_pipeline_stages;
+                rt.n_row_segments = stage_row_segments[n_pipeline_stages == 0u ? 0u : n_pipeline_stages - 1u].count;
                 for (uint32_t sgi = 0u; sgi < n_pipeline_stages &&
                                         sgi < (uint32_t)MAX_PIPELINE_STAGES; sgi++) {
                     tapid::graph::StageRuntime& sr = rt.stage[sgi];
@@ -3047,6 +3083,7 @@ __device__ void JobIssuer()
                     sr.rows = stage_rows_logical[sgi];
                     sr.cols = stage_cols_logical[sgi];
                     sr.choice = stage_tile_choice[sgi];
+                    sr.row_segments = stage_row_segments[sgi];
                     WorkerDescLookup sr_lookup = WorkerDescFor(
                         pipeline_snapshot.stages[sgi].func);
                     sr.reduction_width = sr_lookup.available
@@ -3383,6 +3420,26 @@ __device__ void JobIssuer()
 	                            }
 	                            if (!failed) {
 	                                j.weight_stride = primary_weight_stride;
+	                            }
+	                        }
+	                    } else if (needed_weights > 0u &&
+	                               sop_weight_src == WeightSource::RoutedExpert &&
+	                               stage_runtime_shape[stage].segment_rows &&
+	                               d_config.expert_weights != nullptr) {
+	                        // C-EP3: the worker binds the decoded segment's local table
+	                        // entry for each job. Keep only the matrix stride in the
+	                        // prototype; a stage-wide expert pointer is incorrect when
+	                        // one issuer batch contains many experts.
+	                        const uint64_t stride_elems = WorkerWeightStrideElements(
+	                            wdesc, pipeline_snapshot.stages[stage],
+	                            this_buffer_out->token_row_n);
+	                        if (stride_elems == 0u || stride_elems > UINT32_MAX) {
+	                            failed = 1;
+	                        } else {
+	                            j.weight_stride = (uint32_t)stride_elems;
+	                            for (uint32_t wi = 0u; wi < needed_weights; ++wi) {
+	                                j.wt[wi] = nullptr;
+	                                j.wt_dtype[wi] = DType::F32;
 	                            }
 	                        }
 	                    } else if (needed_weights > 0u &&

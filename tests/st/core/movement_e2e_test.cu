@@ -24,11 +24,13 @@
 #include "core/shared/config.cuh"
 #include "core/shared/buffer_types.cuh"
 #include "tapid/pipeline.cuh"
+#include "tapid/routed_carrier.cuh"
 #include "tapid_e2e_harness.cuh"
 
 using step45::Score;
 
 static Score g_score;
+static float* g_segment_test_weights = nullptr;
 
 // Step-4.5 node kinds (mirror of tests/st/core/wheel_e2e_sops.cu — ids only).
 static constexpr BlockClass kRegroup     = (BlockClass)23;
@@ -42,6 +44,9 @@ static constexpr BlockClass kCombineSeq  = (BlockClass)31;   // #34 per-sequence
 static constexpr BlockClass kSlowDev1    = (BlockClass)32;   // dev1-arm-only SlowIdentity
 static constexpr BlockClass kRoutePrefixTwo = (BlockClass)33; // C-EP2: two rows to dev1
 static constexpr BlockClass kRouteZeroRows  = (BlockClass)34; // C-EP2: zero rows to dev1
+static constexpr BlockClass kStampExpertSegments = (BlockClass)35; // C-EP3 fixture
+static constexpr BlockClass kSegmentedCopy = (BlockClass)36; // C-EP3 scheduler gate
+static constexpr BlockClass kSegmentedWeightProbe = (BlockClass)37; // C-EP3 weight probe
 
 static constexpr uint32_t kExpertHint = 1u;   // routes every batch to logical dev0
 static const std::chrono::milliseconds kFetchTimeout(30000);
@@ -87,6 +92,22 @@ static SetProgramPayload destination_rows_program(BlockClass route_kind) {
     s[2].node_kind = kOutput;   s[2].next_pc = 2;
     s[2].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
     return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 3).build();
+}
+
+static SetProgramPayload segmented_rows_program() {
+    Step s[2] = {};
+    s[0].node_kind = kStampExpertSegments; s[0].next_pc = 1;
+    s[1].node_kind = kSegmentedCopy;       s[1].next_pc = 1;
+    s[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 2).build();
+}
+
+static SetProgramPayload segmented_weight_program() {
+    Step s[2] = {};
+    s[0].node_kind = kStampExpertSegments; s[0].next_pc = 1;
+    s[1].node_kind = kSegmentedWeightProbe; s[1].next_pc = 1;
+    s[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 2).build();
 }
 
 // T3.2 (#34): same shape as rebatch but with a SlowIdentity stage skewing the long
@@ -469,6 +490,74 @@ static void t33_destination_row_counts(HostScheduler& rt) {
                        step45::assert_budget_restored(rt, 1));
 }
 
+// ---------------- C-EP3 segment-aware scheduler gate ----------------
+
+static void t34_segmented_scheduler(HostScheduler& rt) {
+    constexpr uint32_t kSegments = 258u;
+    constexpr uint64_t kRequest = 3401u;
+    std::printf("-- C-EP3 258-segment issuer/worker gate --\n");
+    g_score.report("C-EP3.1 install segment fixture program",
+                   rt.set_program(segmented_rows_program(), std::chrono::milliseconds(10000)) ==
+                       HostCommandResult::Ok);
+    step45::BatchPlan p{8u, {step45::SeqSpec{kRequest, kSegments}}};
+    step45::submit_plan(rt, p, kExpertHint);
+    TensorResult got = rt.FetchResult(kRequest, kFetchTimeout);
+    const bool exact = check_rows("C-EP3", got.payload, p, p.seqs[0],
+                                  [](float value, uint32_t) { return value; });
+    g_score.report("C-EP3.2 258 sorted segments copy exactly through capped list buckets",
+                   exact);
+
+    constexpr uint32_t kBoundExperts = (uint32_t)MAX_EXPERTS_PER_LAYER + 1u;
+    std::vector<float> host_weights(kBoundExperts);
+    for (uint32_t expert = 0u; expert < kBoundExperts; ++expert)
+        host_weights[expert] = (float)(expert + 1u);
+    float* device_weights = nullptr;
+    cudaSetDevice(0);
+    bool bound = cudaMalloc(&device_weights,
+                            host_weights.size() * sizeof(float)) == cudaSuccess &&
+                 cudaMemcpy(device_weights, host_weights.data(),
+                            host_weights.size() * sizeof(float),
+                            cudaMemcpyHostToDevice) == cudaSuccess;
+    ExpertWeightTable table{};
+    std::memset(table.local_slot, 0xFF, sizeof(table.local_slot));
+    for (uint32_t expert = 0u; expert < kBoundExperts; ++expert) {
+        table.local_slot[0][expert] = (uint16_t)expert;
+        const uint64_t ptr = (uint64_t)(uintptr_t)(device_weights + expert);
+        table.entry[expert] = ExpertWeightEntry{ptr, ptr, DType::F32};
+    }
+    bound = bound && rt.BindExpertWeights(0, table, std::chrono::milliseconds(10000));
+    g_segment_test_weights = device_weights;
+    g_score.report("C-EP3.3 bind per-expert test weights", bound);
+    if (!bound) return;
+
+    g_score.report("C-EP3.4 install segmented weight-probe program",
+                   rt.set_program(segmented_weight_program(),
+                                  std::chrono::milliseconds(10000)) ==
+                       HostCommandResult::Ok);
+    constexpr uint64_t kWeightRequest = 3402u;
+    step45::submit_plan(rt, step45::BatchPlan{9u, {step45::SeqSpec{kWeightRequest,
+                                                                   kSegments}}},
+                        kExpertHint);
+    TensorResult weighted = rt.FetchResult(kWeightRequest, kFetchTimeout);
+    bool weights_ok = weighted.payload.size() ==
+                      (size_t)kSegments * 64u;
+    for (uint32_t row = 0u; weights_ok && row < kSegments; ++row) {
+        const float scale = row == (uint32_t)EXPERT_SELF ? 1.0f : (float)(row + 1u);
+        for (uint32_t col = 0u; col < 64u; ++col) {
+            const float want = step45::payload(9u, kWeightRequest, row, col) * scale;
+            const float have = weighted.payload[(size_t)row * 64u + col];
+            if (have != want) {
+                std::printf("    (C-EP3 weight mismatch row %u col %u got %f want %f)\n",
+                            row, col, have, want);
+                weights_ok = false;
+                break;
+            }
+        }
+    }
+    g_score.report("C-EP3.5 each segment resolves its own table weights and SELF copies source",
+                   weights_ok);
+}
+
 // ---------------- T3.2 per-sequence ReadyEmit (#34) ----------------
 
 static void t32_perseq_ready_emit(HostScheduler& rt) {
@@ -633,9 +722,15 @@ int main(int argc, char** argv)
     t22_cross_device_mode_l(rt);
     t3_rebatch(rt);
     t33_destination_row_counts(rt);
+    t34_segmented_scheduler(rt);
     t32_perseq_ready_emit(rt);
 
     rt.Shutdown();
+    if (g_segment_test_weights != nullptr) {
+        cudaSetDevice(0);
+        cudaFree(g_segment_test_weights);
+        g_segment_test_weights = nullptr;
+    }
     std::printf("=== movement e2e gate: %d passed, %d failed, %d blocked ===\n",
                 g_score.pass, g_score.fail, g_score.blocked);
     return g_score.fail == 0 ? 0 : 1;

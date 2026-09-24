@@ -7,8 +7,25 @@
 
 namespace tapid {
 
-// SOP-authored tiling policy input.  The core supplies only realized facts;
-// op authors decide which on-chip rectangle one worker should execute.
+// One contiguous row range whose rows share a routing/expert identity.
+struct RowSegment {
+    uint32_t row_beg;
+    uint32_t row_end;
+    uint32_t expert_id;
+};
+
+struct RowSegmentView {
+    const RowSegment* data;
+    uint32_t count;
+};
+
+// Qwen 122B has 256 routed experts, one shared expert, and one SELF segment.
+inline constexpr uint32_t kMaxExpertSegments =
+    (uint32_t)MAX_EXPERTS_PER_LAYER + 2u;
+
+// SOP-authored tiling policy input. The core supplies realized facts and,
+// when available, a row-segment view. Op authors choose the worker rectangle
+// and can request per-segment row tiling.
 struct TileQuery {
     StageShape shape;
     StageDependency dep;
@@ -16,11 +33,13 @@ struct TileQuery {
     uint32_t cols;
     uint32_t inner_k;
     uint32_t n_workers;
+    RowSegmentView row_segments{};
 };
 
 struct TileChoice {
     uint32_t tile_rows;
     uint32_t tile_cols;
+    bool segment_rows;
 };
 
 using StageTilingFn = bool (*)(const TileQuery&, TileChoice*);

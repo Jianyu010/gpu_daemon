@@ -345,6 +345,7 @@ struct StageRuntime {
     // The SOP tiling strategy's answer for this batch. The issuer calls the
     // strategy once; InitDynamicBatch derives the stage shape from this copy.
     tapid::TileChoice choice;
+    tapid::RowSegmentView row_segments;
     // WorkerOP reduction contract copied with the runtime choice so dynamic
     // graph realization can revalidate partial RowReduce tiles without
     // changing StageDirective's fixed ABI.
@@ -354,8 +355,10 @@ struct StageRuntime {
 struct NodeRuntime {
     StageRuntime stage[MAX_PIPELINE_STAGES];
     Job proto[MAX_PIPELINE_STAGES];
+    tapid::RowSegment row_segments[tapid::kMaxExpertSegments];
     uint32_t n_stages;
-    uint32_t _pad[3];
+    uint32_t n_row_segments;
+    uint32_t _pad[2];
 };
 
 // Production dynamic initializer. The immutable graph contributes topology
