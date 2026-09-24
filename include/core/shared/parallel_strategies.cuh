@@ -343,16 +343,24 @@ __host__ __device__ inline uint32_t LowerProgramInPlace(const ParallelPlan& plan
     // Pass 1: physical length, variant availability, entry remap.
     uint32_t out = 0u;
     uint32_t new_entry = 0u;
+    bool pp_split_seen[3] = {false, false, false};
     for (uint32_t i = 0u; i < n; i++) {
         const Step& L = steps[i];
         const bool route_here = p.pp_stages > 1u && IsPpSplitLayer(p, L.layer_idx) &&
                                 (i == 0u || steps[i - 1u].layer_idx != L.layer_idx);
+        if (route_here) {
+            for (uint32_t s = 0u; s + 1u < (uint32_t)p.pp_stages; s++)
+                if ((uint32_t)L.layer_idx == (uint32_t)p.pp_split[s])
+                    pp_split_seen[s] = true;
+        }
         if (entry_pc != nullptr && i == *entry_pc) new_entry = out;
         if (route_here) out++;
         if (IsTp(p) && SopVariantForKind(L.node_kind, p.tp_degree) == 0u) return 0u;
         out += (IsTp(p) && (L.flags & STEP_FLAG_TP_PARTIAL) != 0u) ? 3u : 1u;
         if (out > cap) return 0u;
     }
+    for (uint32_t s = 0u; s + 1u < (uint32_t)p.pp_stages; s++)
+        if (!pp_split_seen[s]) return 0u;
     const uint32_t n_phys = out;
 
     // Pass 2: fill backwards. Every logical step moves to an index >= its own,

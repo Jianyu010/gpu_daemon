@@ -190,6 +190,14 @@ void TestValidateAndMasks()
     q.pp_split[0] = 32u;
     Check("validate: pp2 at layer 32 ok", ValidatePlan(q, caps, 4u).err == ValidateErr::Ok);
 
+    Step short_pp[3];
+    const BlockClass pp_kinds[3] = {kA, kB, kT};
+    const uint16_t pp_layers[3] = {0u, 0u, 1u};
+    const uint8_t pp_marks[3] = {0u, 0u, 0u};
+    Build(short_pp, pp_kinds, pp_layers, pp_marks, 3u);
+    Check("lower: missing PP split layer rejected",
+          LowerProgramInPlace(q, short_pp, 3u, 8u, nullptr) == 0u);
+
     Check("mask: bcast = tp group incl. self",
           FanoutMaskFor(Tp2(), kCoreTpBcastKind, 0u, kFanoutMaskFromPlan) == 0x3u);
     Check("mask: legacy literal passes through", FanoutMaskFor(Tp2(), kA, 0u, 0x2u) == 0x2u);
