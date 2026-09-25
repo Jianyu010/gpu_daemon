@@ -57,6 +57,17 @@ int main()
               &default_uniform) &&
               default_uniform.tile_rows == 128u &&
               default_uniform.tile_cols == 128u);
+    tapid::TileChoice wide_default{};
+    const tapid::TileQuery wide_query{StageShape::Uniform, StageDependency::RowStripe,
+        tapid::capacity::kMaxTokens, (uint32_t)TOKEN_COL_CAP,
+        (uint32_t)TOKEN_COL_CAP, tapid::capacity::kWorkersPerDevice};
+    const bool wide_choice_ok = tapid::DefaultStageTiling(wide_query, &wide_default);
+    const tapid::RuntimeStageShape wide_shape = tapid::ResolveStageShape(
+        wide_query.shape, wide_query.dep, wide_query.rows, wide_query.cols, wide_default);
+    Check("SDK default widens columns only when the maximum job count requires it",
+          wide_choice_ok && default_uniform.tile_cols == 128u &&
+              wide_default.tile_rows == 128u && wide_default.tile_cols == 256u &&
+              wide_shape.valid && wide_shape.total_jobs <= tapid::capacity::kMaxJobsPerStage);
     Check("SDK default strategy makes RowReduce full width",
           tapid::DefaultStageTiling(
               tapid::TileQuery{StageShape::RowReduce, StageDependency::RowStripe,
