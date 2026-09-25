@@ -22,6 +22,31 @@
 
 namespace qwen35_122b {
 
+// DenseWeight role ids shared by this model's mixer and router SOPs. Mixer
+// roles retain the existing Qwen3.6 assignments; 22..24 are Qwen3.5 MoE-only.
+namespace role {
+inline constexpr WeightRole AttnQ = (WeightRole)0;
+inline constexpr WeightRole AttnK = (WeightRole)1;
+inline constexpr WeightRole AttnV = (WeightRole)2;
+inline constexpr WeightRole AttnO = (WeightRole)3;
+inline constexpr WeightRole NormScale = (WeightRole)10;
+inline constexpr WeightRole GdnNormScale = (WeightRole)12;
+inline constexpr WeightRole GdnInputQkvz = (WeightRole)13;
+inline constexpr WeightRole GdnInputBa = (WeightRole)14;
+inline constexpr WeightRole GdnConv = (WeightRole)15;
+inline constexpr WeightRole GdnALog = (WeightRole)16;
+inline constexpr WeightRole GdnDtBias = (WeightRole)17;
+inline constexpr WeightRole GdnGateNorm = (WeightRole)18;
+inline constexpr WeightRole GdnOut = (WeightRole)19;
+inline constexpr WeightRole AttnQNorm = (WeightRole)20;
+inline constexpr WeightRole AttnKNorm = (WeightRole)21;
+inline constexpr WeightRole RouterPostNormScale = (WeightRole)22;
+inline constexpr WeightRole RouterWeight = (WeightRole)23;
+inline constexpr WeightRole SharedGateWeight = (WeightRole)24;
+static_assert((uint16_t)SharedGateWeight < MAX_DENSE_WEIGHT_ROLES,
+              "Qwen3.5 model roles exceed DenseWeight table capacity");
+}  // namespace role
+
 // ---- Model dimensions (verified against HF config dc4d348…) ----
 inline constexpr uint32_t kHidden             = 3072;
 inline constexpr uint32_t kNumLayers          = 48;
@@ -33,13 +58,15 @@ inline constexpr uint32_t kVocab              = 248320;
 inline constexpr float    kRmsNormEps         = 1e-6f;
 
 // GDN (linear_attention): 16 k heads / 64 v heads x 128, conv width 4.
-// qkvz width = k*(kdim) + 2*v*(vdim) ... measured by the loader; the activation
-// envelope is fixed at 20480 by the qkvz projection.
+// qkvz width = 2*k*dk + 2*v*dv = 20480; projected scratch adds the
+// per-v-head g/beta values and four runtime-dimension tags for width 20612.
 inline constexpr uint32_t kGdnNumKHeads      = 16;
 inline constexpr uint32_t kGdnNumVHeads      = 64;
 inline constexpr uint32_t kGdnHeadDim        = 128;
 inline constexpr uint32_t kGdnConvKernel     = 4;
-inline constexpr uint32_t kGdnQkvzWidth      = 20480;  // in_proj_qkv output width
+inline constexpr uint32_t kGdnQkvzWidth      = 20480;  // [q | k | v | z] projection width
+inline constexpr uint32_t kGdnScratchWidth    =
+    kGdnQkvzWidth + 2u * kGdnNumVHeads + 4u;  // + [g | beta] + runtime dims
 
 // FA (full_attention): 32 q / 2 kv, head_dim 256, attn output gate.
 inline constexpr uint32_t kFaNumQHeads = 32;
@@ -90,12 +117,15 @@ inline constexpr BlockClass MoeExpert      = (BlockClass)81;
 inline constexpr BlockClass CoreEpDispatch = tapid::ep::kCoreEpDispatchKind;
 inline constexpr BlockClass CoreEpReturn   = tapid::ep::kCoreEpReturnKind;
 inline constexpr BlockClass CoreEpCombine  = tapid::ep::kCoreEpCombineKind;
+inline constexpr BlockClass GdnMixer      = (BlockClass)85;
+inline constexpr BlockClass FullMixer     = (BlockClass)86;
+inline constexpr BlockClass FinalNorm     = (BlockClass)87;
 }
 
 // ---- Capacity pins ----
-// The 122B GDN qkvz is 20480 wide: a DataBlock row must stride at least that.
-static_assert(TOKEN_COL_CAP >= kGdnQkvzWidth,
-              "TOKEN_COL_CAP must be >= 20480 for the 122B GDN qkvz");
+// The full projected GDN scratch row includes qkvz, g/beta, and dimension tags.
+static_assert(TOKEN_COL_CAP >= kGdnScratchWidth,
+              "TOKEN_COL_CAP must hold the full 122B GDN projected scratch row");
 // The routed carrier must fit one row stride.
 static_assert(kCarrierWidth <= TOKEN_COL_CAP,
               "routed carrier width must fit TOKEN_COL_CAP");
