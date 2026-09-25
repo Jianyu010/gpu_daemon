@@ -510,6 +510,12 @@ int tapid_set_program(TapidSession* s, const void* payload, size_t nbytes,
             SetError("tapid_set_program: null session or payload");
             return TAPID_ERR_ARG;
         }
+        if (!s->launched) {
+            SetError("tapid_set_program: call tapid_launch() first — the persistent "
+                     "kernel is not resident, so no daemon would ever ack the "
+                     "install and the call would block until its timeout");
+            return TAPID_ERR_STATE;
+        }
         constexpr size_t kLegacySetProgramBytes =
             8u + 3u * sizeof(ProgramSection);
         if (nbytes != sizeof(SetProgramPayload) &&
@@ -549,6 +555,12 @@ int tapid_load_program(TapidSession* s, const void* payload, size_t nbytes,
         if (s == nullptr || payload == nullptr) {
             SetError("tapid_load_program: null session or payload");
             return TAPID_ERR_ARG;
+        }
+        if (!s->launched) {
+            SetError("tapid_load_program: call tapid_launch() first — the persistent "
+                     "kernel is not resident, so no daemon would ever ack the "
+                     "install and the call would block until its timeout");
+            return TAPID_ERR_STATE;
         }
         if (nbytes != sizeof(SetProgramPayload)) {
             SetError("tapid_load_program: payload size is not the current "

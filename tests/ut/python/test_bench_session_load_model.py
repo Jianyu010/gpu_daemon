@@ -17,6 +17,7 @@ def _session_probe():
     bound = []
     loaded = []
     session._require_open = lambda: None
+    session._launched = True
     session.bind_weights_from_host = lambda dev, weights, timeout_ms: bound.append(
         (dev, weights, timeout_ms))
     session.load_program = lambda payload, deployment, timeout_ms: loaded.append(
@@ -47,6 +48,7 @@ def _session_probe_with_experts():
     expert_bound = []
     loaded = []
     session._require_open = lambda: None
+    session._launched = True
     session.bind_weights_from_host = lambda dev, weights, timeout_ms: dense_bound.append(
         (dev, weights, timeout_ms))
     session.bind_expert_weights = lambda dev, bindings, timeout_ms: expert_bound.append(
@@ -76,3 +78,40 @@ def test_load_model_orders_binds_before_program_install():
     assert dense == []
     assert experts == [(1, [ExpertWeightBinding(0, 0, "g", "d")], 7)]
     assert loaded[0][0] == b"program"
+
+
+def test_load_model_launches_between_binds_and_program_install():
+    # The program install needs a resident daemon to ack it (the pyshim now
+    # fail-fasts an unlaunched session instead of blocking until the timeout),
+    # while weight binds are safe in the pre-launch window. load_model must
+    # therefore launch exactly once, after the binds and before load_program.
+    session = object.__new__(Session)
+    events = []
+    session._require_open = lambda: None
+    session._launched = False
+    session.bind_weights_from_host = (
+        lambda dev, weights, timeout_ms: events.append("bind"))
+    session.bind_expert_weights = (
+        lambda dev, bindings, timeout_ms: events.append("bind-expert"))
+    def fake_launch():
+        session._launched = True
+        events.append("launch")
+    session.launch = fake_launch
+    session.load_program = (
+        lambda payload, deployment, timeout_ms: events.append("install"))
+    session.load_model(_Pipeline(), lambda dep: ["w"], timeout_ms=42)
+    assert events == ["bind", "launch", "install"]
+
+
+def test_load_model_does_not_relaunch_an_already_launched_session():
+    session = object.__new__(Session)
+    events = []
+    session._require_open = lambda: None
+    session._launched = True
+    session.bind_weights_from_host = (
+        lambda dev, weights, timeout_ms: events.append("bind"))
+    session.launch = lambda: events.append("launch")
+    session.load_program = (
+        lambda payload, deployment, timeout_ms: events.append("install"))
+    session.load_model(_Pipeline(), lambda dep: ["w"], timeout_ms=42)
+    assert events == ["bind", "install"]

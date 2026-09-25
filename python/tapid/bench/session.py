@@ -459,7 +459,12 @@ class Session:
 
         Ordering (issue #188): every dense and expert bind succeeds before
         `load_program` installs the pipeline, so the program is only published
-        once all of its devices' weights are bound.
+        once all of its devices' weights are bound. The persistent kernel is
+        launched between the two phases (the session's documented
+        open -> bind -> launch -> set_program order): binds are safe in the
+        pre-launch window, while the program install needs a resident daemon to
+        ack it. An already-launched session (bench-style setup) is not
+        relaunched.
         """
         self._require_open()
         deployment = deployment or Deployment()
@@ -471,6 +476,8 @@ class Session:
             bindings = expert_bundles.get(logical_id)
             if bindings:
                 self.bind_expert_weights(logical_id, bindings, timeout_ms=timeout_ms)
+        if not self._launched:
+            self.launch()
         payload = pipeline.payload() if hasattr(pipeline, "payload") else pipeline
         self.load_program(payload, deployment, timeout_ms=timeout_ms)
         return self
