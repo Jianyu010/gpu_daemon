@@ -159,6 +159,13 @@ def _start_watchdog(session, period_ms: int):
                 print(f"[watchdog +{time.monotonic() - started:.0f}s]", flush=True)
                 session.debug_dump(0)
                 sys.stdout.flush()
+                records = session.read_trace(0, max_n=4096)
+                for r in records[-16:]:
+                    print(f"[trace] round={r.round} event={r.event} pc={r.pc} "
+                          f"kind={r.node_kind} layer={r.layer_idx} "
+                          f"src={r.source_dblock} sink={r.sink_dblock} "
+                          f"peak={r.reserve_peak} "
+                          f"free={r.free_before}->{r.free_after}", flush=True)
             except Exception as exc:  # noqa: BLE001 - never kill the gate
                 print(f"[watchdog error] {exc}", flush=True)
 
