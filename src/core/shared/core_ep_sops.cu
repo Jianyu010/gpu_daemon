@@ -62,13 +62,22 @@ __device__ bool ResolveExpertOwner(uint32_t expert, uint32_t origin,
     return true;
 }
 
+__device__ const void* EpPayloadSource(const tapid::TileCtx& ctx)
+{
+    // Multi-stage SOP scratch carries only stage-produced data. EP count/prefix
+    // stages are metadata-only, so dispatch/return scatter read the retained SOP
+    // source block directly instead of copying large carriers through each slab.
+    return ctx.input_block_[0] != nullptr && ctx.input_block_[0]->matrix != nullptr
+        ? ctx.input_block_[0]->matrix : ctx.in_[0];
+}
+
 __device__ bool ReadCarrierShape(const tapid::TileCtx& ctx, uint32_t* payload_cols,
                                  uint32_t* slot_count)
 {
     if (!ctx.routed_carrier_shape(0u, payload_cols, slot_count) ||
         *slot_count > tapid::ep::kExpertBucketCount ||
         ctx.in_dtype != DType::F32 || ctx.out_dtype != DType::F32 ||
-        ctx.in_[0] == nullptr || ctx.ep_route_counts == nullptr ||
+        EpPayloadSource(ctx) == nullptr || ctx.ep_route_counts == nullptr ||
         *payload_cols > ctx.in_stride ||
         *payload_cols + *slot_count * ROUTED_SLOT_WORDS > ctx.in_stride) {
         return false;
@@ -90,7 +99,7 @@ __device__ bool CoreEpDispatchCountBody(tapid::TileCtx& ctx)
          i += ctx.tl.stride) ctx.ep_route_counts[i] = 0u;
     __syncthreads();
 
-    const float* carrier = static_cast<const float*>(ctx.in_[0]);
+    const float* carrier = static_cast<const float*>(EpPayloadSource(ctx));
     for (uint32_t i = ctx.tl.linear_id; i < total; i += ctx.tl.stride) {
         const uint32_t row = ctx.row_beg + i / slot_count;
         const uint32_t slot = i % slot_count;
@@ -149,7 +158,8 @@ __device__ bool CoreEpDispatchScatterBody(tapid::TileCtx& ctx)
     const uint32_t allowed = EpDestinationMask(ctx, true);
     const uint32_t rows = ctx.row_end - ctx.row_beg;
     const uint32_t total = rows * slot_count;
-    const float* carrier = static_cast<const float*>(ctx.in_[0]);
+    const float* carrier = static_cast<const float*>(EpPayloadSource(ctx));
+    ctx.in_[0] = carrier;
     __shared__ uint32_t bad;
     if (ctx.tl.linear_id == 0u) bad = 0u;
     __syncthreads();
@@ -212,8 +222,9 @@ __device__ bool CoreEpReturnPrefixBody(tapid::TileCtx& ctx)
 
 __device__ bool CoreEpReturnScatterBody(tapid::TileCtx& ctx)
 {
-    if (ctx.ep_route_counts == nullptr || ctx.route_in[0] == nullptr || ctx.n_in == 0u)
-        return false;
+    if (ctx.ep_route_counts == nullptr || ctx.route_in[0] == nullptr || ctx.n_in == 0u ||
+        EpPayloadSource(ctx) == nullptr) return false;
+    ctx.in_[0] = EpPayloadSource(ctx);
     const uint32_t allowed = EpDestinationMask(ctx, false);
     const uint32_t rows = ctx.row_end - ctx.row_beg;
     __shared__ uint32_t bad;

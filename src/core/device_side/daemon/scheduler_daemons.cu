@@ -2664,6 +2664,8 @@ __device__ void JobIssuer()
                     // holds every sequence; only the landed rows are being accumulated).
                     const uint32_t grid_rows = (win_recipe && !win_emit_phase)
                                                    ? this_buffer_in->token_row_n
+                                               : (win_recipe && win_emit_phase && win_ptr != nullptr)
+                                                   ? win_ptr->cursor
                                                    : this_buffer_out->token_row_n;
                     graph_rows = grid_rows;
                     // The node's input width. A stage that inherits its width

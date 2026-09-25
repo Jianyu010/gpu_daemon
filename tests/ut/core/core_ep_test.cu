@@ -58,11 +58,11 @@ void PutSlot(float* row, uint32_t slot, uint32_t expert, float weight, uint8_t p
 
 __global__ void RunCoreEpBodies(
     const float* carrier, const TokenId* carrier_token, DataBlock* carrier_block,
-    float* out_matrix, DestRoute* out_route, TokenId* out_token,
+    float* stage0, float* stage1, float* out_matrix, DestRoute* out_route, TokenId* out_token,
     ContribCount* out_contrib, float* return_out, DestRoute* return_out_route,
     TokenId* return_out_token, ContribCount* return_out_contrib,
     uint32_t* ep_counts, uint32_t* dest_rows,
-    const float* return_matrix, const DestRoute* return_route,
+    const float* return_matrix, DataBlock* return_block, const DestRoute* return_route,
     const TokenId* return_token, const ContribCount* return_contrib,
     float* combine_out, const DestRoute* emit_route, const TokenId* emit_token, float* emit_out,
     DestRoute* emit_route_out, TokenId* emit_token_out, uint32_t* result)
@@ -73,7 +73,7 @@ __global__ void RunCoreEpBodies(
     ctx.col_beg = 0u; ctx.col_end = kCarrierWidth;
     ctx.K = kCarrierWidth; ctx.N = kCarrierWidth;
     ctx.in_stride = kCarrierWidth; ctx.out_stride = kCarrierWidth;
-    ctx.in_[0] = carrier; ctx.input_block_[0] = carrier_block; ctx.out_ = out_matrix;
+    ctx.in_[0] = carrier; ctx.input_block_[0] = carrier_block; ctx.out_ = stage0;
     ctx.in_dtype = DType::F32; ctx.out_dtype = DType::F32;
     ctx.token_in_[0] = carrier_token;
     ctx.token_out_ = out_token;
@@ -93,8 +93,10 @@ __global__ void RunCoreEpBodies(
     bool ok = count != nullptr && prefix != nullptr && scatter != nullptr;
     if (ok) ok = count(ctx);
     __syncthreads();
+    ctx.in_[0] = stage0; ctx.out_ = stage1;
     if (ok) ok = prefix(ctx);
     __syncthreads();
+    ctx.in_[0] = stage1; ctx.out_ = out_matrix;
     if (ok) ok = scatter(ctx);
     __syncthreads();
     if (threadIdx.x == 0u) { result[0] = ok ? 1u : 0u; result[3] = dest_rows[0]; }
@@ -103,11 +105,12 @@ __global__ void RunCoreEpBodies(
     ctx.col_beg = 0u; ctx.col_end = kContributionWidth;
     ctx.K = kContributionWidth; ctx.N = kContributionWidth;
     ctx.in_stride = kContributionWidth; ctx.out_stride = kContributionWidth;
-    ctx.in_[0] = return_matrix; ctx.out_ = return_out;
+    ctx.in_[0] = return_matrix; ctx.out_ = stage0;
+    ctx.input_block_[0] = return_block;
     ctx.out_refs[0] = BlockRef{0u, POOL_WORK, 1u, 0u, kEpoch};
     ctx.route_in[0] = return_route;
     ctx.token_in_[0] = return_token; ctx.contrib_in_[0] = return_contrib;
-    ctx.out_ = return_out; ctx.route_out = return_out_route; ctx.token_out_ = return_out_token;
+    ctx.route_out = return_out_route; ctx.token_out_ = return_out_token;
     ctx.contrib_out_ = return_out_contrib; ctx.dest_rows = dest_rows;
     ctx.params.comm.flags = 1u;
     auto ret_count = WorkerBodyFor(tapid::ep::kCoreEpReturnCountOp);
@@ -116,8 +119,10 @@ __global__ void RunCoreEpBodies(
     ok = ret_count != nullptr && ret_prefix != nullptr && ret_scatter != nullptr;
     if (ok) ok = ret_count(ctx);
     __syncthreads();
+    ctx.in_[0] = stage0; ctx.out_ = stage1;
     if (ok) ok = ret_prefix(ctx);
     __syncthreads();
+    ctx.in_[0] = stage1; ctx.out_ = return_out;
     if (ok) ok = ret_scatter(ctx);
     __syncthreads();
     if (threadIdx.x == 0u) result[1] = ok ? 1u : 0u;
@@ -133,7 +138,7 @@ __global__ void RunCoreEpBodies(
     __syncthreads();
     if (threadIdx.x == 0u) result[2] = ok ? 1u : 0u;
 
-    ctx.row_beg = 0u; ctx.row_end = 2u;
+    ctx.row_beg = 0u; ctx.row_end = kReturnRows;
     ctx.col_beg = 0u; ctx.col_end = kHidden;
     ctx.K = kHidden; ctx.N = kHidden;
     ctx.in_stride = kHidden; ctx.out_stride = kHidden;
@@ -299,10 +304,13 @@ int main() {
     std::vector<DestRoute> h_return_route(kReturnRows);
     std::vector<TokenId> h_return_token(kReturnRows);
     std::vector<ContribCount> h_return_contrib(kReturnRows);
-    std::vector<DestRoute> h_emit_route(2u);
-    std::vector<TokenId> h_emit_token(2u);
-    for (uint32_t row = 0; row < 2u; ++row) {
-        h_emit_route[row] = DestRoute{row, BlockRef{}, row, 1u};
+    std::vector<DestRoute> h_emit_route(kReturnRows);
+    std::vector<TokenId> h_emit_token(kReturnRows);
+    for (uint32_t row = 0; row < kReturnRows; ++row) {
+        const bool selected_cohort = row >= 2u;
+        h_emit_route[row] = DestRoute{selected_cohort ? row - 2u : 0u,
+                                      BlockRef{}, row,
+                                      selected_cohort ? 1u : 0u};
         h_emit_token[row] = TokenId{900u + row, row, 2u};
     }
     for (uint32_t row = 0; row < kReturnRows; ++row) {
@@ -323,27 +331,30 @@ int main() {
     h_return_route[2].dest.device_id = 0u;
     h_return_route[3].dest.device_id = 0u;
 
-    float *d_carrier = nullptr, *d_out = nullptr, *d_return_out = nullptr, *d_return = nullptr, *d_combine = nullptr;
+    float *d_carrier = nullptr, *d_stage0 = nullptr, *d_stage1 = nullptr;
+    float *d_out = nullptr, *d_return_out = nullptr, *d_return = nullptr, *d_combine = nullptr;
     TokenId *d_carrier_token = nullptr, *d_out_token = nullptr, *d_return_token = nullptr, *d_return_out_token = nullptr, *d_emit_token = nullptr, *d_emit_token_out = nullptr;
     DestRoute *d_out_route = nullptr, *d_return_route = nullptr, *d_return_out_route = nullptr, *d_emit_route = nullptr, *d_emit_route_out = nullptr;
     ContribCount *d_out_contrib = nullptr, *d_return_contrib = nullptr, *d_return_out_contrib = nullptr;
     uint32_t *d_counts = nullptr, *d_dest_rows = nullptr, *d_result = nullptr;
-    DataBlock *d_blocks = nullptr, *d_carrier_block = nullptr;
+    DataBlock *d_blocks = nullptr, *d_carrier_block = nullptr, *d_return_block = nullptr;
     DataBlock **d_pool = nullptr;
     ExpertRouterMap *d_router_map = nullptr;
     CK(cudaMalloc(&d_carrier, h_carrier.size() * sizeof(float)));
+    CK(cudaMalloc(&d_stage0, kOutCapacity * kCarrierWidth * sizeof(float)));
+    CK(cudaMalloc(&d_stage1, kOutCapacity * kCarrierWidth * sizeof(float)));
     CK(cudaMalloc(&d_out, kOutCapacity * kCarrierWidth * sizeof(float)));
     CK(cudaMalloc(&d_return_out, kOutCapacity * kContributionWidth * sizeof(float)));
     CK(cudaMalloc(&d_return, h_return.size() * sizeof(float)));
-    CK(cudaMalloc(&d_combine, 2u * kHidden * sizeof(float)));
+    CK(cudaMalloc(&d_combine, kReturnRows * kHidden * sizeof(float)));
     float* d_emit_out = nullptr;
     CK(cudaMalloc(&d_emit_out, 2u * kHidden * sizeof(float)));
-    CK(cudaMalloc(&d_emit_route, 2u * sizeof(DestRoute)));
+    CK(cudaMalloc(&d_emit_route, kReturnRows * sizeof(DestRoute)));
     CK(cudaMalloc(&d_emit_route_out, 2u * sizeof(DestRoute)));
-    CK(cudaMalloc(&d_emit_token, 2u * sizeof(TokenId)));
+    CK(cudaMalloc(&d_emit_token, kReturnRows * sizeof(TokenId)));
     CK(cudaMalloc(&d_emit_token_out, 2u * sizeof(TokenId)));
-    CK(cudaMemcpy(d_emit_route, h_emit_route.data(), 2u * sizeof(DestRoute), cudaMemcpyHostToDevice));
-    CK(cudaMemcpy(d_emit_token, h_emit_token.data(), 2u * sizeof(TokenId), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_emit_route, h_emit_route.data(), h_emit_route.size() * sizeof(DestRoute), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_emit_token, h_emit_token.data(), h_emit_token.size() * sizeof(TokenId), cudaMemcpyHostToDevice));
     CK(cudaMalloc(&d_carrier_token, h_carrier_token.size() * sizeof(TokenId)));
     CK(cudaMalloc(&d_out_token, kOutCapacity * sizeof(TokenId)));
     CK(cudaMalloc(&d_return_token, h_return_token.size() * sizeof(TokenId)));
@@ -359,6 +370,7 @@ int main() {
     CK(cudaMalloc(&d_result, 5u * sizeof(uint32_t)));
     CK(cudaMalloc(&d_blocks, 2u * sizeof(DataBlock)));
     CK(cudaMalloc(&d_carrier_block, sizeof(DataBlock)));
+    CK(cudaMalloc(&d_return_block, sizeof(DataBlock)));
     CK(cudaMalloc(&d_pool, 2u * sizeof(DataBlock*)));
     CK(cudaMalloc(&d_router_map, sizeof(ExpertRouterMap)));
 
@@ -371,10 +383,16 @@ int main() {
     blocks[1].contrib_count = d_return_out_contrib; blocks[1].n_rows_meta = kOutCapacity;
     CK(cudaMemcpy(d_blocks, blocks, sizeof(blocks), cudaMemcpyHostToDevice));
     DataBlock carrier_block{};
+    carrier_block.matrix = d_carrier;
     carrier_block.routed_payload_cols = kPayloadCols;
     carrier_block.routed_slot_count = kSlots;
     carrier_block.token_col_n = kCarrierWidth;
     CK(cudaMemcpy(d_carrier_block, &carrier_block, sizeof(carrier_block), cudaMemcpyHostToDevice));
+    DataBlock return_block{};
+    return_block.matrix = d_return; return_block.dest_route = d_return_route;
+    return_block.token_id = d_return_token; return_block.contrib_count = d_return_contrib;
+    return_block.n_rows_meta = kReturnRows; return_block.token_col_cap = kContributionWidth;
+    CK(cudaMemcpy(d_return_block, &return_block, sizeof(return_block), cudaMemcpyHostToDevice));
     DataBlock* pool_ptrs[2] = {d_blocks, d_blocks + 1};
     CK(cudaMemcpy(d_pool, pool_ptrs, sizeof(pool_ptrs), cudaMemcpyHostToDevice));
     ExpertRouterMap router_map{};
@@ -395,8 +413,13 @@ int main() {
     CK(cudaMemcpy(d_return_contrib, h_return_contrib.data(), h_return_contrib.size() * sizeof(ContribCount), cudaMemcpyHostToDevice));
 
     CK(cudaMemset(d_out, 0, kOutCapacity * kCarrierWidth * sizeof(float)));
+    CK(cudaMemset(d_stage0, 0, kOutCapacity * kCarrierWidth * sizeof(float)));
+    CK(cudaMemset(d_stage1, 0, kOutCapacity * kCarrierWidth * sizeof(float)));
     CK(cudaMemset(d_return_out, 0, kOutCapacity * kContributionWidth * sizeof(float)));
-    CK(cudaMemset(d_combine, 0, 2u * kHidden * sizeof(float)));
+    CK(cudaMemset(d_combine, 0, kReturnRows * kHidden * sizeof(float)));
+    const float h_later_cohort[kHidden * 2u] = {3.0f, 2.0f, 1.0f, 4.0f};
+    CK(cudaMemcpy(d_combine + 2u * kHidden, h_later_cohort,
+                  sizeof(h_later_cohort), cudaMemcpyHostToDevice));
     CK(cudaMemset(d_out_route, 0, kOutCapacity * sizeof(DestRoute)));
     CK(cudaMemset(d_out_token, 0, kOutCapacity * sizeof(TokenId)));
     CK(cudaMemset(d_return_out_token, 0, kOutCapacity * sizeof(TokenId)));
@@ -405,10 +428,11 @@ int main() {
     CK(cudaMemset(d_dest_rows, 0, MAX_DEVICES * sizeof(uint32_t)));
     CK(cudaMemset(d_result, 0, 5u * sizeof(uint32_t)));
 
-    RunCoreEpBodies<<<1, 256>>>(d_carrier, d_carrier_token, d_carrier_block, d_out, d_out_route,
+    RunCoreEpBodies<<<1, 256>>>(d_carrier, d_carrier_token, d_carrier_block,
+        d_stage0, d_stage1, d_out, d_out_route,
         d_out_token, d_out_contrib, d_return_out, d_return_out_route,
         d_return_out_token, d_return_out_contrib, d_counts, d_dest_rows,
-        d_return, d_return_route, d_return_token, d_return_contrib, d_combine,
+        d_return, d_return_block, d_return_route, d_return_token, d_return_contrib, d_combine,
         d_emit_route, d_emit_token, d_emit_out, d_emit_route_out, d_emit_token_out, d_result);
     CK(cudaGetLastError()); CK(cudaDeviceSynchronize());
     uint32_t result[5]{};
@@ -478,19 +502,21 @@ int main() {
     float got_emit[2u * kHidden]{}; TokenId got_emit_token[2u]{};
     CK(cudaMemcpy(got_emit, d_emit_out, sizeof(got_emit), cudaMemcpyDeviceToHost));
     CK(cudaMemcpy(got_emit_token, d_emit_token_out, sizeof(got_emit_token), cudaMemcpyDeviceToHost));
-    Check("sequence emit compacts hidden payload and TokenId",
-          std::memcmp(got_emit, expected_combine, sizeof(got_emit)) == 0 &&
-          got_emit_token[0].seq_id == 900u && got_emit_token[1].seq_id == 901u);
+    const float expected_emit[2u * kHidden] = {3.0f, 2.0f, 1.0f, 4.0f};
+    Check("sequence emit scans a later cohort in the retained window",
+          std::memcmp(got_emit, expected_emit, sizeof(got_emit)) == 0 &&
+          got_emit_token[0].seq_id == 902u && got_emit_token[1].seq_id == 903u);
     if (!TestPeerEmit(config, d_carrier, d_carrier_token)) {
         std::printf("core_ep_test: peer probe setup failed\n");
         return 1;
     }
 
-    cudaFree(d_carrier); cudaFree(d_out); cudaFree(d_return_out); cudaFree(d_return); cudaFree(d_combine); cudaFree(d_emit_out);
+    cudaFree(d_carrier); cudaFree(d_stage0); cudaFree(d_stage1);
+    cudaFree(d_out); cudaFree(d_return_out); cudaFree(d_return); cudaFree(d_combine); cudaFree(d_emit_out);
     cudaFree(d_carrier_token); cudaFree(d_out_token); cudaFree(d_return_token); cudaFree(d_return_out_token); cudaFree(d_emit_token); cudaFree(d_emit_token_out);
     cudaFree(d_out_route); cudaFree(d_return_route); cudaFree(d_return_out_route); cudaFree(d_emit_route); cudaFree(d_emit_route_out); cudaFree(d_out_contrib); cudaFree(d_return_contrib); cudaFree(d_return_out_contrib);
     cudaFree(d_counts); cudaFree(d_dest_rows); cudaFree(d_result); cudaFree(d_blocks); cudaFree(d_carrier_block);
-    cudaFree(d_pool); cudaFree(d_router_map);
+    cudaFree(d_pool); cudaFree(d_router_map); cudaFree(d_return_block);
     std::printf("core_ep_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
