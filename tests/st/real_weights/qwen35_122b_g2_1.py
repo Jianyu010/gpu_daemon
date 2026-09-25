@@ -137,6 +137,35 @@ def collect_layer_references(artifact: dict) -> dict:
     return keep
 
 
+def _start_watchdog(session, period_ms: int):
+    """Periodically print the device debug dump while the session runs.
+
+    Triage aid for GPU gates: a wedged persistent kernel shows up as a fetch
+    that never returns, and the dump (buffer states, issuer status, worker
+    histogram, stalled scoreboard/list) is the only device-side evidence
+    available without a debugger. Returns None when disabled (period_ms <= 0).
+    """
+    if period_ms <= 0:
+        return None
+    import sys
+    import threading
+
+    started = time.monotonic()
+    stop = threading.Event()
+
+    def _loop():
+        while not stop.wait(period_ms / 1000.0):
+            try:
+                print(f"[watchdog +{time.monotonic() - started:.0f}s]", flush=True)
+                session.debug_dump(0)
+                sys.stdout.flush()
+            except Exception as exc:  # noqa: BLE001 - never kill the gate
+                print(f"[watchdog error] {exc}", flush=True)
+
+    threading.Thread(target=_loop, daemon=True).start()
+    return stop
+
+
 def _n_parameters(raw: Mapping[str, object]) -> int:
     return sum(getattr(t, "numel", lambda: 0)() for t in raw.values())
 
@@ -230,14 +259,21 @@ def run(args) -> dict:
             artifact = load_reference_artifact(reference_dir, entry)
             references[length] = collect_layer_references(artifact)
             del artifact
+        print(f"[runner] references loaded for {token_lengths}", flush=True)
+
+        watchdog = _start_watchdog(session, args.watchdog_ms)
 
         def _submit_fetch(request_id, embedding, tokens):
+            print(f"[runner] submit rid={request_id:#x} tokens={tokens}",
+                  flush=True)
             session.submit(
                 request_id, embedding, tokens, moe_loader.HIDDEN, dtype=DTYPE_F32
             )
             values, rows, cols = session.fetch(
                 request_id, tokens * moe_loader.HIDDEN, timeout_ms=args.timeout_ms
             )
+            print(f"[runner] fetched rid={request_id:#x} rows={rows} cols={cols}",
+                  flush=True)
             if (rows, cols) != (tokens, moe_loader.HIDDEN):
                 raise RuntimeError(
                     f"{tokens} tokens returned {rows}x{cols}, expected "
@@ -247,6 +283,7 @@ def run(args) -> dict:
                 .reshape(tokens, moe_loader.HIDDEN).contiguous()
 
         # ---- phase 1: full pipeline, final hidden vs golden (primary gate) ----
+        print("[runner] phase 1: full pipeline final-hidden gate", flush=True)
         for length in token_lengths:
             reference = references[length]
             embedding = reference["embed_out"]
@@ -291,6 +328,8 @@ def run(args) -> dict:
         layer_reports = {str(length): {} for length in token_lengths}
         for layer in range(moe_loader.NUM_LAYERS):
             for stop in ("mixer", "moe"):
+                print(f"[runner] phase 2: prefix layer={layer} stop={stop}",
+                      flush=True)
                 prefix = moe_loader.ep_pipeline(
                     abi, through_layer=layer, stop=stop)
                 session.load_program(
@@ -363,6 +402,9 @@ def parse_args(argv=None):
     parser.add_argument("--atol", type=float, default=0.01)
     parser.add_argument("--rtol", type=float, default=0.01)
     parser.add_argument("--timeout-ms", type=int, default=7_200_000)
+    parser.add_argument("--watchdog-ms", type=int, default=0,
+                        help="print a device debug dump every N ms while the "
+                             "session runs (triage aid; 0 disables)")
     parser.add_argument("--check-only", action="store_true",
                         help="load weights and verify reference mapping without a CUDA run")
     args = parser.parse_args(argv)
