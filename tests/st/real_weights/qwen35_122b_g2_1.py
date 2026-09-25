@@ -24,11 +24,26 @@ tensors (pre_norm_out, router_*, expert_out, recombine_out) are internal to
 stages/carriers and need a core readback feature; see `layer_reference_keys`.
 
 Run (queued, never `gpu reserve`):
-    gpu run --gpus 1 --wait --timeout 90m -- \\
-      python3 tests/st/real_weights/qwen35_122b_g2_1.py \\
-        --checkpoint /data/models/Qwen3.5-122B-A10B \\
-        --reference-dir /data/ljy/g2_1/qwen35-122b-4layer-reference-20260925 \\
-        --lib /data/ljy/worktrees/mc-ep/build/libtapid_py.so --gpu 0
+    gpu run --gpus 1 --wait 30m --timeout 90m -- \
+      python3 tests/st/real_weights/qwen35_122b_g2_1.py \
+        --checkpoint /data/models/Qwen3.5-122B-A10B \
+        --reference-dir /data/ljy/g2_1/qwen35-122b-4layer-reference-20260925 \
+        --lib /data/ljy/worktrees/mc-ep/build/libtapid_py.so --gpu 0 \
+        --work-slabs 9
+
+Pool configuration (gate-harness config, not a scheduler change): the
+core_ep_combine emit reserves ``reserve_peak`` work slabs while its combine
+window still retains the sink slab, so the pyshim's default 4-slab pool
+cannot admit the 4-slab emit (observed as ``budget starve pc=5 want=4
+free=3``). This runner keeps exactly one request in flight — every submit is
+followed by its fetch before the next submit — so it deploys
+``Deployment(inflight_quota=1)`` and opens the session with
+``work_slabs=9`` (the full-gate build config, SETFLAGS_wheel/full
+``TAPID_TEST_WORK_SLABS=9``, under MAX_WORK_SLABS_CAP=16). Together these
+make the load-time plan check (issue #187 I1) enforce
+``inflight_quota * reserve_peak + MAX_COMBINE_WINDOWS <= work_slabs`` —
+1*4 + 2 <= 9 for this fixture — instead of silently running an
+over-subscribed pool.
 """
 
 from __future__ import annotations
@@ -205,6 +220,8 @@ def run(args) -> dict:
         "activation_dtype": "float32",
         "weights_dtype": "bfloat16",
         "single_card_self_lane": True,
+        "work_slabs": args.work_slabs,
+        "inflight_quota": 1,
         "tolerance": {"atol": args.atol, "rtol": args.rtol},
         "results": {},
     }
@@ -250,11 +267,17 @@ def run(args) -> dict:
     report["pipeline_node_kinds"] = list(pipeline.kinds)
 
     session_started = time.monotonic()
-    with Session([args.gpu], synthetic_experts=False, abi=abi) as session:
+    # One request in flight (see module docstring): declare it in the plan so
+    # the I1 load-time check sizes the pool against the real demand
+    # (quota * reserve_peak + MAX_COMBINE_WINDOWS <= work_slabs), instead of
+    # the legacy inflight_quota=0 that skips pool-sufficiency validation.
+    deployment = Deployment(inflight_quota=1)
+    with Session([args.gpu], synthetic_experts=False, abi=abi,
+                 work_slabs=args.work_slabs) as session:
         session.load_model(
             pipeline,
             lambda _deployment: loaded,
-            deployment=Deployment(),
+            deployment=deployment,
             timeout_ms=args.timeout_ms,
         )
 
@@ -340,7 +363,7 @@ def run(args) -> dict:
                 prefix = moe_loader.ep_pipeline(
                     abi, through_layer=layer, stop=stop)
                 session.load_program(
-                    prefix.payload(), Deployment(), timeout_ms=args.timeout_ms
+                    prefix.payload(), deployment, timeout_ms=args.timeout_ms
                 )
                 for length in token_lengths:
                     reference = references[length]
@@ -412,6 +435,11 @@ def parse_args(argv=None):
     parser.add_argument("--watchdog-ms", type=int, default=0,
                         help="print a device debug dump every N ms while the "
                              "session runs (triage aid; 0 disables)")
+    parser.add_argument("--work-slabs", type=int, default=9,
+                        help="runtime work-slab pool size for the session "
+                             "(default 9 = the full-gate build config; must "
+                             "satisfy quota*reserve_peak+MAX_COMBINE_WINDOWS "
+                             "or load-time validation rejects the plan)")
     parser.add_argument("--check-only", action="store_true",
                         help="load weights and verify reference mapping without a CUDA run")
     args = parser.parse_args(argv)
