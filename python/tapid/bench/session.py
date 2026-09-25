@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import ctypes
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
 from .abi import (
@@ -113,6 +113,22 @@ class ExpertWeightBinding:
     expert_id: int
     gate_up: object
     down: object
+
+
+@dataclass(frozen=True)
+class LoadedModel:
+    """The weight bundle(s) a model loader returns to ``Session.load_model``.
+
+    ``dense`` maps a logical device id to its host-array DenseWeight sequence;
+    ``experts`` maps a logical device id to its borrowed-CUDA ExpertWeightBinding
+    sequence (MoE models). A logical id may appear in one mapping only, both, or
+    neither. Every dense binding and every expert binding is installed before
+    ``load_program`` publishes the pipeline, so a program is never installed
+    with only a subset of its weights bound.
+    """
+
+    dense: Mapping[int, Sequence[DenseWeight]] = field(default_factory=dict)
+    experts: Mapping[int, Sequence[ExpertWeightBinding]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -435,24 +451,46 @@ class Session:
                    timeout_ms: int = 10000) -> "Session":
         """Load a model end-to-end: shard+load weights, bind, install program+plan.
 
-        `loader(deployment)` returns either a legacy single-device weight sequence
-        or `{logical_device_id: weight_sequence}` for a multi-device deployment.
-        The pipeline is a
-        `Pipeline` (or payload); its terminal/marks flow through load_program.
+        `loader(deployment)` returns a `LoadedModel` (dense and/or expert bundles
+        per logical device) or one of the legacy shapes: a single-device dense
+        weight sequence, or `{logical_device_id: dense_sequence}` for a
+        multi-device deployment. The pipeline is a `Pipeline` (or payload); its
+        terminal/marks flow through load_program.
+
+        Ordering (issue #188): every dense and expert bind succeeds before
+        `load_program` installs the pipeline, so the program is only published
+        once all of its devices' weights are bound.
         """
         self._require_open()
         deployment = deployment or Deployment()
-        weights = loader(deployment)
-        if isinstance(weights, Mapping):
-            for logical_id, bundle in sorted(weights.items()):
-                if bundle:
-                    self.bind_weights_from_host(logical_id, bundle,
-                                                timeout_ms=timeout_ms)
-        elif weights:
-            self.bind_weights_from_host(0, weights, timeout_ms=timeout_ms)
+        dense_bundles, expert_bundles = self._normalize_load_result(loader(deployment))
+        for logical_id in sorted(set(dense_bundles) | set(expert_bundles)):
+            bundle = dense_bundles.get(logical_id)
+            if bundle:
+                self.bind_weights_from_host(logical_id, bundle, timeout_ms=timeout_ms)
+            bindings = expert_bundles.get(logical_id)
+            if bindings:
+                self.bind_expert_weights(logical_id, bindings, timeout_ms=timeout_ms)
         payload = pipeline.payload() if hasattr(pipeline, "payload") else pipeline
         self.load_program(payload, deployment, timeout_ms=timeout_ms)
         return self
+
+    @staticmethod
+    def _normalize_load_result(loaded):
+        """Normalize a loader result into (dense_bundles, expert_bundles) dicts.
+
+        A `LoadedModel` is used verbatim. A `Mapping` is the legacy dense-bundle
+        form (`{logical_id: [DenseWeight ...]}`); any other non-empty sequence is
+        the legacy single-device dense form (device 0).
+        """
+        if isinstance(loaded, LoadedModel):
+            return {k: list(v) for k, v in loaded.dense.items()}, \
+                   {k: list(v) for k, v in loaded.experts.items()}
+        if loaded is None:
+            return {}, {}
+        if isinstance(loaded, Mapping):
+            return {k: list(v) for k, v in loaded.items() if v}, {}
+        return {0: list(loaded)}, {}
 
     # ---- data ----
 

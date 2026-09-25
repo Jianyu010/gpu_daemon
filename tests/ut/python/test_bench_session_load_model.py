@@ -1,4 +1,10 @@
-from tapid.bench.session import Deployment, Session
+from tapid.bench.session import (
+    Deployment,
+    DenseWeight,
+    ExpertWeightBinding,
+    LoadedModel,
+    Session,
+)
 
 
 class _Pipeline:
@@ -32,4 +38,41 @@ def test_load_model_keeps_legacy_single_bundle_contract():
     session, bound, loaded = _session_probe()
     session.load_model(_Pipeline(), lambda dep: ["single"], timeout_ms=42)
     assert bound == [(0, ["single"], 42)]
+    assert loaded[0][0] == b"program"
+
+
+def _session_probe_with_experts():
+    session = object.__new__(Session)
+    dense_bound = []
+    expert_bound = []
+    loaded = []
+    session._require_open = lambda: None
+    session.bind_weights_from_host = lambda dev, weights, timeout_ms: dense_bound.append(
+        (dev, weights, timeout_ms))
+    session.bind_expert_weights = lambda dev, bindings, timeout_ms: expert_bound.append(
+        (dev, bindings, timeout_ms))
+    session.load_program = lambda payload, deployment, timeout_ms: loaded.append(
+        (payload, deployment, timeout_ms))
+    return session, dense_bound, expert_bound, loaded
+
+
+def test_load_model_binds_dense_and_expert_bundles_before_program_install():
+    session, dense, experts, loaded = _session_probe_with_experts()
+    deployment = Deployment(tp_degree=1)
+    dense_weights = [DenseWeight(layer_idx=0, role=0, data=[1.0])]
+    expert_weights = [ExpertWeightBinding(layer=0, expert_id=0,
+                                          gate_up="g0", down="d0")]
+    result = LoadedModel(dense={0: dense_weights}, experts={0: expert_weights})
+    session.load_model(_Pipeline(), lambda dep: result, deployment, 42)
+    assert dense == [(0, dense_weights, 42)]
+    assert experts == [(0, expert_weights, 42)]
+    assert loaded == [(b"program", deployment, 42)]
+
+
+def test_load_model_orders_binds_before_program_install():
+    session, dense, experts, loaded = _session_probe_with_experts()
+    result = LoadedModel(experts={1: [ExpertWeightBinding(0, 0, "g", "d")]})
+    session.load_model(_Pipeline(), lambda dep: result, timeout_ms=7)
+    assert dense == []
+    assert experts == [(1, [ExpertWeightBinding(0, 0, "g", "d")], 7)]
     assert loaded[0][0] == b"program"
