@@ -77,6 +77,36 @@ Run and record:
 
 EP8 and TP×EP belong to Stage 3 and need a separate placement spec after these gates. Do not expand scope to them while G2.1–G2.7 are open.
 
+## Resume checkpoint — 2026-09-25 (post-d98b8c5 continuation)
+
+This file is the authoritative continuation record. The line above was the previous dispatch; the work since `d98b8c5` is now pushed through `fd02d48` (`origin/codex/issue188-ep`). **Do not restart completed work.**
+
+Done and pushed in this continuation (all on `origin/codex/issue188-ep`):
+
+- `13a1ec7` — the four-layer `qwen3_5_122b_moe.loader` + memory-safe unit test. `tests/ut/python` (minus `real_weights`) 169 passed / 8 skipped on hp-laptop (torch 2.14 CPU, no transformers). Loader `--check-only`/shape check against the real checkpoint passes: 71 raw tensors, 44 dense, 1028 expert pairs, 10,811,662,592 params.
+- `f98ae05` — `ComputeExpertPlacement` (pure host helper in `buffer_types.cuh`) + `expert_placement_test` covering the layer-agnostic consistency rule, shared-256 self-lane, old-column reset, and peer-column preservation. gpu_node gate `5 passed, 0 failed` (host-only, no GPU).
+- `fd02d48` — `tests/st/real_weights/qwen35_122b_g2_1.py` G2.1 runner (final-hidden golden compare + `--check-only`).
+
+Previously pushed (already in this branch, worth one sentence each before this shift): `08136bf` (mixer TU linking), `538d052` (router-map publish on bind), `d98b8c5` (load-model dense+expert bundles). All are reflected in the EP plan progress table.
+
+### Remaining to *complete* G2.1 (the only open gate before G2.2–G2.7)
+
+1. **Rebuild the Qwen3.5 pyshim** (stale: `buffer_types.cuh` changed). A detached `ARCH=sm_89 make -j32 tapid-pyshim MODEL=qwen3_5_122b_moe` is already queued on gpu_node under `/data/ljy/g2_1/build_pyshim_*.log`; verify it linked `/data/ljy/worktrees/mc-ep/build/libtapid_py.so` before running. If it did not finish, rerun the same command in the gpu_node worktree (compile-only, no GPU allocation).
+2. **Run the GPU golden pass** — never `gpu reserve`:
+   ```
+   ssh gpu_node 'cd /data/ljy/worktrees/mc-ep && PYTHONPATH=python \
+     gpu run --gpus 1 --wait --timeout 90m -- \
+       python3 tests/st/real_weights/qwen35_122b_g2_1.py \
+         --checkpoint /data/models/Qwen3.5-122B-A10B \
+         --reference-dir /data/ljy/g2_1/qwen35-122b-4layer-reference-20260925 \
+         --lib /data/ljy/worktrees/mc-ep/build/libtapid_py.so --gpu 0'
+   ```
+   Preserve the full `gpu run` command, queue/job id, commit SHA, and the report JSON/log path (`/data/ljy/g2_1/...`) in the EP plan.
+3. **Per-layer dump compare is still unwired.** The current runner only compares the final hidden state; the standard `submit`/`fetch` path does not surface the `layer.N.*` intermediates the reference captured. Wire a layer-dump readback (or a prefix-steps variant of the EP pipeline) before claiming the "per-layer" half of G2.1. Do **not** mark G2.1 complete on final-hidden alone.
+4. De-risk before/while running: expert tensors are ~19 GB BF16 moved to GPU by `build_expert_bindings`; the four-layer table needs 1,028 of 4,096 slots (fits). 1024 tokens × 10 contributions = 10,240 rows = `kMaxTokens` exactly — do not exceed.
+
+Once G2.1 passes, continue G2.2–G2.7 strictly in roadmap order; do not start TP×EP / EP8 (Stage 3) before their separate spec.
+
 ## Evidence and commit hygiene
 
 - Keep code changes and progress-record changes in separate conventional commits; include the WHY in code commit bodies and append one dated row to each branch's plan after each verified step.
