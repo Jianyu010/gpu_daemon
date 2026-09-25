@@ -393,6 +393,16 @@ __device__ void PersistentCore(uint32_t worker_id)
 #endif
         if (!all_job_done) {
             if (t.linear_id == 0) {
+                printf("[gpu%u worker%u] job body failed: func=%u stage=%u "
+                       "job_id=%u rect=[%u,%u)x[%u,%u) in_stride=%u "
+                       "out_stride=%u active_cols=%u inner=%u\n",
+                       d_config.self_device_id, worker_id,
+                       (uint32_t)s_j.func_type, (uint32_t)s_j.stage_idx,
+                       (uint32_t)s_j.job_id,
+                       (uint32_t)s_j.output_row_beg, (uint32_t)s_j.output_row_end,
+                       (uint32_t)s_j.output_col_beg, (uint32_t)s_j.output_col_end,
+                       (uint32_t)s_j.input_stride, (uint32_t)s_j.output_stride,
+                       (uint32_t)s_j.active_cols, (uint32_t)s_j.inner_dim);
                 (*d_config.wsb)[worker_id].status.store(W_ERROR, cuda::memory_order_release);
                 (*d_config.wsb)[worker_id].return_code.store(W_FAILED_TO_FINISH_A_JOB, cuda::memory_order_release);
                 s_j.sb->active_workers[worker_id] = 0;
