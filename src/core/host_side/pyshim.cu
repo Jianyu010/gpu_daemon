@@ -98,6 +98,25 @@ static_assert(sizeof(TapidDenseWeightSpecV2) == 48u, "DenseWeight v2 ABI changed
 static_assert(offsetof(TapidDenseWeightSpecV2, dtype) == sizeof(TapidDenseWeightSpec),
               "DenseWeight v2 must append to the v1 prefix");
 
+// New expert-weight binding record. Existing C ABI entries and records remain
+// untouched; fields have fixed-width indices/dtype and naturally aligned pointers.
+struct TapidExpertWeightSpec {
+    uint32_t    layer;
+    uint32_t    expert_id;
+    const void* gate_up;
+    const void* down;
+    uint32_t    dtype;
+    uint32_t    reserved;
+};
+
+static_assert(sizeof(TapidExpertWeightSpec) == 32u, "ExpertWeight ABI changed");
+static_assert(offsetof(TapidExpertWeightSpec, gate_up) == 8u,
+              "ExpertWeight gate_up offset changed");
+static_assert(offsetof(TapidExpertWeightSpec, down) == 16u,
+              "ExpertWeight down offset changed");
+static_assert(offsetof(TapidExpertWeightSpec, dtype) == 24u,
+              "ExpertWeight dtype offset changed");
+
 inline bool DenseSpecDType(const TapidDenseWeightSpec&, DType& out)
 {
     out = DType::F32;
@@ -211,6 +230,7 @@ int tapid_abi_sizes(uint32_t* out, size_t n)
         (uint32_t)MAX_WORK_SLABS_CAP,            // 21
         (uint32_t)MAX_RECV_RING_DEPTH_CAP,       // 22
         (uint32_t)sizeof(tapid::ps::ParallelPlan), // 23
+        (uint32_t)sizeof(TapidExpertWeightSpec), // 24 (append-only)
     };
     const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
     if (out == nullptr) return count;          // query the count with a null buffer
@@ -358,6 +378,80 @@ int tapid_bind_expert_pool(TapidSession* s, int logical_id, void* base,
         if (!ok) {
             SetError("BindExpertPool refused: bad logical id, an expert id >= MAX_EXPERT_ID, "
                      "or admission did not drain within the timeout — nothing was bound");
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// Bind a complete per-device table of borrowed CUDA expert pointers. The
+// local table is validated in full before HostScheduler can publish any change.
+int tapid_bind_expert_weights(TapidSession* s, int logical_id,
+                              const TapidExpertWeightSpec* specs,
+                              uint32_t n, uint32_t timeout_ms)
+{
+    try {
+        if (s == nullptr || specs == nullptr || n == 0u ||
+            logical_id < 0 || logical_id >= (int)s->n_devices) {
+            SetError("tapid_bind_expert_weights: invalid session/specs/count/logical device");
+            return TAPID_ERR_ARG;
+        }
+        if (n > (uint32_t)MAX_LOCAL_EXPERT_SLOTS) {
+            SetError("tapid_bind_expert_weights: binding count exceeds MAX_LOCAL_EXPERT_SLOTS");
+            return TAPID_ERR_ARG;
+        }
+
+        ExpertWeightTable table{};
+        for (uint32_t layer = 0u; layer < (uint32_t)MAX_LAYERS; layer++) {
+            for (uint32_t expert = 0u; expert <= (uint32_t)MAX_EXPERTS_PER_LAYER; expert++) {
+                table.local_slot[layer][expert] = EXPERT_SLOT_UNBOUND;
+            }
+        }
+
+        uint32_t slot = 0u;
+        for (uint32_t i = 0u; i < n; i++) {
+            const TapidExpertWeightSpec& in = specs[i];
+            if (in.layer >= (uint32_t)MAX_LAYERS ||
+                in.expert_id > (uint32_t)MAX_EXPERTS_PER_LAYER) {
+                SetError("tapid_bind_expert_weights: layer or expert_id out of range");
+                return TAPID_ERR_ARG;
+            }
+            if (in.gate_up == nullptr || in.down == nullptr) {
+                SetError("tapid_bind_expert_weights: gate_up/down pointer is null");
+                return TAPID_ERR_ARG;
+            }
+            if (in.dtype != (uint32_t)DType::F32 &&
+                in.dtype != (uint32_t)DType::BF16) {
+                SetError("tapid_bind_expert_weights: dtype must be F32 or BF16");
+                return TAPID_ERR_ARG;
+            }
+            if (in.reserved != 0u) {
+                SetError("tapid_bind_expert_weights: reserved field must be zero");
+                return TAPID_ERR_ARG;
+            }
+            if (table.local_slot[in.layer][in.expert_id] != EXPERT_SLOT_UNBOUND) {
+                SetError("tapid_bind_expert_weights: duplicate (layer, expert_id) key");
+                return TAPID_ERR_ARG;
+            }
+            if (slot >= (uint32_t)MAX_LOCAL_EXPERT_SLOTS) {
+                SetError("tapid_bind_expert_weights: exceeds MAX_LOCAL_EXPERT_SLOTS");
+                return TAPID_ERR_ARG;
+            }
+            table.local_slot[in.layer][in.expert_id] = (uint16_t)slot;
+            table.entry[slot++] = ExpertWeightEntry{
+                (uint64_t)(uintptr_t)in.gate_up,
+                (uint64_t)(uintptr_t)in.down,
+                (DType)in.dtype};
+        }
+
+        const bool ok = s->sched.BindExpertWeights(
+            logical_id, table, std::chrono::milliseconds(timeout_ms));
+        if (!ok) {
+            SetError("BindExpertWeights refused: invalid logical device or admission did not drain");
             return TAPID_ERR_REFUSED;
         }
         ClearError();

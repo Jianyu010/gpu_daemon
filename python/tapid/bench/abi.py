@@ -45,7 +45,8 @@ from pathlib import Path
     MAX_WORK_SLABS_CAP,
     MAX_RECV_RING_DEPTH_CAP,
     SZ_PARALLEL_PLAN,
-) = range(24)
+    SZ_EXPERT_WEIGHT_SPEC,
+) = range(25)
 
 SECTION_REPEAT = 1
 SECTION_FLAT = 2
@@ -126,6 +127,19 @@ class DenseWeightSpecV2(ctypes.Structure):
         ("dtype", ctypes.c_uint16),
         ("reserved0", ctypes.c_uint16),
         ("reserved1", ctypes.c_uint32),
+    ]
+
+
+class ExpertWeightSpec(ctypes.Structure):
+    """Append-only record passed to tapid_bind_expert_weights()."""
+
+    _fields_ = [
+        ("layer", ctypes.c_uint32),
+        ("expert_id", ctypes.c_uint32),
+        ("gate_up", ctypes.c_void_p),
+        ("down", ctypes.c_void_p),
+        ("dtype", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32),
     ]
 
 
@@ -273,6 +287,13 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
     ]
     lib.tapid_bind_expert_pool.restype = ctypes.c_int
+
+    if hasattr(lib, "tapid_bind_expert_weights"):
+        lib.tapid_bind_expert_weights.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ExpertWeightSpec),
+            ctypes.c_uint32, ctypes.c_uint32,
+        ]
+        lib.tapid_bind_expert_weights.restype = ctypes.c_int
 
     lib.tapid_expert_pool_bound.argtypes = [ctypes.c_void_p]
     lib.tapid_expert_pool_bound.restype = ctypes.c_int
@@ -428,6 +449,15 @@ class Abi:
             if got != want:
                 raise TapidError(
                     f"ABI mismatch on {name}: python ctypes says {got} bytes, "
+                    f"{self.path.name} was compiled with {want}. "
+                    f"config.cuh changed under this mirror — update abi.py."
+                )
+        if len(self.values) > SZ_EXPERT_WEIGHT_SPEC:
+            got = ctypes.sizeof(ExpertWeightSpec)
+            want = self.values[SZ_EXPERT_WEIGHT_SPEC]
+            if got != want:
+                raise TapidError(
+                    f"ABI mismatch on ExpertWeightSpec: python ctypes says {got} bytes, "
                     f"{self.path.name} was compiled with {want}. "
                     f"config.cuh changed under this mirror — update abi.py."
                 )

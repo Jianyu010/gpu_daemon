@@ -19,6 +19,7 @@ from typing import Iterable, Sequence
 from .abi import (
     Abi,
     DenseWeightSpecV2,
+    ExpertWeightSpec,
     TapidError,
     DTYPE_F32,
     DTYPE_BF16,
@@ -102,6 +103,16 @@ class DenseWeight:
     data: object
     shard_id: int = 0
     dtype: int | None = None
+
+
+@dataclass(frozen=True)
+class ExpertWeightBinding:
+    """One borrowed CUDA expert weight pair, keyed by layer and expert id."""
+
+    layer: int
+    expert_id: int
+    gate_up: object
+    down: object
 
 
 @dataclass(frozen=True)
@@ -246,6 +257,84 @@ class Session:
             self._handle, logical_id, ctypes.c_void_p(addr),
             _u32_array(ids), _u32_array(offsets_elems), len(ids),
             dtype, timeout_ms))
+        return self
+
+    def bind_expert_weights(self, logical_id: int,
+                            bindings: Sequence[ExpertWeightBinding],
+                            timeout_ms: int = 5000) -> "Session":
+        """Bind borrowed, contiguous CUDA gate/up and down tensors to one device.
+
+        Each binding supplies one ``(layer, expert_id)`` key. ``expert_id`` may
+        equal 256 for the shared expert. Both tensors must use the same F32 or
+        BF16 storage and live on the physical GPU selected by ``logical_id``.
+        Successful bindings are retained until the session closes because the
+        device-side table borrows their pointers.
+        """
+        self._require_open()
+        if not isinstance(logical_id, int) or not 0 <= logical_id < len(self.gpu_ids):
+            raise TapidError(f"bind_expert_weights logical_id out of range: {logical_id}")
+        if not bindings:
+            raise TapidError("bind_expert_weights needs at least one binding")
+
+        specs = (ExpertWeightSpec * len(bindings))()
+        keepalive = []
+        keys = set()
+        for i, binding in enumerate(bindings):
+            for name, value in (("layer", binding.layer), ("expert_id", binding.expert_id)):
+                if not isinstance(value, int) or not 0 <= value <= 0xFFFFFFFF:
+                    raise TapidError(f"bind_expert_weights {name} out of uint32 range: {value}")
+            key = (binding.layer, binding.expert_id)
+            if key in keys:
+                raise TapidError(
+                    f"bind_expert_weights has duplicate (layer, expert_id) key {key}"
+                )
+            keys.add(key)
+
+            gate_up, down = binding.gate_up, binding.down
+            if not all(hasattr(t, "is_cuda") and t.is_cuda for t in (gate_up, down)):
+                raise TapidError("bind_expert_weights needs CUDA tensors")
+            if not all(hasattr(t, "is_contiguous") and t.is_contiguous()
+                       for t in (gate_up, down)):
+                raise TapidError("bind_expert_weights tensors must be contiguous")
+            dtype_codes = {"torch.float32": DTYPE_F32,
+                           "torch.bfloat16": DTYPE_BF16}
+            gate_dtype = dtype_codes.get(str(gate_up.dtype))
+            down_dtype = dtype_codes.get(str(down.dtype))
+            if gate_dtype is None or down_dtype is None:
+                raise TapidError(
+                    "bind_expert_weights tensors must use float32 or bfloat16 storage"
+                )
+            if gate_dtype != down_dtype:
+                raise TapidError("bind_expert_weights tensors must have the same dtype")
+            if gate_up.device != down.device:
+                raise TapidError("bind_expert_weights tensors must use the same CUDA device")
+            expected_gpu = self.gpu_ids[logical_id]
+            if (getattr(gate_up.device, "type", None) != "cuda" or
+                    getattr(gate_up.device, "index", None) != expected_gpu):
+                raise TapidError(
+                    f"bind_expert_weights tensors must use the logical device GPU {expected_gpu}"
+                )
+            gate_ptr, down_ptr = int(gate_up.data_ptr()), int(down.data_ptr())
+            if gate_ptr == 0 or down_ptr == 0:
+                raise TapidError("bind_expert_weights tensor data pointers must be non-null")
+
+            spec = specs[i]
+            spec.layer = binding.layer
+            spec.expert_id = binding.expert_id
+            spec.gate_up = ctypes.c_void_p(gate_ptr)
+            spec.down = ctypes.c_void_p(down_ptr)
+            spec.dtype = gate_dtype
+            spec.reserved = 0
+            keepalive.extend((gate_up, down))
+
+        if not hasattr(self._lib, "tapid_bind_expert_weights"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_bind_expert_weights; rebuild the shim"
+            )
+        rc = self._lib.tapid_bind_expert_weights(
+            self._handle, logical_id, specs, len(bindings), timeout_ms)
+        self._check(rc)
+        self._bound_keepalive.extend(keepalive)
         return self
 
     @property
