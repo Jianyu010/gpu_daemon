@@ -119,6 +119,35 @@ __host__ __device__ constexpr RuntimeStageShape ResolveStageShape(
     out.tile_cols = choice.tile_cols;
     out.jobs_per_row_tile = CeilDivU32(cols, out.tile_cols);
 
+    // A segment-rows stage buckets its row tiles into at most kListGroupCap
+    // completion lists no matter how many expert segments a batch routes to, so
+    // the ordinary-rectangle fallback below (whose lists_used == row_tiles) must
+    // never place ITS kListGroupCap bound on it. Load-time templating has no
+    // per-batch route sidecar: it validates the WORST-CASE job count a valid
+    // contiguous segment partition can produce — every segment length-1 except
+    // one bulk segment, capped at kMaxExpertSegments. The issue-time path
+    // re-resolves this shape with the real segment view, so the shape returned
+    // here is validation-only (the load-time template stores no per-tile lists).
+    if (choice.segment_rows &&
+        (row_segments.data == nullptr || row_segments.count == 0u)) {
+        const uint64_t worst_tiles =
+            rows > kMaxExpertSegments
+                ? (uint64_t)(kMaxExpertSegments - 1u) +
+                      CeilDivU32(rows - (kMaxExpertSegments - 1u),
+                                 out.tile_rows)
+                : rows;
+        const uint64_t total = worst_tiles * out.jobs_per_row_tile;
+        if (total == 0u || total > UINT16_MAX ||
+            total > (uint64_t)MAX_JOBS_PER_STAGE) {
+            return RuntimeStageShape{};
+        }
+        out.row_tiles = (uint32_t)worst_tiles;
+        out.total_jobs = (uint32_t)total;
+        out.lists_used = 1u;
+        out.valid = true;
+        return out;
+    }
+
     // Load-time graph validation has no per-batch route sidecar. It validates
     // the ordinary rectangle there; runtime issue supplies the segment view.
     if (choice.segment_rows && row_segments.data != nullptr &&
