@@ -105,6 +105,17 @@ Previously pushed (already in this branch, worth one sentence each before this s
 3. **Per-layer dump compare is still unwired.** The current runner only compares the final hidden state; the standard `submit`/`fetch` path does not surface the `layer.N.*` intermediates the reference captured. Wire a layer-dump readback (or a prefix-steps variant of the EP pipeline) before claiming the "per-layer" half of G2.1. Do **not** mark G2.1 complete on final-hidden alone.
 4. De-risk before/while running: expert tensors are ~19 GB BF16 moved to GPU by `build_expert_bindings`; the four-layer table needs 1,028 of 4,096 slots (fits). 1024 tokens × 10 contributions = 10,240 rows = `kMaxTokens` exactly — do not exceed.
 
+### Live GPU attempt (first E2E, evidence)
+
+The pyshim was rebuilt for `MODEL=qwen3_5_122b_moe` (all 11 mixer TUs + core host TUs linked; `build/libtapid_py.so`, 10.2 MB, 23:49) and the SOP registry resolves the full pipeline (19 SOPs; `ep_pipeline` → kinds `[85,80,81,86,80,81,87]`, 13 steps). A queued `gpu run --gpus 1` on GPU `[7]` loaded the checkpoint/`Session.load_model` correctly (dense+expert bind, launch, `DeviceConfig` upload) but `load_program` rejected the program:
+
+```
+[Host] set_program: program cannot be templated (graph build status 16) — rejected
+ERROR: load_program rejected — program invalid for the plan, or the plan's launch pools are too small
+```
+
+`graph build status 16` = `GraphBuildStatus::InvalidTileChoice` (`include/core/host_side/graph_builder.cuh`): a stage's tiling strategy rejected its tile choice for the fixture shape at load-time templating (before any token is submitted). Next job: isolate which stage — the candidate suspects are the MoE expert segment tiling (`MoeExpertSegmentTiling` returns `{32,256,true}` unconditionally) and the EP core-SOP / reused Qwen3.6 mixer tilings at the 122B hidden/carrier widths — and confirm the mark-driven lowering inserted `core_ep_dispatch`/`core_ep_return`/`core_ep_combine` without producing a second, conflicting flattening. The runner, loader, and bind path are otherwise proven to this point (weight prep + bind + launch all reach `load_program`).
+
 Once G2.1 passes, continue G2.2–G2.7 strictly in roadmap order; do not start TP×EP / EP8 (Stage 3) before their separate spec.
 
 ## Evidence and commit hygiene
