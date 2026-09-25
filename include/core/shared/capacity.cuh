@@ -28,7 +28,14 @@ inline constexpr uint32_t kMaxStagesPerNode = 7u;
 // the maximum, not here.
 inline constexpr uint32_t kWorkerSmemBytes = 57344u;
 inline constexpr uint64_t kMaxDataBlockBytes = 1ull << 30;
-inline constexpr uint32_t kMaxJobsPerStage = 10880u;
+// Per-stage job envelope. Sized by the widest stage any registered model can
+// tile at the N_ROWS_BUFFER carrier envelope: Qwen3.5-122B's GdnInputProj
+// writes a 20612-column intermediate, so its 128x128 cost-driven tile yields
+// ceil(10240/128) * ceil(20612/128) = 80 * 162 = 12960 jobs. The previous 10880
+// (sized for Qwen3.6-27B's 16480-column projection, 80*129=10320) was too
+// small. Must stay <= UINT16_MAX (Job.dependency_tile). Support for a wider
+// model raises this cap and re-runs the gates, per project-layout convention.
+inline constexpr uint32_t kMaxJobsPerStage = 16384u;
 
 }  // namespace tapid::capacity
 
