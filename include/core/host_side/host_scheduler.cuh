@@ -303,6 +303,16 @@ private:
                                   const uint32_t* offsets_elems, uint32_t n,
                                   DType dtype, bool take_ownership);
 
+    // C-EP1/issue #188: publish the just-bound ExpertWeightTable's local expert
+    // set into this device's ExpertRouterMap column. The map is layer-agnostic,
+    // so an expert is published only if it is resident across EVERY active layer
+    // of the table (a heterogeneous placement would need a layer-aware map). The
+    // shared expert (id == MAX_EXPERTS_PER_LAYER) is deliberately NOT published:
+    // it has no map slot (MAX_EXPERT_ID == MAX_EXPERTS_PER_LAYER) and resolves
+    // via the SHARED_EXPERT_ID self-lane path in ResolveExpertOwner. Other
+    // devices' columns are preserved. Call only after a successful table bind.
+    void PublishExpertPlacement(int logical_id, const ExpertWeightTable& table);
+
     // Route data to shortest-queue eligible device. Called by DataFeeder thread.
     void RouteToDevice(uint64_t request_id, const void* data,
                        size_t n_elements, DType dtype, uint32_t rows,
