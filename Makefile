@@ -135,7 +135,7 @@ SETFLAGS_none  :=
 
 # vpath lets one pattern rule per set cover every source directory. Basenames are
 # unique across these directories; a collision would silently build the wrong file.
-vpath %.cu $(SRC_DIR) $(MODELS_DIR)/workerop/common $(MODELS_DIR)/sop/common $(SRC_DIR)/tapid $(SRC_DIR)/core/shared $(SRC_DIR)/core/host_side $(SRC_DIR)/core/device_side/daemon $(SRC_DIR)/core/device_side/worker tests/st/core tests/st/core/step6p5 tests/st/core/step6p5/phase5a_step6p5_kernels tests/st/models $(MODELS_DIR)/workerop/$(MODEL) $(MODELS_DIR)/sop/$(MODEL) scripts/benchmark
+vpath %.cu $(SRC_DIR) $(MODELS_DIR)/workerop/common $(MODELS_DIR)/sop/common $(SRC_DIR)/tapid $(SRC_DIR)/core/shared $(SRC_DIR)/core/host_side $(SRC_DIR)/core/device_side/daemon $(SRC_DIR)/core/device_side/worker tests/st/core tests/st/core/step6p5 tests/st/core/step6p5/phase5a_step6p5_kernels tests/st/models $(MODELS_DIR)/workerop/$(MODEL) $(MODELS_DIR)/sop/$(MODEL) $(MODELS_DIR)/workerop/qwen3_6_27b_dense scripts/benchmark
 vpath %.cpp $(SRC_DIR)
 
 # setobj: source list -> object paths inside a set's directory.
@@ -262,6 +262,28 @@ PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET := $(BUILD_DIR)/phase5b_step1_model_forma
 # Phase 5b — Qwen3.6-27B kernel-developer TUs + golden-driven runner.
 # Add new kernel TUs to MODEL_WORKEROP_SRCS; nothing else in the Makefile changes.
 MODEL_WORKEROP_SRCS := $(wildcard $(MODELS_DIR)/workerop/$(MODEL)/*.cu)
+
+# Issue #188: the Qwen3.5 mixer/final-norm SOPs reuse the Qwen3.6-27B WorkerOP
+# bodies (RmsNorm, GdnInputProj/ConvSiLU/ScanPrep/Scan/GateNorm, OutProjAccum,
+# QkvProj, QkNormRope, FullAttnPrefill, FaOutProjAccum). A MODEL=qwen3_5_122b_moe
+# build links exactly those TUs -- not the whole qwen3_6_27b_dense wildcard, which
+# would also register the unrelated dense down_accum / attn_out_gate / dense_gemm /
+# example ops the MoE path replaces.
+QWEN36_MIXER_WORKEROP_SRCS := \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/rmsnorm_workerop.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_input_proj.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_conv_silu.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_scan_prep.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_scan.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_gate_norm.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_out_proj_accum.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/qkv_proj.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/qk_norm_rope.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/full_attn_prefill.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/fa_out_proj_accum.cu
+ifeq ($(MODEL),qwen3_5_122b_moe)
+  MODEL_WORKEROP_SRCS += $(QWEN36_MIXER_WORKEROP_SRCS)
+endif
 QWEN27B_KERNEL_TEST_TARGET := $(BUILD_DIR)/qwen27b_kernel_test
 QWEN35_MODEL_CONTRACT_TEST_TARGET := $(BUILD_DIR)/qwen35_model_contract_test
 QWEN35_SOP_REGISTRATION_TEST_TARGET := $(BUILD_DIR)/qwen35_sop_registration_test
