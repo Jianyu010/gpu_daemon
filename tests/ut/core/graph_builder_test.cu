@@ -84,11 +84,31 @@ constexpr tapid::KernelDescriptor TEST_BOUNDED_DESC{
     1u, 0u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
     StageShape::Uniform, 0u, 8u, 8u, 64u};
+constexpr tapid::KernelDescriptor TEST_SEGMENT_DESC{
+    1u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u, 128u, 256u, 16384u};
+
+// Mirror of Qwen3.5 moe_expert: both stages request a segment-rows tile whose
+// ordinary row-tile count (10240/32 = 320) exceeds kListGroupCap (120). The
+// load-time template has no route sidecar, so it must validate the worst-case
+// segmented job count rather than reject the tile as a too-wide rectangle.
+__host__ __device__ bool SegmentExpertTiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    if (out == nullptr || q.cols == 0u) return false;
+    *out = tapid::TileChoice{32u, 256u, true};
+    return true;
+}
 
 REGISTER_WORKER_OP(graph_test_sequence_worker, (FuncType)124,
                    TestBoundedBody, TEST_SEQUENCE_DESC);
 REGISTER_WORKER_OP(graph_test_bounded_worker, (FuncType)125,
                    TestBoundedBody, TEST_BOUNDED_DESC);
+REGISTER_WORKER_OP(graph_test_segment_worker, (FuncType)126,
+                   TestBoundedBody, TEST_SEGMENT_DESC);
+REGISTER_SOP_TILING(graph_segment_expert, (BlockClass)58,
+                    SegmentExpertTiling, SegmentExpertTiling);
 
 REGISTER_SOP_TILING(graph_wrong_count, (BlockClass)52,
                     TestDefaultTiling);
@@ -128,6 +148,37 @@ SOP MakeGroupSop()
     sop.stage[2].params.gemm.tile_n = qwen27b::kHidden;
     sop.stage[2].params.gemm.tile_k = qwen27b::kIntermediate;
     return sop;
+}
+
+SOP MakeSegmentExpertSop()
+{
+    SOP sop{};
+    sop.n_stages = 2u;
+    sop.stage[0].func = (FuncType)126;
+    SetStageDirectiveShape(sop.stage[0], StageShape::Uniform);
+    sop.stage[0].dep = StageDependency::RowStripe;
+    sop.stage[0].params.gemm.tile_n = 1024u;    // moe intermediate
+    sop.stage[0].params.gemm.tile_k = 3072u;    // hidden
+    sop.stage[1].func = (FuncType)126;
+    SetStageDirectiveShape(sop.stage[1], StageShape::Uniform);
+    sop.stage[1].dep = StageDependency::FullBarrier;
+    sop.stage[1].params.gemm.tile_n = 3073u;    // hidden + route-weight tail
+    sop.stage[1].params.gemm.tile_k = 1024u;
+    return sop;
+}
+
+void TestSegmentExpertSopTemplatesAtCarrierEnvelope()
+{
+    const SOP sop = MakeSegmentExpertSop();
+    const Step step{(BlockClass)58, 0u, 0u, 0u, 0u, {0u, 0u}};
+    GroupNodeStorage graph{};
+    // kMaxTokens == N_ROWS_BUFFER is the width the production graph is templated
+    // at, not a live batch. A segment-rows stage whose ordinary row-tile count
+    // (10240/32 = 320) exceeds kListGroupCap (120) must still template because
+    // it buckets its segments into at most kListGroupCap lists at issue time.
+    assert(BuildNodeGroups(step, sop, tapid::capacity::kMaxTokens,
+                           3072u, &graph, 1u) == GraphBuildStatus::Ok);
+    assert(graph.node.group_count == 2u);
 }
 
 void TestGroupBuilderContracts()
@@ -584,6 +635,7 @@ void TestProgramBuildGroupsAndSlabSlots()
 int main()
 {
     TestGroupBuilderContracts();
+    TestSegmentExpertSopTemplatesAtCarrierEnvelope();
     TestGroupBuilderRejectsInvalidContractsTransactionally();
     TestRegisteredTilingValidation();
     TestQwenCostChoices();
