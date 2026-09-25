@@ -181,6 +181,23 @@ void TestSegmentExpertSopTemplatesAtCarrierEnvelope()
     assert(graph.node.group_count == 2u);
 }
 
+void TestWideStageFitsJobEnvelope()
+{
+    // Qwen3.5-122B's GdnInputProj writes a 20612-column intermediate; at the
+    // 10240-row carrier envelope its 128x128 cost-driven tile yields
+    // 80 * 162 = 12960 jobs, which must fit within kMaxJobsPerStage (the 27B
+    // 10880 cap rejected it — the second InvalidTileChoice the G2.1 program hit).
+    const tapid::TileChoice choice{128u, 128u, false};
+    const tapid::RuntimeStageShape shape = tapid::ResolveStageShape(
+        StageShape::Uniform, StageDependency::FullBarrier,
+        tapid::capacity::kMaxTokens, 20612u, choice);
+    assert(shape.valid);
+    assert(shape.row_tiles == 80u);
+    assert(shape.jobs_per_row_tile == 162u);
+    assert(shape.total_jobs == 80u * 162u);
+    assert(shape.total_jobs <= tapid::capacity::kMaxJobsPerStage);
+}
+
 void TestGroupBuilderContracts()
 {
     const Step step{qwen27b_sopdev::kMlpNodeKind, 7u, 0u,
@@ -636,6 +653,7 @@ int main()
 {
     TestGroupBuilderContracts();
     TestSegmentExpertSopTemplatesAtCarrierEnvelope();
+    TestWideStageFitsJobEnvelope();
     TestGroupBuilderRejectsInvalidContractsTransactionally();
     TestRegisteredTilingValidation();
     TestQwenCostChoices();
