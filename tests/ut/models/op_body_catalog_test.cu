@@ -129,6 +129,43 @@ int main()
           FaDimsRoundTrip({24u, 4u, 256u}) &&
               FaDimsRoundTrip({12u, 2u, 256u}));
 
+    const auto GdnDimsRoundTrip = [](qwen27b::gdn_e2e::Dims expected) {
+        const uint32_t encoded = qwen27b::gdn_e2e::EncodeParams(expected);
+        qwen27b::gdn_e2e::Dims decoded{};
+        return encoded != 0u &&
+               qwen27b::gdn_e2e::DecodeParams(encoded, &decoded) &&
+               decoded.nk == expected.nk && decoded.dk == expected.dk &&
+               decoded.nv == expected.nv && decoded.dv == expected.dv;
+    };
+    const qwen27b::gdn_e2e::Dims gdn_nv64{16u, 128u, 64u, 128u};
+    const uint32_t gdn_nv64_word = qwen27b::gdn_e2e::EncodeParams(gdn_nv64);
+    Check("GDN metadata round-trips NV=64 via the reserved zero code",
+          GdnDimsRoundTrip(gdn_nv64) &&
+              ((gdn_nv64_word >> 14u) & 0x3fu) == 0u);
+    Check("GDN metadata preserves every legacy NV encoding 1..63",
+          [&]() {
+              for (uint32_t nv = 1u; nv <= 63u; nv++) {
+                  const qwen27b::gdn_e2e::Dims dims{1u, 16u, nv, 16u};
+                  const uint32_t legacy_word =
+                      qwen27b::gdn_e2e::kEncodedDimsFlag | dims.nk |
+                      (dims.dk << 6u) | (dims.nv << 14u) | (dims.dv << 20u);
+                  if (qwen27b::gdn_e2e::EncodeParams(dims) != legacy_word ||
+                      !GdnDimsRoundTrip(dims))
+                      return false;
+              }
+              return true;
+          }());
+    Check("GDN production dims retain their legacy metadata word",
+          GdnDimsRoundTrip(obb::kGdnDims) &&
+              qwen27b::gdn_e2e::EncodeParams(obb::kGdnDims) ==
+                  (qwen27b::gdn_e2e::kEncodedDimsFlag | obb::kGdnDims.nk |
+                   (obb::kGdnDims.dk << 6u) | (obb::kGdnDims.nv << 14u) |
+                   (obb::kGdnDims.dv << 20u)));
+    Check("GDN dims reject NV zero, NV above 64, and invalid head ratios",
+          qwen27b::gdn_e2e::EncodeParams({1u, 16u, 0u, 16u}) == 0u &&
+              qwen27b::gdn_e2e::EncodeParams({1u, 16u, 65u, 16u}) == 0u &&
+              qwen27b::gdn_e2e::EncodeParams({2u, 16u, 3u, 16u}) == 0u);
+
     Check("every op uses F32 activations for in/out",
           [&]() {
               for (uint32_t i = 0u; i < obb::kOpCount; i++)
