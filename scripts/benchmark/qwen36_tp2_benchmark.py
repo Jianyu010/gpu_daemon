@@ -171,6 +171,14 @@ def _load_model_weights(args, abi, deployment):
     return index_path, bundles
 
 
+def run_benchmark_phases(session_factory, setup, latency, throughput):
+    """Run serial and concurrent measurements without resetting device ring state."""
+    with session_factory() as session:
+        setup(session)
+        latency(session)
+        throughput(session)
+
+
 def run(args):
     import torch
     from tapid.bench.abi import Abi, DTYPE_F32, N_TOKEN_BUFFER, N_WORK_SLABS
@@ -194,6 +202,7 @@ def run(args):
                             inflight_quota=0)  # verify rank replicas
     index_path, bundles = _load_model_weights(args, abi, deployment)
     pipeline = common.production_pipeline(abi, include_final_norm=True)
+    session_work_slabs = max(args.latency_work_slabs, args.throughput_work_slabs)
 
     result = {
         "schema": "tapid.qwen36.tp2.prefill_latency_mpmd.v1",
@@ -216,9 +225,10 @@ def run(args):
             "residual_owner": deployment.residual_owner,
             "verify_replicas": True,
             "compiled_work_slabs": int(abi[N_WORK_SLABS]),
+            "session_work_slabs": session_work_slabs,
             "token_buffers": int(abi[N_TOKEN_BUFFER]),
-            "latency_work_slabs": args.latency_work_slabs,
-            "throughput_work_slabs": args.throughput_work_slabs,
+            "requested_latency_work_slabs": args.latency_work_slabs,
+            "requested_throughput_work_slabs": args.throughput_work_slabs,
         },
         "warmups": 1,
         "serial_repeats": {"tokens_le_64": args.small_repeats,
@@ -243,98 +253,107 @@ def run(args):
         next_request_id += count
         return ids
 
-    def run_session(work_slabs: int, *, do_latency: bool, section: str):
-        with Session([args.gpu0, args.gpu1], synthetic_experts=False, abi=abi,
-                     work_slabs=work_slabs) as session:
-            session_started = time.monotonic()
-            session.launch()
-            session.load_model(
-                pipeline, lambda _deployment: bundles, deployment,
-                timeout_ms=args.timeout_ms,
-            )
-            result.setdefault("session_setup_seconds", {})[section] = (
-                time.monotonic() - session_started
-            )
-            measurements = result["measurements"][section]
-            for case in cases:
-                tokens = case["tokens"]
-                key = str(tokens)
-                wid = allocate_ids(1)[0]
-                session.submit(wid, case["embedding"], tokens, common.HIDDEN,
-                               dtype=DTYPE_F32)
-                warm_values, warm_rows, warm_cols = session.fetch(
-                    wid, tokens * common.HIDDEN, timeout_ms=args.timeout_ms,
-                )
-                warm_check = check_output(warm_values, warm_rows, warm_cols, case, args)
-                del warm_values
+    def setup_session(session):
+        session_started = time.monotonic()
+        session.launch()
+        session.load_model(
+            pipeline, lambda _deployment: bundles, deployment,
+            timeout_ms=args.timeout_ms,
+        )
+        result["session_setup_seconds"] = time.monotonic() - session_started
 
-                case_result = {"warmup_correctness": warm_check}
-                if do_latency:
-                    repeats = args.small_repeats if tokens <= 64 else args.large_repeats
-                    latencies = []
-                    checks = []
-                    for _ in range(repeats):
-                        request_id = allocate_ids(1)[0]
-                        started = time.monotonic()
+    def run_phase(session, *, do_latency: bool, section: str):
+        measurements = result["measurements"][section]
+        for case in cases:
+            tokens = case["tokens"]
+            key = str(tokens)
+            wid = allocate_ids(1)[0]
+            session.submit(wid, case["embedding"], tokens, common.HIDDEN,
+                           dtype=DTYPE_F32)
+            warm_values, warm_rows, warm_cols = session.fetch(
+                wid, tokens * common.HIDDEN, timeout_ms=args.timeout_ms,
+            )
+            warm_check = check_output(warm_values, warm_rows, warm_cols, case, args)
+            del warm_values
+
+            case_result = {"warmup_correctness": warm_check}
+            if do_latency:
+                repeats = args.small_repeats if tokens <= 64 else args.large_repeats
+                latencies = []
+                checks = []
+                for _ in range(repeats):
+                    request_id = allocate_ids(1)[0]
+                    started = time.monotonic()
+                    session.submit(request_id, case["embedding"], tokens,
+                                   common.HIDDEN, dtype=DTYPE_F32)
+                    values, rows, cols = session.fetch(
+                        request_id, tokens * common.HIDDEN,
+                        timeout_ms=args.timeout_ms,
+                    )
+                    latencies.append(time.monotonic() - started)
+                    checks.append(check_output(values, rows, cols, case, args))
+                    del values
+                case_result["single_batch_latency"] = {
+                    **summarize_latencies(latencies),
+                    "raw_latencies_seconds": latencies,
+                    "correctness": checks,
+                }
+                print(f"[TP2 tokens={tokens}] latency median="
+                      f"{statistics.median(latencies):.6f}s n={repeats}",
+                      flush=True)
+            else:
+                case_result["waves"] = {}
+                for batch_count in args.batch_counts:
+                    request_ids = allocate_ids(batch_count)
+                    submit_times = []
+                    wave_started = time.monotonic()
+                    for request_id in request_ids:
+                        submit_times.append(time.monotonic())
                         session.submit(request_id, case["embedding"], tokens,
                                        common.HIDDEN, dtype=DTYPE_F32)
+                    latencies = []
+                    checks = []
+                    wave_ended = None
+                    for i, request_id in enumerate(request_ids):
                         values, rows, cols = session.fetch(
                             request_id, tokens * common.HIDDEN,
                             timeout_ms=args.timeout_ms,
                         )
-                        latencies.append(time.monotonic() - started)
+                        wave_ended = time.monotonic()
+                        latencies.append(wave_ended - submit_times[i])
                         checks.append(check_output(values, rows, cols, case, args))
                         del values
-                    case_result["single_batch_latency"] = {
-                        **summarize_latencies(latencies),
-                        "raw_latencies_seconds": latencies,
+                    elapsed = wave_ended - wave_started
+                    wave_result = {
+                        "batch_count": batch_count,
+                        "elapsed_seconds": elapsed,
+                        "prefill_input_tokens_per_second": batch_count * tokens / elapsed,
+                        "batches_per_second": batch_count / elapsed,
+                        "latency": summarize_latencies(latencies),
                         "correctness": checks,
                     }
-                    print(f"[TP2 tokens={tokens}] latency median="
-                          f"{statistics.median(latencies):.6f}s n={repeats}",
+                    case_result["waves"][str(batch_count)] = wave_result
+                    print(f"[TP2 tokens={tokens}] K={batch_count}: "
+                          f"{wave_result['prefill_input_tokens_per_second']:.2f} tok/s, "
+                          f"batch p50={wave_result['latency']['p50_seconds']:.3f}s",
                           flush=True)
-                else:
-                    case_result["waves"] = {}
-                    for batch_count in args.batch_counts:
-                        request_ids = allocate_ids(batch_count)
-                        submit_times = []
-                        wave_started = time.monotonic()
-                        for request_id in request_ids:
-                            submit_times.append(time.monotonic())
-                            session.submit(request_id, case["embedding"], tokens,
-                                           common.HIDDEN, dtype=DTYPE_F32)
-                        latencies = []
-                        checks = []
-                        wave_ended = None
-                        for i, request_id in enumerate(request_ids):
-                            values, rows, cols = session.fetch(
-                                request_id, tokens * common.HIDDEN,
-                                timeout_ms=args.timeout_ms,
-                            )
-                            wave_ended = time.monotonic()
-                            latencies.append(wave_ended - submit_times[i])
-                            checks.append(check_output(values, rows, cols, case, args))
-                            del values
-                        elapsed = wave_ended - wave_started
-                        wave_result = {
-                            "batch_count": batch_count,
-                            "elapsed_seconds": elapsed,
-                            "prefill_input_tokens_per_second": batch_count * tokens / elapsed,
-                            "batches_per_second": batch_count / elapsed,
-                            "latency": summarize_latencies(latencies),
-                            "correctness": checks,
-                        }
-                        case_result["waves"][str(batch_count)] = wave_result
-                        print(f"[TP2 tokens={tokens}] K={batch_count}: "
-                              f"{wave_result['prefill_input_tokens_per_second']:.2f} tok/s, "
-                              f"batch p50={wave_result['latency']['p50_seconds']:.3f}s",
-                              flush=True)
-                measurements[key] = case_result
-                save_checkpoint()
-            return measurements
+            measurements[key] = case_result
+            save_checkpoint()
+        return measurements
 
-    run_session(args.latency_work_slabs, do_latency=True, section="single_batch")
-    run_session(args.throughput_work_slabs, do_latency=False, section="multi_batch")
+    def run_latency_phase(session):
+        return run_phase(session, do_latency=True, section="single_batch")
+
+    def run_throughput_phase(session):
+        return run_phase(session, do_latency=False, section="multi_batch")
+
+    run_benchmark_phases(
+        lambda: Session([args.gpu0, args.gpu1], synthetic_experts=False, abi=abi,
+                        work_slabs=session_work_slabs),
+        setup_session,
+        run_latency_phase,
+        run_throughput_phase,
+    )
     result["completed"] = True
     save_checkpoint()
     print(f"RESULT: wrote {args.output}", flush=True)
