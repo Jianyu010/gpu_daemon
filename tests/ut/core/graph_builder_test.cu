@@ -367,12 +367,11 @@ void TestEveryDynamicQwenSopDrainsAtAcceptanceRows()
     // Every REGISTER_SOP(qwen27b_*, ...) linked into this target must be
     // visited by the name filter above, so a prefix typo (or a future SOP
     // registered under a name that doesn't match) can't silently shrink
-    // this scan: gdn_sop.cu contributes 4 (qwen27b_gdn[_bf16],
-    // qwen27b_gdn_e2e[_bf16]), fa_sop.cu contributes 4 (qwen27b_fa[_bf16],
-    // qwen27b_fa_e2e[_bf16]), mlp_sop.cu contributes 5 (qwen27b_mlp[_bf16],
-    // qwen27b_mlp_gdn_e2e[_bf16], qwen27b_mlp_gate_test), and
-    // final_norm_sop.cu contributes 1 (qwen27b_final_norm) == 14 total.
-    assert(qwen_sop_total == 14u);
+    // this scan: gdn_sop.cu contributes 6 (base, bf16, e2e, e2e_bf16, tp2,
+    // tp4), fa_sop.cu contributes 6 (base, bf16, e2e, e2e_bf16, tp2, tp4),
+    // mlp_sop.cu contributes 7 (base, bf16, e2e, e2e_bf16, tp2, tp4,
+    // gate_test), and final_norm_sop.cu contributes 1 == 20 total.
+    assert(qwen_sop_total == 20u);
     // MLP/FA/GDN production F32+BF16 and final norm are all dynamic.
     assert(scanned >= 7u);
 }
