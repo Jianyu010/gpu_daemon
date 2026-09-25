@@ -4,14 +4,19 @@
 **Branch:** `codex/issue188-ep` (PR #193), base commit `0e904ee`
 **Node:** gpu_node, 1× L20X `sm_89`, all GPU work submitted via `gpu run` (queued)
 **Plan:** [`2026-09-24-multicard-ep-moe.md`](../plans/2026-09-24-multicard-ep-moe.md) G2.1
-**Outcome:** G2.1 is still NOT passing. The pool-insufficiency starvation is gone under
-the harness config (`work_slabs=9` + `Deployment(inflight_quota=1)`), and the gate
-advanced further than ever before — full phase 1 shape-complete, phase 2 through
-layer-0/moe/4-tokens — then stalled on a **new, measured failure mode**: the pc=5
-combine window stays in `WIN_EMIT` and never returns to `WIN_FREE`, so the next
-request's arrivals gate on it forever. Per protocol the run was stopped, the trace
-saved, and **no retry was made and no scheduler change was attempted**. The harness
-config itself is deliberately left uncommitted in the worktrees until G2.1 passes.
+**Outcome:** G2.1 is still NOT passing (incomplete — no numerical verdict was emitted
+for any phase, so the full-pipeline fetches are NOT numerically passed). The
+pool-insufficiency starvation is gone under the harness config (`work_slabs=9` +
+`Deployment(inflight_quota=1)`), and the gate advanced further than ever before —
+full phase 1 shape-complete, phase 2 through layer-0/moe/4-tokens — then stalled on
+a **new, measured failure mode**: the pc=5 combine window stays in `WIN_EMIT` and
+never returns to `WIN_FREE`, so the next request's arrivals gate on it forever.
+After the pc=5 window-gate state remained unchanged through the +180s watchdog
+report, the coordinator stopped the run (SIGTERM to our own Python PID; see §3),
+the trace was saved, and **no retry was made and no scheduler change was
+attempted**. The harness config is committed as `2cedde2` — a test-harness
+setting justified by the controlled run eliminating the 4-slab budget-starve; it
+is not a scheduler fix.
 
 ---
 
@@ -39,9 +44,11 @@ size the pool to the full-gate config:
   i.e. `1*4 + 2 <= 9` for this fixture, instead of silently running an
   over-subscribed pool.
 
-This is a gate-harness configuration, not a scheduler fix. The exact working-tree
-diff (uncommitted, on both the local worktree and gpu_node
-`/data/ljy/worktrees/mc-ep`): add `--work-slabs` (default 9), open the session with
+This is a gate-harness configuration, not a scheduler fix. It is committed as
+`2cedde2` on `codex/issue188-ep` (gpu_node `/data/ljy/worktrees/mc-ep` is
+fast-forwarded onto the branch through that commit, untracked scratch preserved):
+add
+`--work-slabs` (default 9), open the session with
 `work_slabs=args.work_slabs`, construct one `Deployment(inflight_quota=1)` used by
 both `load_model` and the phase-2 `load_program` calls, and record
 `work_slabs`/`inflight_quota` in the report. `python3 -m py_compile` passes locally
@@ -128,44 +135,55 @@ Interpretation (from the code, no changes made):
 - `inflight=2` is `WIN_EMIT` (`scheduler_daemons.cu:630`
   `enum { WIN_FREE = 0, WIN_CONSUME = 1, WIN_EMIT = 2 }`). The pc=5 window from
   the completed 4-token request never returned to `WIN_FREE`.
-- `work[0]` (`B_STALED`, `rows=4`) is that request's retained window sink at pc=5,
-  never released; `work[12]` (`B_READY`, `rows=320` = 32 tokens ×
+- `work[0]` (`B_STALED`, `rows=4`) is **consistent with** that request's retained
+  window sink at pc=5 — the exact cleanup ownership / root cause is not yet
+  proven, so this is an investigation pointer, not a confirmed explanation.
+  `work[12]` (`B_READY`, `rows=320` = 32 tokens ×
   `kCarrierSlots` 10, i.e. 8 routed + shared + residual, `model_spec.cuh:79`) is
   the 32-token request waiting for the same window.
 - `OpenCombineWindow(pc)` returns the pc-matching window first, so every new
   arrival at pc=5 gates on the stuck window (`scheduler_daemons.cu:2437-2477`,
   the throttled `win gate` diagnostic at :2451). The pool itself is healthy:
   `free=8` of 9.
-- The release path that did not complete is the ScoreBoardWatcher's #34
+- The candidate release path is the ScoreBoardWatcher's #34
   window handshake (`scheduler_daemons.cu:4016-4027`, releasing `in_flight` to
   `WIN_FREE` after terminal cleanup). The host fetch of the 4-token request DID
-  return, so the terminal was published — but the window/sink cleanup after it
-  never landed. This is a pointer for diagnosis, not a proposed fix.
-- The watchdog's own prints stop after `+180s`, i.e. its `debug_dump`/`read_trace`
-  side froze as the device wedged deeper; the last flushed content is the state
-  above.
+  return, so the terminal was published — but whether that handshake failed to
+  run or failed to match for the pc=5 window is unproven. This is a pointer for
+  diagnosis, not a confirmed root cause or a proposed fix.
+- The last watchdog record is the `+180s` dump above. The run was stopped by the
+  coordinator shortly after that report (see *Run termination*), so there are no
+  later watchdog records to interpret — no conclusion is drawn about whether or
+  why the watchdog would have stopped printing had the run continued.
 
 ### Run termination
 
-The process was killed by an **external SIGTERM ~5.5 minutes into the run** —
-before the 15-minute bound — with the remote shell reporting `Terminated` /
-`EXIT=143`. `canhazgpu status` afterwards shows other users' reservations
-appearing on the scheduler in the same minute (GPUs 0–3 and 6 at 05:27–05:29);
-per protocol those processes were not inspected or touched, and the source of the
-signal was not investigated further. The stall itself was already pinned by
-watchdog evidence at +30s–+180s, so the kill only shortened the observation
-window. No `qwen35_122b_g2_1` process remained afterwards (`pgrep` empty, GPU 7
-reservation released).
+The run was stopped **by the project coordinator — not by an external scheduler,
+preemption, or another user's job**: after the pc=5 window-gate state had remained
+unchanged through the +180s watchdog report (~3m34s process elapsed), the
+coordinator sent SIGTERM over SSH to our own Python process (PID 674922) to stop a
+clearly stalled run and release our GPU. That signal, and no other, produced the
+`Terminated` / `EXIT=143` marker — before the configured 15-minute bound. Other
+users' GPU processes were observed on the node around that time but were not
+inspected or touched. The stall itself was already pinned by watchdog evidence at
++30s–+180s, so stopping the run only shortened the observation window. No
+`qwen35_122b_g2_1` process remained afterwards (`pgrep` empty, GPU 7 reservation
+released).
 
 ## 4. Standing decisions
 
 - No retry of G2.1 in this session; no speculative scheduler changes.
-- The harness config (`--work-slabs 9`, `Deployment(inflight_quota=1)`) stays
-  uncommitted in the worktrees (local `codex/issue188-ep` and gpu_node
-  `/data/ljy/worktrees/mc-ep`); commit it together with the fix once G2.1 passes.
+- The harness config (`--work-slabs 9`, `Deployment(inflight_quota=1)`) is
+  committed as `2cedde2` on `codex/issue188-ep` (separate from the prior fix
+  `0e904ee`; gpu_node `/data/ljy/worktrees/mc-ep` fast-forwarded onto the
+  branch, untracked scratch preserved). Justification: the controlled run
+  eliminated the 4-slab budget-starve and the pool size matches the existing
+  full-gate config. It remains a test-harness setting, not a scheduler fix; the
+  underlying window-release defect stays open until diagnosed.
 - PR #193 stays open; never merge. No later gates until G2.1 passes.
 - Next session's entry point: why the SBW's #34 window release
   (`scheduler_daemons.cu:4016-4027`) did not run/match for the pc=5 window after
   the 4-token terminal was fetched — with `work[0] B_STALED rows=4` as the
-  retained-sink witness. The 32-token request is the first one whose routed row
-  count (320 vs 40) doubles the window cohort, in case cohort sizing is involved.
+  retained-sink witness (consistent-with, not proven). The 32-token request is
+  the first one whose routed row count (320 vs 40) doubles the window cohort, in
+  case cohort sizing is involved.
