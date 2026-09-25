@@ -66,9 +66,10 @@
 - **G2.0 evidence:** GPU core_ep_test 13/0 now chains distinct scratch inputs/outputs while preserving the source DataBlock, and checks a selected cohort at nonzero row offset; it also covers local dispatch/return/combine and peer row + sidecar emission. parallel_strategies_test 48/0; workerop_test 5/0; moe_expert_test 28/0; runtime_shape_test 0 failures; graph_builder_test PASS. Fresh `scripts/run_gates.sh --arch sm_89 --gpus "4 5" --only sop,movement`: SOP 43/0, movement 35/0, all source-contract and Python checks PASS (loadavg 8.69). The 122B routed model has not yet run end to end.
 
 ### E7 — 4 层截断 fixture + HF FP32 golden
-- fixture：`num_hidden_layers=4`，层 0–2 GDN、层 3 FA，只载 4 层权重（~20 GB）。`gpu run --gpus 1`。
-- HF FP32 逐层 dump：`layer.N.{pre_norm_out, mixer_out, router_logits, router_topk_ids, router_topk_weights, expert_out, recombine_out, residual_out}`。
-- 产物放 git 外（沿用 `tests/golden/real/` gitignore 约定 / `/data/ljy/...`），记录路径。
+- fixture：`num_hidden_layers=4`，层 0–2 GDN、层 3 FA，只载 4 层权重。构造 FP32 meta model，按 safetensors index 逐张加载 BF16 权重并精确 widening。
+- HF FP32 逐层 dump：`layer.N.{pre_norm_out, mixer_out, router_logits, router_topk_ids, router_topk_weights, expert_out, recombine_out, residual_out}`，另存 embedding、final norm 和精确 input IDs。
+- **完成：** 使用 `gpu run --gpus 1` 在 NVIDIA L20X 捕获 4/32/64/1024 token；所有 4 个 safetensors 文件均通过 SHA-256、键/shape、数值有限性和 expert ID 范围验证。HF 版本 `5.14.1`、torch `2.13.0+cu130`、checkpoint revision `dc4d348443bc740c68e2d77492492c11606384d5`。逐层 dump 的语义和构造 token ID 在外部 manifest 中记录。
+- **产物：** `/data/ljy/g2_1/qwen35-122b-4layer-reference-20260925/`（manifest + 4 个 safetensors；最大文件约 269 MiB），全部 git 外。
 
 ### E8 — 122B 模型装配 → G2.1
 - loader（fixture + 全模型）；placement {dev0}（256 expert + shared id 256 全本地，`ExpertRouterMap` + `ExpertWeightTable`）。
@@ -102,4 +103,5 @@ build（gpu_node `ARCH=sm_89 make -j32`）→ 该步测试 → 本地 commit（c
 | 2026-09-25 | E5 gate follow-up | 79857ab | Added `moe_expert_test` to the standard gate table and covered F32 SELF Down residual/sidecar behavior. GPU test 28/0; selected standard gate run passed `moe_expert` 28/0, wheel 23/0, movement 35/0, source contracts and Python unit checks. |
 | 2026-09-25 | E2 capacity follow-up | 2948383 | Uniform default tiling keeps 128x128 when it fits and selects 128x256 when the configured row/column maximum would exceed kMaxJobsPerStage; runtime-shape regression test passes. |
 | 2026-09-25 | graph gate follow-up | e865307 | Graph-builder registry count now includes the six Qwen TP2/TP4 SOPs already linked into its target; fresh graph_builder_test build/run passes. |
+| 2026-09-25 | E7 | c0a2a8f | HF FP32 four-layer fixture loaded only 71 selected tensors (10,811,662,592 params) from checkpoint revision `dc4d348…`; captured 35 tensors each for 4/32/64/1024 tokens on L20X. Hashes, shapes, finiteness and router ID ranges verified; artifacts at `/data/ljy/g2_1/qwen35-122b-4layer-reference-20260925/`. Python tests 5/0; check-only index/config validation passes. |
 | 2026-09-25 | E6 | 6e4cf2f + follow-up | Added and registered EP dispatch/return/combine SOPs, plan lowering/masks, exact destination counts, route-aware local/peer emission, and weighted window accumulation. Review follow-up fixed scatter to read the retained source block across metadata-only count/prefix stages, and emit to scan the full retained window for offset cohorts. GPU core_ep_test 13/0; selected SOP 43/0 and movement 35/0; source contracts and Python checks PASS. Full 122B end-to-end remains E7/E8. |
