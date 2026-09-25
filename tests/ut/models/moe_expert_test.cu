@@ -1,4 +1,14 @@
 // Focused GPU tests for Qwen3.5-122B routed moe_expert.
+//
+// Issuer-fidelity contract (issue #188 G2.1 regression): the SOP declares
+// FetchRule::Single, so the scoreboard carries exactly ONE source block —
+// input_blocks[0], the post-dispatch routed carrier — and BuildTileCtx fills
+// route_in[0]/contrib_in_[0]/token_in_[0] from it. route_in[1] and
+// contrib_in_[1] are always null on this path; only the carrier BYTES reach
+// stage 1 twice: in_[0] is the stage-0 gate/up intermediate, while in_[1] is
+// the retained SOP source (residual operand). The down-stage contexts below
+// mirror that exact shape: route metadata is read from slot 0, carrier bytes
+// (route-weight tail, SELF residual payload) from in_[1].
 #include <cuda_bf16.h>
 #include <cmath>
 #include <cstdint>
@@ -47,20 +57,20 @@ __global__ void Exercise(const float* carrier,const float* wg,const float* wu,co
  c.K=qwen35_122b::kMoeIntermediate;c.N=OutWidth;c.in_stride=kRowStride;c.out_stride=kRowStride;
  c.weight_stride=qwen35_122b::kMoeIntermediate*qwen35_122b::kHidden;
  c.in_[0]=mid;c.in_[1]=carrier;c.wt_[0]=wd;c.out_=out;c.in_dtype=DType::F32;
- c.wt_dtype[0]=DType::F32;c.out_dtype=DType::F32;c.route_in[1]=route;
- c.route_out=route_out;c.contrib_in_[1]=contrib_in;c.contrib_out_=contrib_out;
+ c.wt_dtype[0]=DType::F32;c.out_dtype=DType::F32;c.route_in[0]=route;
+ c.route_out=route_out;c.contrib_in_[0]=contrib_in;c.contrib_out_=contrib_out;
  c.n_in=2;c.n_wt=1;c.tl=TL();bool rd=down(c);
  c.col_beg=qwen35_122b::kHidden;c.col_end=OutWidth;bool rw=down(c);
  c=tapid::TileCtx{};c.row_beg=1;c.row_end=2;c.col_beg=0;c.col_end=Probe;
  c.K=qwen35_122b::kMoeIntermediate;c.N=OutWidth;c.in_stride=kRowStride;c.out_stride=kRowStride;
  c.in_[0]=bi;c.in_[1]=bc;c.out_=bo;c.in_dtype=DType::BF16;c.out_dtype=DType::BF16;
- c.route_in[1]=br;c.route_out=bro;c.contrib_in_[1]=contrib_in;c.contrib_out_=contrib_out;
+ c.route_in[0]=br;c.route_out=bro;c.contrib_in_[0]=contrib_in;c.contrib_out_=contrib_out;
  c.n_in=2;c.n_wt=0;c.tl=TL();bool sd=down(c);
  c.col_beg=qwen35_122b::kHidden;c.col_end=OutWidth;bool sw=down(c);
  c=tapid::TileCtx{};c.row_beg=0;c.row_end=1;c.col_beg=0;c.col_end=Probe;
  c.K=qwen35_122b::kMoeIntermediate;c.N=OutWidth;c.in_stride=kRowStride;c.out_stride=kRowStride;
  c.in_[0]=mid;c.in_[1]=carrier;c.out_=out;c.in_dtype=DType::F32;c.out_dtype=DType::F32;
- c.route_in[1]=route;c.route_out=route_out;c.contrib_in_[1]=contrib_in;c.contrib_out_=contrib_out;
+ c.route_in[0]=route;c.route_out=route_out;c.contrib_in_[0]=contrib_in;c.contrib_out_=contrib_out;
  c.n_in=2;c.n_wt=0;c.tl=TL();bool sfd=down(c);
  c.col_beg=qwen35_122b::kHidden;c.col_end=OutWidth;bool sfw=down(c);
  if(!threadIdx.x){r[0]=1;r[1]=sg;r[2]=rg;r[3]=rd;r[4]=rw;r[5]=sd;r[6]=sw;r[7]=sfd;r[8]=sfw;r[9]=sg_untouched;}
@@ -141,13 +151,13 @@ int main(){
  float swiglu=(2.0f/(1.0f+std::exp(-2.0f)))*3.0f;
  Check("SELF GateUp output untouched",r[9]);Check("routed GateUp SwiGLU value",std::fabs(goti[kRowStride]-swiglu)<1e-3f);
  Check("routed Down value",std::fabs(goto_[kRowStride]-2*swiglu)<1e-3f);Check("route weight survives in row tail",goto_[kRowStride+qwen35_122b::kHidden]==0.25f);
- Check("DestRoute copied from input 1",gotr[1].expert_id==7);Check("BF16 copy honors row stride",copy);
+ Check("DestRoute copied from carrier sidecar slot 0",gotr[1].expert_id==7);Check("BF16 copy honors row stride",copy);
  Check("SELF route weight is one",__bfloat162float(gotbo[kRowStride+qwen35_122b::kHidden])==1);
- Check("SELF DestRoute copied from input 1",gotbr[1].expert_id==EXPERT_SELF);
+ Check("SELF DestRoute copied from carrier sidecar slot 0",gotbr[1].expert_id==EXPERT_SELF);
  Check("expected contribution count survives Down",gotcc[1].expected==10u&&gotcc[1].arrived==0u);
  Check("F32 SELF residual copy",self_copy);
  Check("F32 SELF route weight is one",goto_[qwen35_122b::kHidden]==1.0f);
- Check("F32 SELF DestRoute copied from input 1",gotr[0].expert_id==EXPERT_SELF);
+ Check("F32 SELF DestRoute copied from carrier sidecar slot 0",gotr[0].expert_id==EXPERT_SELF);
  Check("F32 SELF expected count survives Down",gotcc[0].expected==10u&&gotcc[0].arrived==0u);
  cudaFree(dc);cudaFree(dwg);cudaFree(dwu);cudaFree(dwd);cudaFree(dmid);cudaFree(dout);cudaFree(dr);cudaFree(dor);
  cudaFree(dbc);cudaFree(dbi);cudaFree(dbo);cudaFree(dbr);cudaFree(dbor);cudaFree(dcc);cudaFree(dco);cudaFree(res);

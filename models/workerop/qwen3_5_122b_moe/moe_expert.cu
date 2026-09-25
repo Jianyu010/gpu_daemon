@@ -86,7 +86,7 @@ __device__ bool MoeDownBody(tapid::TileCtx& ctx)
     uint32_t expert = 0u;
     if (ctx.n_in < 2u || ctx.in_[0] == nullptr || ctx.in_[1] == nullptr ||
         ctx.out_ == nullptr || ctx.route_out == nullptr ||
-        !UniformExpert(ctx, 1u, &expert) ||
+        !UniformExpert(ctx, 0u, &expert) ||
         ctx.K != kMoeIntermediate || ctx.N != kExpertContributionWidth ||
         ctx.col_end > kExpertContributionWidth ||
         ctx.in_dtype != ctx.out_dtype ||
@@ -94,11 +94,16 @@ __device__ bool MoeDownBody(tapid::TileCtx& ctx)
         return false;
 
     // Exactly one tile column group publishes each row's DestRoute sidecar.
+    // Route metadata lives in slot 0: this SOP is FetchRule::Single, so
+    // BuildTileCtx fills route_in[0]/contrib_in_[0] from the only dispatched
+    // carrier and slot 1 stays null. in_[1] remains the SOP source bytes
+    // (route-weight tail, SELF residual), which is why the carrier reads below
+    // keep using input 1 while only the metadata indexes use slot 0.
     if (ctx.col_beg == 0u) {
         for (uint32_t row = ctx.row_beg + ctx.tl.linear_id; row < ctx.row_end;
              row += ctx.tl.stride) {
-            ctx.set_route(row, ctx.route(1u, row));
-            ctx.set_contrib_expected(row, ctx.contrib_expected(1u, row));
+            ctx.set_route(row, ctx.route(0u, row));
+            ctx.set_contrib_expected(row, ctx.contrib_expected(0u, row));
         }
     }
 
