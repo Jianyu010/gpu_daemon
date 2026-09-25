@@ -1167,6 +1167,48 @@ struct ExpertRouterMap {
     uint32_t expert_to_devices[MAX_EXPERT_ID][MAX_DEVICES];
 };
 
+// C-EP1/issue #188: compute one device's ExpertRouterMap column from a bound
+// ExpertWeightTable. Pure and host-side — writes ONLY expert_to_devices[e][logical_id].
+// The map has no layer dimension, so a routed expert is published only when it is
+// resident across EVERY active layer of the table; a heterogeneous placement
+// publishes nothing rather than mis-route. The shared expert (id ==
+// MAX_EXPERTS_PER_LAYER) is deliberately skipped: it has no map slot
+// (MAX_EXPERT_ID == MAX_EXPERTS_PER_LAYER) and resolves via the SHARED_EXPERT_ID
+// self-lane path in ResolveExpertOwner. `active_layers` is the number of leading
+// layers that host ANY expert (incl. the shared slot); trailing unbound layers are
+// ignored. Call only after a successful table bind (a failed bind mutates nothing).
+__host__ inline void ComputeExpertPlacement(ExpertRouterMap& map, uint32_t logical_id,
+                                            const ExpertWeightTable& table)
+{
+    uint32_t active_layers = 0u;
+    for (uint32_t l = 0u; l < (uint32_t)MAX_LAYERS; ++l) {
+        bool bound = false;
+        for (uint32_t e = 0u; e <= (uint32_t)MAX_EXPERTS_PER_LAYER; ++e) {
+            if (table.local_slot[l][e] != EXPERT_SLOT_UNBOUND) {
+                bound = true;
+                break;
+            }
+        }
+        if (bound) active_layers = l + 1u;
+    }
+
+    for (uint32_t e = 0u; e < (uint32_t)MAX_EXPERT_ID; ++e) {
+        map.expert_to_devices[e][logical_id] = 0u;
+    }
+    if (active_layers == 0u) return;
+
+    for (uint32_t e = 0u; e < (uint32_t)MAX_EXPERTS_PER_LAYER; ++e) {
+        bool local_every_layer = true;
+        for (uint32_t l = 0u; l < active_layers; ++l) {
+            if (table.local_slot[l][e] == EXPERT_SLOT_UNBOUND) {
+                local_every_layer = false;
+                break;
+            }
+        }
+        if (local_every_layer) map.expert_to_devices[e][logical_id] = 1u;
+    }
+}
+
 struct BatchContext {
     cuda::atomic<uint32_t, cuda::thread_scope_system> version{0};
     uint32_t seq_len{0};

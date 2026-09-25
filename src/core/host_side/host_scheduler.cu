@@ -288,43 +288,7 @@ bool HostScheduler::BindExpertWeights(int logical_id, const ExpertWeightTable& t
 void HostScheduler::PublishExpertPlacement(int logical_id, const ExpertWeightTable& table)
 {
     if (h_router_map_ == nullptr) return;
-
-    // Highest layer index that actually hosts an expert (any expert, incl. the
-    // shared slot). Layers beyond it are unbound and must not gate placement.
-    uint32_t active_layers = 0u;
-    for (uint32_t l = 0u; l < (uint32_t)MAX_LAYERS; ++l) {
-        bool bound = false;
-        for (uint32_t e = 0u; e <= (uint32_t)MAX_EXPERTS_PER_LAYER; ++e) {
-            if (table.local_slot[l][e] != EXPERT_SLOT_UNBOUND) {
-                bound = true;
-                break;
-            }
-        }
-        if (bound) active_layers = l + 1u;
-    }
-
-    // Reset only this device's column; the placement contract is that a bind
-    // fully replaces the device's prior local-expert set (same as BindExpertPool).
-    for (uint32_t e = 0u; e < (uint32_t)MAX_EXPERT_ID; ++e) {
-        h_router_map_->expert_to_devices[e][logical_id] = 0u;
-    }
-    if (active_layers == 0u) return;
-
-    // Publish a routed expert only when its weights are resident across EVERY
-    // active layer. The shared slot (MAX_EXPERTS_PER_LAYER) is skipped: it has no
-    // map slot and resolves through the SHARED_EXPERT_ID origin lane.
-    for (uint32_t e = 0u; e < (uint32_t)MAX_EXPERTS_PER_LAYER; ++e) {
-        bool local_every_layer = true;
-        for (uint32_t l = 0u; l < active_layers; ++l) {
-            if (table.local_slot[l][e] == EXPERT_SLOT_UNBOUND) {
-                local_every_layer = false;
-                break;
-            }
-        }
-        if (local_every_layer) {
-            h_router_map_->expert_to_devices[e][logical_id] = 1u;
-        }
-    }
+    ComputeExpertPlacement(*h_router_map_, (uint32_t)logical_id, table);
 }
 
 bool HostScheduler::IsExpertPoolBound() const
