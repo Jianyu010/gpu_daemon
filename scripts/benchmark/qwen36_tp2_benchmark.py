@@ -32,6 +32,15 @@ import qwen36_prefill_tapid as tapid_runner  # noqa: E402
 
 
 TOKENS = (4, 32, 64, 1024, 10000)
+# Match the existing TP2 golden gate. Its 1% allowance covers numerical drift
+# from partitioned accumulation; the 1e-6 core-profile gate is for single-card
+# bit-identity and is not the TP acceptance policy.
+TP_GOLDEN_REL_RMS_RELATIVE_TOLERANCE = 0.01
+CASE_PROVENANCE_FIELDS = (
+    "tokens", "prompt_index", "prompt", "prompts_path", "prompts_sha256",
+    "prompt_sha256", "manifest_path", "manifest_sha256", "artifact_path",
+    "artifact_sha256",
+)
 
 
 def _sha256(path: Path) -> str:
@@ -40,6 +49,22 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1 << 20), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def validate_manifest_provenance(manifest, *, expected, manifest_path: Path) -> None:
+    """Reject reference artifacts captured from a different model/input set."""
+    for key, value in expected.items():
+        observed = manifest.get(key)
+        if observed != value:
+            raise ValueError(
+                f"reference manifest {key}={observed!r}, expected {value!r}: "
+                f"{manifest_path}"
+            )
+
+
+def case_provenance(case) -> dict[str, object]:
+    """Return serializable input identity without embedding large tensors."""
+    return {key: case[key] for key in CASE_PROVENANCE_FIELDS}
 
 
 def _percentile(values, fraction: float) -> float:
@@ -84,6 +109,10 @@ def _case_specs(args):
 
 
 def load_cases(args):
+    checkpoint_index = Path(args.checkpoint).resolve() / "model.safetensors.index.json"
+    if not checkpoint_index.is_file():
+        raise FileNotFoundError(f"checkpoint index is missing: {checkpoint_index}")
+    checkpoint_index_sha256 = _sha256(checkpoint_index)
     cases = []
     for prompts_path, reference_dir, prompt_index in _case_specs(args):
         reference_dir = Path(reference_dir)
@@ -95,6 +124,15 @@ def load_cases(args):
             )
         manifest = tapid_runner._load_manifest(manifest_path)
         prompts = common.load_prompts(prompts_path)
+        expected_provenance = {
+            "model_id": common.MODEL_ID,
+            "revision": common.REVISION,
+            "index_sha256": checkpoint_index_sha256,
+            "prompts_sha256": common.prompts_sha256(prompts),
+        }
+        validate_manifest_provenance(
+            manifest, expected=expected_provenance, manifest_path=manifest_path
+        )
         entry = manifest.get("prompts", {}).get(str(prompt_index))
         if entry is None:
             raise ValueError(f"reference prompt {prompt_index} missing in {reference_dir}")
@@ -119,6 +157,8 @@ def load_cases(args):
             "prompt_index": prompt_index,
             "prompt": prompt,
             "prompts_path": str(prompts_path),
+            "prompts_sha256": expected_provenance["prompts_sha256"],
+            "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
             "manifest_path": str(manifest_path),
             "manifest_sha256": _sha256(manifest_path),
             "artifact_path": str(artifact_path),
@@ -153,8 +193,6 @@ def check_output(values, rows, cols, case, args):
         "relative_tolerance": args.rel_rms_relative_tolerance,
         "ok": ok,
     }
-    if not ok:
-        raise ValueError(f"strict correctness check failed for {case['tokens']} tokens: {report}")
     return report
 
 
@@ -199,10 +237,11 @@ def run(args):
     if args.check_only:
         print(json.dumps({
             "check_only": True,
-            "cases": [{"tokens": case["tokens"],
-                       "prompt_sha256": hashlib.sha256(case["prompt"].encode()).hexdigest(),
-                       "artifact_sha256": case["artifact_sha256"]}
-                      for case in cases],
+            "checkpoint_index": str(Path(args.checkpoint).resolve() / "model.safetensors.index.json"),
+            "checkpoint_index_sha256": _sha256(
+                Path(args.checkpoint).resolve() / "model.safetensors.index.json"
+            ),
+            "cases": [case_provenance(case) for case in cases],
         }, indent=2, sort_keys=True))
         return {"check_only": True}
 
@@ -244,6 +283,11 @@ def run(args):
         "serial_repeats": {"tokens_le_64": args.small_repeats,
                             "tokens_gt_64": args.large_repeats},
         "batch_counts": args.batch_counts,
+        "reference_cases": [case_provenance(case) for case in cases],
+        "correctness": {
+            "relative_tolerance": args.rel_rms_relative_tolerance,
+            "policy": "TP2 golden gate: all outputs must be within 1% of dev rel_rms",
+        },
         "measurements": {"single_batch": {}, "multi_batch": {}},
         "completed": False,
     }
@@ -364,6 +408,21 @@ def run(args):
         run_latency_phase,
         run_throughput_phase,
     )
+    correctness_checks = []
+    for section in result["measurements"].values():
+        for case_result in section.values():
+            correctness_checks.append(case_result["warmup_correctness"])
+            correctness_checks.extend(case_result.get("single_batch_latency", {}).get(
+                "correctness", []
+            ))
+            for wave in case_result.get("waves", {}).values():
+                correctness_checks.extend(wave["correctness"])
+    failed_checks = [check for check in correctness_checks if not check["ok"]]
+    result["correctness"].update({
+        "ok": not failed_checks,
+        "check_count": len(correctness_checks),
+        "failed_check_count": len(failed_checks),
+    })
     result["completed"] = True
     save_checkpoint()
     print(f"RESULT: wrote {args.output}", flush=True)
@@ -387,7 +446,8 @@ def parse_args(argv=None):
     parser.add_argument("--small-repeats", type=int, default=3)
     parser.add_argument("--large-repeats", type=int, default=2)
     parser.add_argument("--timeout-ms", type=int, default=7_200_000)
-    parser.add_argument("--rel-rms-relative-tolerance", type=float, default=0.01)
+    parser.add_argument("--rel-rms-relative-tolerance", type=float,
+                        default=TP_GOLDEN_REL_RMS_RELATIVE_TOLERANCE)
     parser.add_argument("--lib", type=Path)
     parser.add_argument("--check-only", action="store_true",
                         help="validate the checkpoint/reference input mapping without CUDA")
@@ -402,16 +462,21 @@ def parse_args(argv=None):
         parser.error("repeat counts must be positive")
     if args.timeout_ms <= 0 or args.rel_rms_relative_tolerance < 0:
         parser.error("timeout must be positive and relative tolerance non-negative")
+    if args.rel_rms_relative_tolerance > TP_GOLDEN_REL_RMS_RELATIVE_TOLERANCE:
+        parser.error(
+            "relative tolerance cannot be looser than the existing TP2 golden gate "
+            f"({TP_GOLDEN_REL_RMS_RELATIVE_TOLERANCE:g})"
+        )
     return args
 
 
 def main(argv=None):
     try:
-        run(parse_args(argv))
+        result = run(parse_args(argv))
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr, flush=True)
         return 2
-    return 0
+    return 0 if result.get("correctness", {}).get("ok", True) else 3
 
 
 if __name__ == "__main__":
