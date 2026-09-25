@@ -95,7 +95,7 @@ inline constexpr uint32_t kResidualSlot = kTopK + 1;   // index of residual slot
 // Segment-row tiling uses 32x256 tiles (rows <=128, cols <=256, elems <=16384).
 // At 10240 rows across 258 expert segments, the conservative bound is
 // floor((10240 + 31*258)/32)=569 row tiles; with 13 output-column tiles,
-// the down stage needs at most 569*13=7397 jobs, below the 10880 stage cap.
+// the down stage needs at most 569*13=7397 jobs, below the 16384 stage cap.
 inline constexpr uint32_t kExpertRouteWeightCol = kHidden;
 inline constexpr uint32_t kExpertContributionWidth = kHidden + 1u;
 

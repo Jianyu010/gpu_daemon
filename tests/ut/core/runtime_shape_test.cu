@@ -64,10 +64,30 @@ int main()
     const bool wide_choice_ok = tapid::DefaultStageTiling(wide_query, &wide_default);
     const tapid::RuntimeStageShape wide_shape = tapid::ResolveStageShape(
         wide_query.shape, wide_query.dep, wide_query.rows, wide_query.cols, wide_default);
-    Check("SDK default widens columns only when the maximum job count requires it",
+    // kMaxJobsPerStage is 16384 (raised for issue #188's wide 122B stages), so
+    // the widest in-capacity Uniform stage (kMaxTokens x TOKEN_COL_CAP at
+    // 128 columns = 80 * 162 = 12960 jobs) fits without widening. The 256-wide
+    // fallback stays pinned by the synthetic over-envelope query below; if a
+    // future cap raise makes that query fit at 128 columns, this test fails and
+    // forces the envelope contract to be re-examined.
+    const uint64_t envelope_jobs =
+        (((uint64_t)tapid::capacity::kMaxTokens + 127u) / 128u) *
+        (((uint64_t)TOKEN_COL_CAP + 127u) / 128u);
+    Check("SDK default keeps 128 columns while the envelope fits the job count",
           wide_choice_ok && default_uniform.tile_cols == 128u &&
-              wide_default.tile_rows == 128u && wide_default.tile_cols == 256u &&
-              wide_shape.valid && wide_shape.total_jobs <= tapid::capacity::kMaxJobsPerStage);
+              wide_default.tile_rows == 128u && wide_default.tile_cols == 128u &&
+              wide_shape.valid &&
+              wide_shape.total_jobs == envelope_jobs &&
+              envelope_jobs <= tapid::capacity::kMaxJobsPerStage);
+    tapid::TileChoice over_envelope_default{};
+    const tapid::TileQuery over_envelope_query{
+        StageShape::Uniform, StageDependency::RowStripe,
+        tapid::capacity::kMaxTokens, 2u * (uint32_t)TOKEN_COL_CAP,
+        2u * (uint32_t)TOKEN_COL_CAP, tapid::capacity::kWorkersPerDevice};
+    Check("SDK default widens columns once the job count exceeds the envelope",
+          tapid::DefaultStageTiling(over_envelope_query, &over_envelope_default) &&
+              over_envelope_default.tile_rows == 128u &&
+              over_envelope_default.tile_cols == 256u);
     Check("SDK default strategy makes RowReduce full width",
           tapid::DefaultStageTiling(
               tapid::TileQuery{StageShape::RowReduce, StageDependency::RowStripe,
