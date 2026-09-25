@@ -179,6 +179,17 @@ def run_benchmark_phases(session_factory, setup, latency, throughput):
         throughput(session)
 
 
+def make_tp2_benchmark_deployment(deployment_type, owner: int):
+    """Use the TP2 in-flight cap already exercised by gate G1.2."""
+    return deployment_type(
+        tp_degree=2,
+        tp_group=0b11,
+        residual_owner=owner,
+        flags=1,
+        inflight_quota=2,
+    )
+
+
 def run(args):
     import torch
     from tapid.bench.abi import Abi, DTYPE_F32, N_TOKEN_BUFFER, N_WORK_SLABS
@@ -197,9 +208,7 @@ def run(args):
 
     checkpoint = args.checkpoint.resolve()
     abi = Abi(args.lib)
-    deployment = Deployment(tp_degree=2, tp_group=0b11,
-                            residual_owner=args.owner, flags=1,
-                            inflight_quota=0)  # verify rank replicas
+    deployment = make_tp2_benchmark_deployment(Deployment, args.owner)
     index_path, bundles = _load_model_weights(args, abi, deployment)
     pipeline = common.production_pipeline(abi, include_final_norm=True)
     session_work_slabs = max(args.latency_work_slabs, args.throughput_work_slabs)
@@ -223,6 +232,7 @@ def run(args):
             "tp_degree": 2,
             "tp_group": deployment.tp_group,
             "residual_owner": deployment.residual_owner,
+            "inflight_quota": deployment.inflight_quota,
             "verify_replicas": True,
             "compiled_work_slabs": int(abi[N_WORK_SLABS]),
             "session_work_slabs": session_work_slabs,

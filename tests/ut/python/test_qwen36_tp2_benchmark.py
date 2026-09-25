@@ -33,3 +33,21 @@ def test_latency_and_throughput_phases_share_one_live_session():
         "open", "enter", "setup", "latency", "throughput", "exit"
     ]
     assert len(session_ids) == 1
+
+
+def test_tp2_benchmark_plan_uses_verified_two_request_quota():
+    assert hasattr(benchmark, "make_tp2_benchmark_deployment")
+
+    class FakeDeployment:
+        def __init__(self, **kwargs):
+            self.values = kwargs
+
+    deployment = benchmark.make_tp2_benchmark_deployment(FakeDeployment, owner=1)
+
+    assert deployment.values == {
+        "tp_degree": 2,
+        "tp_group": 0b11,
+        "residual_owner": 1,
+        "flags": 1,
+        "inflight_quota": 2,
+    }
