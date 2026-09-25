@@ -798,6 +798,9 @@ struct DataBlock {
     //   under ONE index. Enumerate sidecars via a substrate-owned registry so a new sidecar auto-participates
     //   with no WorkerOp edit. See IMPLEMENT_step1 §R4.
     uint32_t   n_rows_meta{0};       // valid length for row-parallel dest_route/token_id/contrib_count(/valid) arrays
+    // Block-level routed-carrier header stamped by the router and read by core_ep_dispatch.
+    uint32_t   routed_payload_cols{0};
+    uint32_t   routed_slot_count{0};
 
     // Step 4.5 (issues #30/#31): reception-ring ownership. 0xFFFFFFFF = normal work block.
     // Otherwise: this block is a carved recv-ring slot fed by sender device `recv_src_device`;
@@ -1120,6 +1123,10 @@ struct ScoreBoard {
     // valid count (a destination that receives no rows still publishes, G2.3).
     uint32_t dest_rows[MAX_DEVICES]{};
     static constexpr uint32_t DEST_ROWS_UNSET = 0xFFFFFFFFu;
+    // C-EP4 per-firing histogram/prefix cursors. One row per logical device,
+    // one bucket per routed expert plus shared and SELF. Count/prefix/scatter
+    // stages are separated by full barriers, so each body owns one phase.
+    uint32_t ep_route_counts[MAX_DEVICES][MAX_EXPERTS_PER_LAYER + 2u]{};
     volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
 

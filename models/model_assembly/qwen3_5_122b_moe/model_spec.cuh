@@ -9,7 +9,7 @@
 // static_asserts that pin the model inside the core's compile-time capacity.
 //
 // ID allocation (issue #188 reserves these; job mc-tp owns 64-79/160-179):
-//   BlockClass 80-95, FuncType 180-199.
+//   Qwen owns BlockClass 80-81 and 85-95, FuncType 180-199; core EP kinds own 82-84.
 //
 // Layer cadence: 48 layers = 36 linear_attention (GDN) + 12 full_attention,
 // full_attention_interval = 4. Hidden 3072; 256 routed experts, top-8,
@@ -18,6 +18,7 @@
 
 #include "tapid/sop.cuh"
 #include "tapid/routed_carrier.cuh"
+#include "tapid/ep.cuh"
 
 namespace qwen35_122b {
 
@@ -86,9 +87,9 @@ inline constexpr FuncType MoeDown = (FuncType)185;
 namespace node {
 inline constexpr BlockClass MoeRouter      = (BlockClass)80;
 inline constexpr BlockClass MoeExpert      = (BlockClass)81;
-inline constexpr BlockClass CoreEpDispatch = (BlockClass)82;
-inline constexpr BlockClass CoreEpReturn   = (BlockClass)83;
-inline constexpr BlockClass CoreEpCombine  = (BlockClass)84;
+inline constexpr BlockClass CoreEpDispatch = tapid::ep::kCoreEpDispatchKind;
+inline constexpr BlockClass CoreEpReturn   = tapid::ep::kCoreEpReturnKind;
+inline constexpr BlockClass CoreEpCombine  = tapid::ep::kCoreEpCombineKind;
 }
 
 // ---- Capacity pins ----

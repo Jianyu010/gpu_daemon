@@ -117,6 +117,8 @@ __host__ __device__ inline void SubstrateReleaseToCleaned(DataBlock* blk)
     blk->bound_sb = nullptr;
     blk->token_row_n = 0u;
     blk->token_col_n = 0u;
+    blk->routed_payload_cols = 0u;
+    blk->routed_slot_count = 0u;
     blk->count.store(0u, cuda::memory_order_release);
 #ifdef __CUDA_ARCH__
     // Issue #162/#164: mirror FIRST, authoritative LAST. A release store on the

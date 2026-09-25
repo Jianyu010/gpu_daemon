@@ -192,6 +192,49 @@ void TestPp2()
           FanoutMaskFor(p, kCorePpRouteKind, 2u, kFanoutMaskFromPlan) == 0x2u);
 }
 
+void TestEpLowering()
+{
+    ParallelPlan p = MakeDefaultPlan();
+    p.ep_group = 0xCu;
+    p.mixer_group = 0x3u;
+    p.residual_owner = 0u;
+    Step st[8];
+    const BlockClass kinds[2] = {kA, kB};
+    const uint16_t layers[2] = {7u, 7u};
+    const uint8_t marks[2] = {STEP_FLAG_EP_DISPATCH, STEP_FLAG_EP_RETURN};
+    Build(st, kinds, layers, marks, 2u);
+    uint32_t entry = 0u;
+    const uint32_t n = LowerProgramInPlace(p, st, 2u, 8u, &entry);
+    const BlockClass want[5] = {
+        kA, tapid::ep::kCoreEpDispatchKind, kB,
+        tapid::ep::kCoreEpReturnKind, tapid::ep::kCoreEpCombineKind};
+    bool kinds_ok = n == 5u;
+    for (uint32_t i = 0u; kinds_ok && i < 5u; ++i)
+        kinds_ok = st[i].node_kind == want[i];
+    Check("ep: dispatch follows router and return/combine follow expert", kinds_ok);
+    bool pc_ok = n == 5u && st[4].next_pc == 4u &&
+        (st[4].flags & STEP_FLAG_TERMINAL) != 0u;
+    for (uint32_t i = 0u; pc_ok && i + 1u < n; ++i)
+        pc_ok = st[i].next_pc == i + 1u &&
+            (st[i].flags & (STEP_FLAG_EP_DISPATCH | STEP_FLAG_EP_RETURN |
+                            STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META)) == 0u;
+    Check("ep: fallthrough, marks cleared, and terminal moves to combine", pc_ok);
+    Check("ep: entry remap", entry == 0u);
+    Check("ep mask: dispatch reaches experts and mixers",
+          FanoutMaskFor(p, tapid::ep::kCoreEpDispatchKind, 7u,
+                        kFanoutMaskFromPlan) == 0xFu);
+    Check("ep mask: return reaches mixer group",
+          FanoutMaskFor(p, tapid::ep::kCoreEpReturnKind, 7u,
+                        kFanoutMaskFromPlan) == 0x3u);
+
+    Step mixed[4];
+    const uint8_t mixed_marks[2] = {
+        (uint8_t)(STEP_FLAG_TP_PARTIAL | STEP_FLAG_EP_DISPATCH), 0u};
+    Build(mixed, kinds, layers, mixed_marks, 2u);
+    Check("ep: combined TP and EP mark rejected until placement is specified",
+          LowerProgramInPlace(Tp2(), mixed, 2u, 4u, nullptr) == 0u);
+}
+
 void TestRejects()
 {
     Step st[4];
@@ -295,6 +338,7 @@ int main()
     TestTp2MissingVariant();
     TestTp4();
     TestPp2();
+    TestEpLowering();
     TestRejects();
     TestValidateAndMasks();
     TestResultCopies();

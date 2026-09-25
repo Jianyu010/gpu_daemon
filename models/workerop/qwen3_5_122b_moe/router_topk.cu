@@ -122,6 +122,8 @@ __device__ bool RouterTopkBody(tapid::TileCtx& ctx)
         ctx.in_dtype != DType::F32 || ctx.out_dtype != DType::F32) {
         return false;
     }
+    if (ctx.row_beg == 0u && ctx.col_beg == 0u && ctx.tl.linear_id == 0u)
+        ctx.set_routed_carrier_shape(kCarrierPayloads * kHidden, kCarrierSlots);
     const uint32_t out_stride = ctx.out_stride;
     const uint32_t in_stride  = ctx.in_stride;
     const float* h1 = static_cast<const float*>(ctx.in_[0]);

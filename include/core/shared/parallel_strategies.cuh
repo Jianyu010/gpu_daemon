@@ -27,13 +27,13 @@
 #include "capacity.cuh"
 #include "config.cuh"
 #include "buffer_types.cuh"
+#include "core_ep.cuh"
 #include "sop_registry.cuh"
 #include "parallel_plan.cuh"   // ParallelPlan POD + installed-plan loader (leaf header)
 
 namespace tapid::ps {
 
-// Core communication SOP node kinds (issue #187, reserved BlockClass ids
-// 64-79). LowerProgram inserts these into the physical program; the SOP
+// Core communication SOP node kinds. LowerProgram inserts these into the physical program; the SOP
 // descriptors + bodies are registered by core (src/core/shared/core_comm_sops.cu).
 inline constexpr BlockClass kCoreTpBcastKind = (BlockClass)64;
 inline constexpr BlockClass kCoreTpSumKind   = (BlockClass)65;
@@ -47,9 +47,11 @@ inline constexpr BlockClass kCorePpRouteKind = (BlockClass)66;
 // legacy read of it can never name a real device.
 inline constexpr uint32_t kFanoutMaskFromPlan = 0x80000000u;
 
-// Semantic marks riding the free Step.flags bits (§6.2). EP bits (0x10/0x20)
-// are reserved for issue #188 and are NOT defined here.
+// Semantic marks riding the free Step.flags bits (§6.2): TP reduction and EP
+// dispatch/return lowering annotations.
 inline constexpr uint8_t STEP_FLAG_TP_PARTIAL = 0x08u;
+inline constexpr uint8_t STEP_FLAG_EP_DISPATCH = 0x10u;
+inline constexpr uint8_t STEP_FLAG_EP_RETURN   = 0x20u;
 
 // PP split boundary: true when layer_idx opens a new PP stage (the first layer
 // of stage s, for s in [1, pp_stages)). Pure, so LowerProgram can use it on
@@ -237,6 +239,15 @@ __host__ __device__ inline uint32_t FanoutMaskFor(const ParallelPlan& p, BlockCl
         const uint32_t dev = PpDeviceOfStage(p, PpStageOfLayer(p, layer_idx));
         return dev < (uint32_t)MAX_DEVICES ? (1u << dev) : 0u;
     }
+    if (kind == ep::kCoreEpDispatchKind) {
+        const uint32_t mask = (uint32_t)(p.ep_group | p.mixer_group);
+        return mask != 0u ? mask : (1u << (uint32_t)p.residual_owner);
+    }
+    if (kind == ep::kCoreEpReturnKind) {
+        return p.mixer_group != 0u
+            ? (uint32_t)p.mixer_group
+            : (1u << (uint32_t)p.residual_owner);
+    }
     return 0u;   // an unknown plan-resolved kind has no destination: the claim fails loudly
 }
 
@@ -280,9 +291,13 @@ __host__ __device__ inline uint32_t LowerProgramInPlace(const ParallelPlan& plan
 
     bool any_mark = false;
     for (uint32_t i = 0u; i < n; i++) {
-        if ((steps[i].flags & STEP_FLAG_TP_PARTIAL) != 0u) { any_mark = true; break; }
+        if ((steps[i].flags & (STEP_FLAG_TP_PARTIAL | STEP_FLAG_EP_DISPATCH |
+                               STEP_FLAG_EP_RETURN)) != 0u) {
+            any_mark = true;
+            break;
+        }
     }
-    if (!IsTp(p) && p.pp_stages <= 1u && !any_mark) return n;   // verbatim
+    if (!IsTp(p) && p.pp_stages <= 1u && !any_mark) return n;
 
     // Lowering assumes the folded straight-line program the unroll produces.
     for (uint32_t i = 0u; i < n; i++) {
@@ -290,65 +305,97 @@ __host__ __device__ inline uint32_t LowerProgramInPlace(const ParallelPlan& plan
         if (terminal ? steps[i].next_pc != i : steps[i].next_pc != i + 1u) return 0u;
     }
 
-    // Pass 1: physical length, variant availability, entry remap.
     uint32_t out = 0u;
     uint32_t new_entry = 0u;
     bool pp_split_seen[3] = {false, false, false};
     for (uint32_t i = 0u; i < n; i++) {
-        const Step& L = steps[i];
-        const bool route_here = p.pp_stages > 1u && IsPpSplitLayer(p, L.layer_idx) &&
-                                (i == 0u || steps[i - 1u].layer_idx != L.layer_idx);
+        const Step& logical = steps[i];
+        const bool route_here = p.pp_stages > 1u && IsPpSplitLayer(p, logical.layer_idx) &&
+                                (i == 0u || steps[i - 1u].layer_idx != logical.layer_idx);
         if (route_here) {
             for (uint32_t s = 0u; s + 1u < (uint32_t)p.pp_stages; s++)
-                if ((uint32_t)L.layer_idx == (uint32_t)p.pp_split[s])
+                if ((uint32_t)logical.layer_idx == (uint32_t)p.pp_split[s])
                     pp_split_seen[s] = true;
         }
-        const bool partial = (L.flags & STEP_FLAG_TP_PARTIAL) != 0u;
+        const uint8_t flags = logical.flags;
+        const bool partial = (flags & STEP_FLAG_TP_PARTIAL) != 0u;
+        const bool ep_dispatch = (flags & STEP_FLAG_EP_DISPATCH) != 0u;
+        const bool ep_return = (flags & STEP_FLAG_EP_RETURN) != 0u;
+        // Combined TP and EP lowering has a separate placement contract; fail
+        // closed until that plan is specified rather than duplicating carriers.
+        if (partial && (ep_dispatch || ep_return)) return 0u;
         if (entry_pc != nullptr && i == *entry_pc) new_entry = out;
         if (route_here) out++;
-        if (IsTp(p) && partial && SopVariantForKind(L.node_kind, p.tp_degree) == 0u)
+        if (IsTp(p) && partial && SopVariantForKind(logical.node_kind, p.tp_degree) == 0u)
             return 0u;
         out += (IsTp(p) && partial) ? 3u : 1u;
+        if (ep_dispatch) out++;
+        if (ep_return) out += 2u;
         if (out > cap) return 0u;
     }
     for (uint32_t s = 0u; s + 1u < (uint32_t)p.pp_stages; s++)
         if (!pp_split_seen[s]) return 0u;
     const uint32_t n_phys = out;
 
-    // Pass 2: fill backwards. Every logical step moves to an index >= its own,
-    // so walking from the end never overwrites a step that is still unread.
     uint32_t w = n_phys;
     for (uint32_t k = n; k > 0u; k--) {
         const uint32_t i = k - 1u;
-        const Step L = steps[i];
-        const bool route_here = p.pp_stages > 1u && IsPpSplitLayer(p, L.layer_idx) &&
-                                (i == 0u || steps[i - 1u].layer_idx != L.layer_idx);
-        const bool partial = (L.flags & STEP_FLAG_TP_PARTIAL) != 0u;
-        Step compute = L;
-        compute.flags = (uint8_t)(L.flags & ~STEP_FLAG_TP_PARTIAL);
-        if (IsTp(p) && partial)
-            compute.node_kind = (BlockClass)SopVariantForKind(L.node_kind, p.tp_degree);
-        if (IsTp(p) && partial) {
-            Step sum{};
-            sum.node_kind = kCoreTpSumKind;
-            sum.layer_idx = L.layer_idx;
-            sum.flags = (uint8_t)(compute.flags & (STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META));
-            Step bcast{};
-            bcast.node_kind = kCoreTpBcastKind;
-            bcast.layer_idx = L.layer_idx;
-            compute.flags = (uint8_t)(compute.flags & ~(STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META));
-            steps[--w] = sum;
-            steps[--w] = bcast;
-            steps[--w] = compute;
-        } else {
-            steps[--w] = compute;
-        }
+        const Step logical = steps[i];
+        const bool route_here = p.pp_stages > 1u && IsPpSplitLayer(p, logical.layer_idx) &&
+                                (i == 0u || steps[i - 1u].layer_idx != logical.layer_idx);
+        const bool partial = (logical.flags & STEP_FLAG_TP_PARTIAL) != 0u;
+        const bool ep_dispatch = (logical.flags & STEP_FLAG_EP_DISPATCH) != 0u;
+        const bool ep_return = (logical.flags & STEP_FLAG_EP_RETURN) != 0u;
+        Step chain[6]{};
+        uint32_t chain_n = 0u;
         if (route_here) {
             Step route{};
             route.node_kind = kCorePpRouteKind;
-            route.layer_idx = L.layer_idx;
-            steps[--w] = route;
+            route.layer_idx = logical.layer_idx;
+            chain[chain_n++] = route;
         }
+        Step compute = logical;
+        compute.flags = (uint8_t)(logical.flags &
+            ~(STEP_FLAG_TP_PARTIAL | STEP_FLAG_EP_DISPATCH | STEP_FLAG_EP_RETURN));
+        if (IsTp(p) && partial)
+            compute.node_kind = (BlockClass)SopVariantForKind(logical.node_kind, p.tp_degree);
+        chain[chain_n++] = compute;
+        if (IsTp(p) && partial) {
+            Step bcast{};
+            bcast.node_kind = kCoreTpBcastKind;
+            bcast.layer_idx = logical.layer_idx;
+            chain[chain_n++] = bcast;
+            Step sum{};
+            sum.node_kind = kCoreTpSumKind;
+            sum.layer_idx = logical.layer_idx;
+            chain[chain_n++] = sum;
+        }
+        if (ep_dispatch) {
+            Step dispatch{};
+            dispatch.node_kind = ep::kCoreEpDispatchKind;
+            dispatch.layer_idx = logical.layer_idx;
+            chain[chain_n++] = dispatch;
+        }
+        if (ep_return) {
+            Step ret{};
+            ret.node_kind = ep::kCoreEpReturnKind;
+            ret.layer_idx = logical.layer_idx;
+            chain[chain_n++] = ret;
+            Step combine{};
+            combine.node_kind = ep::kCoreEpCombineKind;
+            combine.layer_idx = logical.layer_idx;
+            chain[chain_n++] = combine;
+        }
+        const uint8_t terminal = (uint8_t)(logical.flags &
+            (STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META));
+        if (chain_n > 1u) {
+            for (uint32_t j = 0u; j + 1u < chain_n; j++) {
+                chain[j].flags = (uint8_t)(chain[j].flags &
+                    ~(STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META));
+            }
+            chain[chain_n - 1u].flags = terminal;
+        }
+        for (uint32_t j = chain_n; j > 0u; j--) steps[--w] = chain[j - 1u];
     }
 
     for (uint32_t i = 0u; i < n_phys; i++) {

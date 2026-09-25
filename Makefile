@@ -739,6 +739,14 @@ EXPERT_WEIGHTS_TEST_TARGET := $(BUILD_DIR)/expert_weights_test
 ROUTER_TOPK_TEST_TARGET := $(BUILD_DIR)/router_topk_test
 
 MOE_EXPERT_TEST_TARGET := $(BUILD_DIR)/moe_expert_test
+CORE_EP_TEST_TARGET := $(BUILD_DIR)/core_ep_test
+
+.PHONY: core-ep-test
+core-ep-test: $(CORE_EP_TEST_TARGET)
+
+$(CORE_EP_TEST_TARGET): tests/ut/core/core_ep_test.cu $(SRC_DIR)/core/shared/core_ep_sops.cu \
+        $(SRC_DIR)/core/shared/registries.cu $(SRC_DIR)/core/shared/parallel_strategies.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 .PHONY: moe-expert-test
 moe-expert-test: $(MOE_EXPERT_TEST_TARGET)

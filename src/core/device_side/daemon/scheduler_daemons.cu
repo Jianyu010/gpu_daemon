@@ -268,6 +268,8 @@ __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to)
     to->expert_id      = ti->expert_id;
     to->token_col_n    = ti->token_col_n;
     to->token_row_n    = ti->token_row_n;
+    to->routed_payload_cols = 0u;
+    to->routed_slot_count = 0u;
     to->dtype          = ti->dtype;   // #71: dtype travels the advance, like TokenId
     to->request_id     = ti->request_id;
     to->count.store(0u, cuda::memory_order_release);
@@ -582,6 +584,8 @@ __device__ void InitRemoteOutBuffer(DataBlock* ti, DataBlock* to, uint32_t pc_ou
     to->expert_id      = ti->expert_id;
     to->token_col_n    = ti->token_col_n;
     to->token_row_n    = ti->token_row_n;
+    to->routed_payload_cols = 0u;
+    to->routed_slot_count = 0u;
     to->dtype          = ti->dtype;   // #71: dtype travels the advance, like TokenId
     to->request_id     = ti->request_id;
     to->bound_sb       = nullptr;             // receiver owns it via land-!=-run admission
@@ -844,6 +848,13 @@ __device__ bool PlaceArrivalRows(
                                             : 1u);
             cc.expected = (exp != 0u) ? exp : 1u;
             cc.arrived  = 0u;
+            if (win->sink->matrix == nullptr ||
+                win->sink->token_col_cap < output_cols) return false;
+            const uint32_t elem_bytes = DTypeBytes(win->sink->dtype);
+            char* row_bytes = reinterpret_cast<char*>(win->sink->matrix) +
+                              (uint64_t)dest * win->sink->token_col_cap * elem_bytes;
+            for (uint64_t b = 0u; b < (uint64_t)output_cols * elem_bytes; ++b)
+                row_bytes[b] = 0;
             win->sink->token_id[dest] = tok;
         }
         DestRoute route{};
