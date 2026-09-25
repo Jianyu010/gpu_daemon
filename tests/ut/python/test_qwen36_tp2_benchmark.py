@@ -94,7 +94,8 @@ def test_case_summary_keeps_reference_and_prompt_provenance():
 
     summary = benchmark.case_provenance(case)
 
-    assert summary == case
+    assert summary == {key: value for key, value in case.items() if key != "prompt"}
+    assert "prompt" not in summary
     assert "embedding" not in summary
     assert "expected" not in summary
 

@@ -37,7 +37,7 @@ TOKENS = (4, 32, 64, 1024, 10000)
 # bit-identity and is not the TP acceptance policy.
 TP_GOLDEN_REL_RMS_RELATIVE_TOLERANCE = 0.01
 CASE_PROVENANCE_FIELDS = (
-    "tokens", "prompt_index", "prompt", "prompts_path", "prompts_sha256",
+    "tokens", "prompt_index", "prompts_path", "prompts_sha256",
     "prompt_sha256", "manifest_path", "manifest_sha256", "artifact_path",
     "artifact_sha256",
 )
