@@ -312,28 +312,72 @@ def build_loaded_model(raw: Mapping[str, object],
 
 # ---- pipeline --------------------------------------------------------------
 
-def ep_pipeline(abi):
-    """The logical four-layer EP-marked pipeline.
+def ep_pipeline(abi, *, through_layer=None, stop="final_norm"):
+    """The logical four-layer EP-marked pipeline, optionally truncated per layer.
 
-    Three GDN layers fold into one Repeat; layer 3 (full attention) and the final
-    norm are FLAT so the terminal flag lands on a single step. The router node of
-    every layer carries EP_DISPATCH and the expert node carries EP_RETURN, so
-    LowerProgramInPlace inserts the three core_ep_* steps around each."""
+    Full form (``through_layer=None``): three GDN layers fold into one Repeat;
+    layer 3 (full attention) and the final norm are FLAT so the terminal flag
+    lands on a single step. The router node of every layer carries EP_DISPATCH
+    and the expert node carries EP_RETURN, so LowerProgramInPlace inserts the
+    three core_ep_* steps around each.
+
+    ``through_layer=N`` (0..NUM_LAYERS-1) with ``stop`` builds a prefix program
+    for the G2.1 per-layer golden compare. The standard submit/fetch path only
+    surfaces a terminal sink, so the prefix truncates the program at a node
+    boundary whose sink output IS a reference tensor:
+
+    * ``stop="moe"`` — layers 0..N-1 complete, then layer N's mixer, router
+      (EP_DISPATCH) and expert (EP_RETURN). Lowering appends core_ep_return +
+      core_ep_combine and moves the terminal flag onto the combine, whose
+      weighted sum over the routed/shared contributions plus the weight-1 SELF
+      residual is exactly the reference ``layer.N.residual_out``.
+    * ``stop="mixer"`` — layers 0..N-1 complete, then only layer N's mixer as
+      the terminal sink. Its output is the post-residual mixer result
+      ``x_N + mixer_out_N`` (reference: the previous layer's ``residual_out``
+      plus ``layer.N.mixer_out``; for N=0 the embedding), which localizes
+      mixer-half errors separately from the EP half."""
 
     from tapid.bench.pipeline import Node, Pipeline, Repeat
 
-    group = (
-        Node("qwen35_122b_gdn_mixer", 0, delta=0),
-        Node("qwen35_122b_router_topk", 0, delta=0, marks=EP_DISPATCH_MARK),
-        Node("qwen35_122b_moe_expert", 0, delta=0, marks=EP_RETURN_MARK),
-    )
-    nodes: list = [Repeat(group, count=3, stride=1, base=0)]
-    nodes.extend((
-        Node("qwen35_122b_fa_mixer", 3),
-        Node("qwen35_122b_router_topk", 3, marks=EP_DISPATCH_MARK),
-        Node("qwen35_122b_moe_expert", 3, marks=EP_RETURN_MARK),
-        Node("qwen35_122b_final_norm", 3),
-    ))
+    def mixer(layer):
+        kind = "qwen35_122b_gdn_mixer" if layer < NUM_LAYERS - 1 \
+            else "qwen35_122b_fa_mixer"
+        return Node(kind, layer, delta=0)
+
+    def router(layer):
+        return Node("qwen35_122b_router_topk", layer, delta=0,
+                    marks=EP_DISPATCH_MARK)
+
+    def expert(layer):
+        return Node("qwen35_122b_moe_expert", layer, delta=0,
+                    marks=EP_RETURN_MARK)
+
+    if through_layer is None:
+        if stop != "final_norm":
+            raise ValueError(f"stop={stop!r} only applies with through_layer")
+        group = (mixer(0), router(0), expert(0))
+        nodes: list = [Repeat(group, count=3, stride=1, base=0)]
+        nodes.extend((mixer(3), router(3), expert(3),
+                      Node("qwen35_122b_final_norm", 3)))
+        return Pipeline(nodes, abi)
+
+    if stop not in ("mixer", "moe"):
+        raise ValueError(f"stop must be 'mixer' or 'moe', got {stop!r}")
+    if not isinstance(through_layer, int) or not 0 <= through_layer < NUM_LAYERS:
+        raise ValueError(
+            f"through_layer must be an int in 0..{NUM_LAYERS - 1}, "
+            f"got {through_layer!r}")
+    nodes = []
+    if through_layer > 0:
+        # Layers 0..N-1 are complete GDN groups (N <= 3 keeps them below the
+        # full-attention layer), folded exactly like the full pipeline.
+        group = (mixer(0), router(0), expert(0))
+        nodes.append(Repeat(group, count=through_layer, stride=1, base=0))
+    if stop == "mixer":
+        nodes.append(mixer(through_layer))
+    else:
+        nodes.extend((mixer(through_layer), router(through_layer),
+                      expert(through_layer)))
     return Pipeline(nodes, abi)
 
 

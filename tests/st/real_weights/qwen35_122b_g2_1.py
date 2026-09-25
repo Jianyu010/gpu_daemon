@@ -4,24 +4,30 @@
 Loads the four-layer fixture with `models.model_assembly.qwen3_5_122b_moe.loader`,
 installs the EP-marked logical pipeline through `Session.load_model` (single-card
 {dev0}, every contribution on the self-lane), then replays the HF FP32 reference
-embeddings at 4 / 32 / 64 / 1024 tokens and compares the final hidden state to the
-golden `final_norm_out` captured under
-`/data/ljy/g2_1/qwen35-122b-4layer-reference-20260925/`.
+embeddings at 4 / 32 / 64 / 1024 tokens and gates:
+
+1. the full pipeline's final hidden state against the golden `final_norm_out`
+   (rel-rms/max-abs + repeat determinism), and
+2. per-layer prefix programs against the layer reference tensors. A program
+   truncated after layer N's expert step fetches `layer.N.residual_out` (the
+   terminal flag lowers onto core_ep_combine); one truncated after layer N's
+   mixer fetches the post-residual mixer result, compared against the reference
+   `residual_out(N-1) + mixer_out(N)` (embedding for N=0). This localizes a
+   mismatch to one layer and one half (mixer vs EP) without any core
+   intermediate-readback support.
 
 The reference embeds its token ids itself; TAPID has no embedding stage, so the
 runner feeds the widened FP32 `embed_out` tensor straight in. References are read
 exactly as the `qwen35_122b_reference.py` producer wrote them (artifact keys
-`input_ids`, `embed_out`, `layer.N.*`, `final_norm_out`).
-
-Per-layer dump comparison is NOT yet wired here: the standard submit/fetch path
-only surfaces the terminal hidden state. Once the layer-dump readback exists,
-extend `collect_layer_dumps` below to compare `layer.N.*` too.
+`input_ids`, `embed_out`, `layer.N.*`, `final_norm_out`). The remaining dumped
+tensors (pre_norm_out, router_*, expert_out, recombine_out) are internal to
+stages/carriers and need a core readback feature; see `layer_reference_keys`.
 
 Run (queued, never `gpu reserve`):
     gpu run --gpus 1 --wait --timeout 90m -- \\
-      python3 tests/st/real_weights/qwen35_122b_g2_1.py \
-        --checkpoint /data/models/Qwen3.5-122B-A10B \
-        --reference-dir /data/ljy/g2_1/qwen35-122b-4layer-reference-20260925 \
+      python3 tests/st/real_weights/qwen35_122b_g2_1.py \\
+        --checkpoint /data/models/Qwen3.5-122B-A10B \\
+        --reference-dir /data/ljy/g2_1/qwen35-122b-4layer-reference-20260925 \\
         --lib /data/ljy/worktrees/mc-ep/build/libtapid_py.so --gpu 0
 """
 
@@ -100,6 +106,37 @@ def load_reference_artifact(reference_dir: Path, entry: dict) -> dict:
     return tensors
 
 
+def layer_reference_keys() -> list[str]:
+    """Per-layer reference tensors the prefix-pipeline compare covers.
+
+    ``residual_out`` is the sink of a program truncated after layer N's expert
+    step (the terminal flag lowers onto core_ep_combine, whose weighted sum over
+    routed/shared contributions plus the weight-1 SELF residual is exactly the
+    layer output). ``mixer_out`` is compared through a program truncated after
+    layer N's mixer: its sink is the post-residual mixer result, checked against
+    the reference ``residual_out(N-1) + mixer_out(N)`` (embedding for N=0).
+
+    The remaining dumped tensors (pre_norm_out, router_logits, router_topk_ids,
+    router_topk_weights, expert_out, recombine_out) are stage- or carrier-
+    internal: the supported submit/fetch path surfaces terminal sinks only, so
+    comparing them needs a core intermediate-readback feature (tracked as the
+    follow-up to this gate, not improvised here)."""
+    return [f"layer.{n}.{key}"
+            for n in range(moe_loader.NUM_LAYERS)
+            for key in ("residual_out", "mixer_out")]
+
+
+def collect_layer_references(artifact: dict) -> dict:
+    """Keep only the tensors the run compares; drops the rest of the artifact."""
+    keep = {"embed_out": artifact["embed_out"].contiguous(),
+            "final_norm_out": artifact["final_norm_out"].contiguous()}
+    for key in layer_reference_keys():
+        if key not in artifact:
+            raise ValueError(f"reference artifact lacks {key}")
+        keep[key] = artifact[key].contiguous()
+    return keep
+
+
 def _n_parameters(raw: Mapping[str, object]) -> int:
     return sum(getattr(t, "numel", lambda: 0)() for t in raw.values())
 
@@ -154,7 +191,13 @@ def run(args) -> dict:
             reference_dir, manifest["artifacts"][str(token_lengths[0])])
         if tuple(probe["final_norm_out"].shape)[1] != moe_loader.HIDDEN:
             raise ValueError("final_norm_out width != loader HIDDEN")
+        missing_layers = [key for key in layer_reference_keys()
+                          if key not in probe]
+        if missing_layers:
+            raise ValueError(
+                f"reference artifact lacks per-layer tensors: {missing_layers}")
         report["check_only"] = True
+        report["layer_reference_tensors"] = layer_reference_keys()
         report["weight_prepare_seconds"] = time.monotonic() - load_started
         return report
 
@@ -178,11 +221,36 @@ def run(args) -> dict:
             deployment=Deployment(),
             timeout_ms=args.timeout_ms,
         )
+
+        # One reference load per token length; the kept tensors serve both the
+        # final-hidden gate and every per-layer prefix compare below.
+        references = {}
         for length in token_lengths:
             entry = manifest["artifacts"][str(length)]
             artifact = load_reference_artifact(reference_dir, entry)
-            embedding = artifact["embed_out"].contiguous()
-            golden = artifact["final_norm_out"].contiguous()
+            references[length] = collect_layer_references(artifact)
+            del artifact
+
+        def _submit_fetch(request_id, embedding, tokens):
+            session.submit(
+                request_id, embedding, tokens, moe_loader.HIDDEN, dtype=DTYPE_F32
+            )
+            values, rows, cols = session.fetch(
+                request_id, tokens * moe_loader.HIDDEN, timeout_ms=args.timeout_ms
+            )
+            if (rows, cols) != (tokens, moe_loader.HIDDEN):
+                raise RuntimeError(
+                    f"{tokens} tokens returned {rows}x{cols}, expected "
+                    f"{tokens}x{moe_loader.HIDDEN}"
+                )
+            return torch.tensor(values, dtype=torch.float32) \
+                .reshape(tokens, moe_loader.HIDDEN).contiguous()
+
+        # ---- phase 1: full pipeline, final hidden vs golden (primary gate) ----
+        for length in token_lengths:
+            reference = references[length]
+            embedding = reference["embed_out"]
+            golden = reference["final_norm_out"]
             tokens = length
             if tuple(golden.shape) != (tokens, moe_loader.HIDDEN):
                 raise ValueError(
@@ -195,23 +263,8 @@ def run(args) -> dict:
             for repeat in range(args.repeats):
                 request_id = 0x5210_0000 + length * 16 + repeat
                 started = time.monotonic()
-                session.submit(
-                    request_id, embedding, tokens, moe_loader.HIDDEN, dtype=DTYPE_F32
-                )
-                values, rows, cols = session.fetch(
-                    request_id, tokens * moe_loader.HIDDEN, timeout_ms=args.timeout_ms
-                )
+                outputs.append(_submit_fetch(request_id, embedding, tokens))
                 per_request_seconds.append(time.monotonic() - started)
-                if (rows, cols) != (tokens, moe_loader.HIDDEN):
-                    raise RuntimeError(
-                        f"{tokens} tokens returned {rows}x{cols}, expected "
-                        f"{tokens}x{moe_loader.HIDDEN}"
-                    )
-                outputs.append(
-                    torch.tensor(values, dtype=torch.float32)
-                    .reshape(tokens, moe_loader.HIDDEN)
-                    .contiguous()
-                )
 
             got = outputs[0]
             if not bool(torch.isfinite(got).all()):
@@ -229,7 +282,51 @@ def run(args) -> dict:
                 "per_request_seconds": per_request_seconds,
                 **metrics,
             }
-            del artifact, outputs, got, golden
+            del outputs, got, golden
+
+        # ---- phase 2: per-layer prefix programs vs layer reference tensors ----
+        # Each prefix installs a truncated program (weights stay bound) whose
+        # terminal sink surfaces one layer-half of the network. One submit per
+        # (prefix, length): the repeat-determinism gate is phase 1's job.
+        layer_reports = {str(length): {} for length in token_lengths}
+        for layer in range(moe_loader.NUM_LAYERS):
+            for stop in ("mixer", "moe"):
+                prefix = moe_loader.ep_pipeline(
+                    abi, through_layer=layer, stop=stop)
+                session.load_program(
+                    prefix.payload(), Deployment(), timeout_ms=args.timeout_ms
+                )
+                for length in token_lengths:
+                    reference = references[length]
+                    tokens = length
+                    request_id = (0x5211_0000 if stop == "mixer" else 0x5212_0000) \
+                        + layer * 0x100 + length
+                    started = time.monotonic()
+                    got = _submit_fetch(request_id, reference["embed_out"], tokens)
+                    seconds = time.monotonic() - started
+                    if stop == "mixer":
+                        residual_in = reference["embed_out"] if layer == 0 \
+                            else reference[f"layer.{layer - 1}.residual_out"]
+                        golden = residual_in + reference[f"layer.{layer}.mixer_out"]
+                    else:
+                        golden = reference[f"layer.{layer}.residual_out"]
+                    if not bool(torch.isfinite(got).all()):
+                        raise ValueError(
+                            f"layer {layer} {stop} prefix at {tokens} tokens: "
+                            "TAPID output is non-finite")
+                    metrics = error_metrics(got, golden)
+                    close = torch.isclose(got, golden, atol=args.atol, rtol=args.rtol)
+                    layer_reports[str(length)].setdefault(str(layer), {})[stop] = {
+                        "passed": bool(close.all()),
+                        "mismatched_elements": int((~close).sum()),
+                        "request_seconds": seconds,
+                        **metrics,
+                    }
+                    del got, golden
+
+        for length in token_lengths:
+            report["results"][str(length)]["layers"] = layer_reports[str(length)]
+        report["layer_reference_tensors"] = layer_reference_keys()
 
     report.update({
         "gpu": torch.cuda.get_device_name(args.gpu),
@@ -239,7 +336,12 @@ def run(args) -> dict:
         "tapid_library": str(abi.path.resolve()),
         "session_seconds": time.monotonic() - session_started,
     })
-    report["passed"] = all(result["passed"] for result in report["results"].values())
+    report["passed"] = all(
+        result["passed"]
+        and all(half["passed"]
+                for layer in result.get("layers", {}).values()
+                for half in layer.values())
+        for result in report["results"].values())
     return report
 
 

@@ -37,6 +37,21 @@ class FakeAbi:
         ]
 
 
+def _unrolled_steps(payload):
+    """(kind, flags, layer) per unrolled step, in execution order.
+
+    A REPEAT section's device unroll emits its whole body once per count with
+    layer_idx = base + r*stride + delta (the payload stores a 0 placeholder);
+    a FLAT section has explicit layer_idx and count == 1."""
+    steps = []
+    for si in range(payload.n_sections):
+        s = payload.sections[si]
+        body = [(s.steps[i].node_kind, s.steps[i].flags, s.steps[i].layer_idx)
+                for i in range(s.n_steps)]
+        steps.extend(body * (s.count if s.tag == A.SECTION_REPEAT else 1))
+    return steps
+
+
 def test_pipeline_has_13_logical_steps_and_ep_marks():
     pipeline = loader.ep_pipeline(FakeAbi())
     assert pipeline._n_steps == 13
@@ -65,6 +80,84 @@ def test_pipeline_has_13_logical_steps_and_ep_marks():
     experts = [f for k, f in steps if k == 81]
     assert all(f & EP_DISPATCH_MARK for f in routers)
     assert all(f & EP_RETURN_MARK for f in experts)
+
+
+GDN_MIXER, FA_MIXER, ROUTER, EXPERT = 85, 86, 80, 81
+
+
+def _terminal_flags():
+    return A.STEP_FLAG_TERMINAL | A.STEP_FLAG_TERMINAL_META
+
+
+def test_prefix_pipeline_through_expert_ends_terminal_on_marked_expert():
+    # stop="moe" N=3: three complete GDN groups + FA mixer/router/expert. The
+    # terminal flag lands on the EP_RETURN-marked expert; lowering moves it onto
+    # the inserted core_ep_combine, whose output is layer N's residual_out.
+    pipeline = loader.ep_pipeline(FakeAbi(), through_layer=3, stop="moe")
+    steps = _unrolled_steps(pipeline.payload())
+    kinds = [k for k, _, _ in steps]
+    assert kinds == [GDN_MIXER, ROUTER, EXPERT] * 3 + [FA_MIXER, ROUTER, EXPERT]
+    assert all(f & EP_DISPATCH_MARK for k, f, _ in steps if k == ROUTER)
+    assert all(f & EP_RETURN_MARK for k, f, _ in steps if k == EXPERT)
+    last_kind, last_flags, last_layer = steps[-1]
+    assert (last_kind, last_layer) == (EXPERT, 3)
+    assert last_flags & _terminal_flags()
+    assert last_flags & EP_RETURN_MARK
+    # Earlier steps must not be terminal (a premature terminal ends execution).
+    assert not any(f & _terminal_flags() for _, f, _ in steps[:-1])
+
+
+def test_prefix_pipeline_layer_zero_has_no_repeat_section():
+    pipeline = loader.ep_pipeline(FakeAbi(), through_layer=0, stop="moe")
+    payload = pipeline.payload()
+    steps = _unrolled_steps(payload)
+    assert [(k, l) for k, _, l in steps] == [
+        (GDN_MIXER, 0), (ROUTER, 0), (EXPERT, 0)]
+    assert payload.sections[0].tag == A.SECTION_FLAT
+    assert steps[-1][1] & _terminal_flags()
+    assert steps[-1][1] & EP_RETURN_MARK
+    assert pipeline._n_steps == 3
+
+
+def test_prefix_pipeline_through_mixer_ends_terminal_on_bare_mixer():
+    # stop="mixer" N=3: layers 0..2 complete + the FA mixer as the sink. Its
+    # output is x_3 + mixer_out_3 (residual_out_2 + mixer_out_3 in reference
+    # terms), so the mixer-half can be compared independently of the EP half.
+    pipeline = loader.ep_pipeline(FakeAbi(), through_layer=3, stop="mixer")
+    steps = _unrolled_steps(pipeline.payload())
+    kinds = [k for k, _, _ in steps]
+    assert kinds == [GDN_MIXER, ROUTER, EXPERT] * 3 + [FA_MIXER]
+    last_kind, last_flags, last_layer = steps[-1]
+    assert (last_kind, last_layer) == (FA_MIXER, 3)
+    assert last_flags & _terminal_flags()
+    # A terminal mixer carries no EP mark: nothing is lowered after it.
+    assert not last_flags & (EP_DISPATCH_MARK | EP_RETURN_MARK)
+    assert not any(f & _terminal_flags() for _, f, _ in steps[:-1])
+
+
+def test_prefix_pipeline_middle_layer_keeps_group_structure():
+    pipeline = loader.ep_pipeline(FakeAbi(), through_layer=2, stop="moe")
+    steps = _unrolled_steps(pipeline.payload())
+    kinds = [k for k, _, _ in steps]
+    assert kinds == [GDN_MIXER, ROUTER, EXPERT] * 3
+    flat_layers = [l for k, _, l in steps[-3:]]
+    assert flat_layers == [2, 2, 2]
+
+
+def test_prefix_pipeline_rejects_bad_arguments():
+    for kwargs in (
+        {"through_layer": 4, "stop": "moe"},
+        {"through_layer": -1, "stop": "mixer"},
+        {"through_layer": 1.5, "stop": "moe"},
+        {"through_layer": 0, "stop": "final_norm"},
+        {"through_layer": 0, "stop": "bogus"},
+        {"stop": "moe"},  # stop without through_layer
+    ):
+        try:
+            loader.ep_pipeline(FakeAbi(), **kwargs)
+        except ValueError:
+            continue
+        raise AssertionError(f"ep_pipeline accepted {kwargs}")
 
 
 def test_layer_tensor_names_distinguish_mixers():
