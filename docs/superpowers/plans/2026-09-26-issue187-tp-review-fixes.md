@@ -103,3 +103,8 @@ EP (#188 / PR #193), the benchmark (PR #194), BF16 transport, and performance wo
 | 2026-09-26 | F2 fix | 8e9c5d4 | `WaitAcceptedInputDrained` now also waits for scoreboards idle + work_pool_free==work_slabs; builds clean, sop_test still `46/0` |
 | 2026-09-26 | F2/F3 RED | 794e42d | reload-race on base `53ec813` .so: `ERROR: fetch timed out with no result …` (log `/data/ljy/issue187-fixes/f2f3-red-reload.log`) |
 | 2026-09-26 | D1 doc | 794e42d | spec/plan G1.1 wording corrected to 1% relative rel_rms tolerance (reason: partitioned FP32 sum reorder, worst 0.047%) |
+| 2026-09-26 | F2/F3 GREEN | fe83dad | reload-race on branch .so: `scenario=reload-race-single token=1024 rel_rms=0.019233004852520413 rel_rms_relative_delta=0.0 ok=true` (strict) → `RESULT: PASS` (log `/data/ljy/issue187-fixes/acceptance-branch.log`) |
+| 2026-09-26 | G1.0 | fe83dad | `prefill_core_profile` strict: `rel_rms 0.003905662999636448`, `rel_rms_relative_delta 0.0`, `rel_rms_identity_ok true`, `correct true` |
+| 2026-09-26 | G1.1 TP2 golden | fe83dad | 4/32/64/1024 all `ok=true` with VERIFY_REPLICAS, `RESULT: PASS` |
+| 2026-09-26 | G1.2/G1.3 | fe83dad | runtime-sequence: single-before/single-after `rel_rms_relative_delta 0.0` (strict), tp2 + quota-pair + quota-reused `ok=true`, `RESULT: PASS` |
+| 2026-09-26 | G1.4 full gates | fe83dad | `run_gates.sh --arch sm_89 --gpus "0 1 2 3"`: 19/20 PASS; `coord` FAIL (1) under loadavg 20.97 — re-run PASS on branch (`ALL PASS`) AND on base 53ec813 (`ALL PASS`), i.e. pre-existing flaky, not this change |
