@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstddef>
 #include <string>
 #include <cuda_runtime.h>
 
@@ -1046,6 +1047,23 @@ uint32_t HostScheduler::ReadAgentWorkPoolFree(int logical_id) const
     return v;
 }
 
+bool HostScheduler::AgentScoreboardsIdle(int logical_id) const
+{
+    cudaSetDevice(gpu_ids_[logical_id]);
+    ScoreBoard** d_sb = agents_[logical_id]->GetDeviceSBArray();
+    if (d_sb == nullptr) return true;
+    for (uint32_t i = 0; i < (uint32_t)N_SCORE_BOARD; i++) {
+        ScoreBoard* sb = nullptr;
+        cudaMemcpy(&sb, d_sb + i, sizeof(ScoreBoard*), cudaMemcpyDeviceToHost);
+        if (sb == nullptr) continue;
+        uint32_t in_use = 0u;
+        cudaMemcpy(&in_use, reinterpret_cast<char*>(sb) + offsetof(ScoreBoard, in_use),
+                   sizeof(uint32_t), cudaMemcpyDeviceToHost);
+        if (in_use != 0u) return false;
+    }
+    return true;
+}
+
 BufferStatus HostScheduler::ReadAgentWorkStatus(int logical_id, uint32_t slab) const
 {
     cudaSetDevice(gpu_ids_[logical_id]);
@@ -1281,6 +1299,22 @@ bool HostScheduler::WaitAcceptedInputDrained(
             if (agents_[i]->HasUnissuedInput()) {
                 devices_drained = false;
                 break;
+            }
+        }
+
+        // Issue #187 F2: quiescing admission is not enough — a batch admitted
+        // under the OLD plan may still be computing (work slabs B_INUSE,
+        // scoreboard in_use). Installing the new plan mid-batch lets later
+        // stages read the live plan and mix old/new semantics (e.g. the
+        // single-card residual add is dropped after a single→TP swap). Wait for
+        // every scoreboard to go idle and every local work slab to be returned.
+        if (devices_drained) {
+            for (int i = 0; i < (int)active_device_count_; i++) {
+                if (ReadAgentWorkPoolFree(i) != work_slabs_ ||
+                    !AgentScoreboardsIdle(i)) {
+                    devices_drained = false;
+                    break;
+                }
             }
         }
 
