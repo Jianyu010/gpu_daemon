@@ -88,6 +88,28 @@ build（gpu_node `ARCH=sm_89 make -j32`）→ 该步测试 → 本地 commit（c
 - **kMaxTokens=10240 顶格：** gate token 集合止于 1024。
 - **1024 token 单卡 slab 压力：** work slabs 需求在 {dev0} 下需满足 `SopWorkDemand` 校验。
 
+## G2.1 determinism decision（open，owner 裁决）
+
+`core_ep_combine` 用 `atomicAdd` 按到达序累加每个 token 的贡献，而 dispatch
+scatter 的 `atomicAdd(cursor)` 给同一 expert 段内的行以非确定次序分配 `dst_row`。
+所以 ≥64 token 时 combine 的浮点求和次序每次运行都不同，`bitwise_stable` 为 False
+（4/32 token 恰好稳定）。runner 目前把 `passed` 绑在 `bitwise_stable` 上——**本次
+未改动该判据**。两个选项（供 owner 决定）：
+
+1. **{dev0} self-lane 路径确定性有序累加。** 单卡全本地时，dispatch scatter 已按
+   expert 段排序；把同一 token 内 10 个贡献的 combine 累加改成按 slot 序（routed
+   slots 0..7、shared slot 8、residual slot 9）确定性归约，可让 self-lane 逐次
+   位一致。成本：core_ep_combine / dispatch 加一段排序或有序归约，可能增加一次
+   归约 pass 或共享内存排序；风险：只覆盖 {dev0}，EP≥2 或将来跨卡路径仍非确定，
+   且改动 core 排序语义有回归面（movement/combine 测试需全绿）。
+2. **容差式 repeat 检查。** runner 把 `bitwise_stable` 换成对两次 repeat 做
+   `torch.isclose`（同 atol/rtol）的"repeat 稳定"，或仅记录 `bitwise_stable` 而不
+   把它计入 `passed`。成本：runner 一处改动，几分钟；风险：把"确定"放宽成"容差内
+   一致"，掩盖真正的逐次漂移，且 gate 语义不再逐位（与 27B 严格门的定位精神不一）。
+
+G2.1 数值本身（rel_rms/max_abs）应独立于该判据；若"除 bitwise 稳定外全部通过"，
+本计划明确记录该状态，不做判据变更。
+
 ## 进度记录
 
 | 日期 | 步骤 | commit | 证据 |
