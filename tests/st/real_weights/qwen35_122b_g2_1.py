@@ -78,6 +78,27 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def write_report(report: dict, path, phase: str) -> None:
+    """Persist the report JSON (partial after phase 1, otherwise final).
+
+    A later hang must not hide an earlier numerical verdict, so the runner
+    writes out the report the moment a phase completes rather than only at the
+    end of ``run``. A missing path is a no-op: stdout carries the verdicts.
+    """
+    if path is None:
+        return
+    try:
+        path = Path(path)
+        path.write_text(
+            json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+        print(f"[runner] wrote {phase} report to {path}", flush=True)
+    except OSError as exc:
+        print(f"[runner] failed to write {phase} report to {path}: {exc}",
+              flush=True)
+
+
 def error_metrics(got, want) -> dict:
     import torch
 
@@ -351,6 +372,22 @@ def run(args) -> dict:
             }
             del outputs, got, golden
 
+        # Phase 1 verdicts are the primary gate: surface and persist them before
+        # phase 2 so a phase-2 stall cannot hide an earlier numerical result.
+        print("[runner] phase 1 verdicts:", flush=True)
+        for length in token_lengths:
+            result = report["results"][str(length)]
+            print(
+                f"  tokens={length} rel_rms={result['rel_rms']:.9f} "
+                f"max_abs={result['max_abs']:.6e} "
+                f"max_rel={result['max_rel']:.6e} "
+                f"mismatches={result['mismatched_elements']} "
+                f"bitwise_stable={result['bitwise_stable_across_repeats']} "
+                f"passed={result['passed']}",
+                flush=True,
+            )
+        write_report(report, args.report_path, "phase-1")
+
         # ---- phase 2: per-layer prefix programs vs layer reference tensors ----
         # Each prefix installs a truncated program (weights stay bound) whose
         # terminal sink surfaces one layer-half of the network. One submit per
@@ -411,6 +448,7 @@ def run(args) -> dict:
                 for layer in result.get("layers", {}).values()
                 for half in layer.values())
         for result in report["results"].values())
+    write_report(report, args.report_path, "final")
     return report
 
 
@@ -442,6 +480,10 @@ def parse_args(argv=None):
                              "or load-time validation rejects the plan)")
     parser.add_argument("--check-only", action="store_true",
                         help="load weights and verify reference mapping without a CUDA run")
+    parser.add_argument("--report-path", type=Path, default=None,
+                        help="write the report JSON here after phase 1 (partial) "
+                             "and after phase 2 (final) so a later hang cannot "
+                             "hide an earlier phase's numerical verdict")
     args = parser.parse_args(argv)
     if args.repeats < 1:
         parser.error("--repeats must be >= 1")
