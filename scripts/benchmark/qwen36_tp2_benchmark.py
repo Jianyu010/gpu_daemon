@@ -510,8 +510,14 @@ def run(args):
                           flush=True)
                     save_checkpoint()
 
-    run_latency_phase()
-    run_throughput_phase()
+    if not args.skip_latency:
+        run_latency_phase()
+    else:
+        result["measurements"]["single_batch"] = {}
+    if not args.skip_throughput:
+        run_throughput_phase()
+    else:
+        result["measurements"]["multi_batch"] = {}
     failed_checks = [check for check in correctness_checks if not check["ok"]]
     result["correctness"].update({
         "ok": not failed_checks,
@@ -553,6 +559,14 @@ def parse_args(argv=None):
     parser.add_argument("--lib", type=Path)
     parser.add_argument("--check-only", action="store_true",
                         help="validate the checkpoint/reference input mapping without CUDA")
+    parser.add_argument("--skip-latency", action="store_true",
+                        help="skip the single-batch latency phase (throughput only). "
+                             "Use with a single K so the process opens exactly one live "
+                             "session; launching multiple HostSchedulers in one process "
+                             "reuses device statics (g_recv_claimed) whose ring credit is "
+                             "reserved for a fresh recv_released array.")
+    parser.add_argument("--skip-throughput", action="store_true",
+                        help="skip the throughput phase (latency only)")
     args = parser.parse_args(argv)
     if args.gpu0 == args.gpu1:
         parser.error("--gpu0 and --gpu1 must be different logical GPU indices")
