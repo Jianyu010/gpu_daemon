@@ -1961,6 +1961,12 @@ __device__ void ReleaseIssueClaims(
             frontier.block->retained_sink != 0u ? B_FILLING : B_READY);
     }
     if (frontier.budget_admitted) {
+        // Issue #187 F1: the budget reserve paired a NoteEntryAdmitted (TP feed
+        // seq advance + quota g_inflight bump). Undo exactly that bookkeeping so
+        // the retried block is admissible again (TP: feed_seq == next_seq) and
+        // the quota slot does not leak. Mid-pipeline sources never reached
+        // NoteEntryAdmitted, so RollbackEntryAdmission is a no-op for them.
+        tapid::ps::RollbackEntryAdmission(frontier.block);
         ReturnWorkBudget(frontier.reserve_peak);
     }
 }
