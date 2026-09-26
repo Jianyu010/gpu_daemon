@@ -209,28 +209,89 @@ def _load_model_weights(args, abi, deployment):
     return index_path, bundles
 
 
-def run_benchmark_phases(session_factory, setup, latency, throughput):
-    """Run serial and concurrent measurements without resetting device ring state."""
-    with session_factory() as session:
-        setup(session)
-        latency(session)
-        throughput(session)
+# Work slabs one TP2 request reserves (README/G1.2: F*reserve_peak + MAX_COMBINE_WINDOWS
+# <= work_slabs). 4 is the Qwen3.6 dense pipeline's entry suffix-max; MAX_COMBINE_WINDOWS
+# is 2 in include/core/shared/config.cuh.
+TP2_RESERVE_PEAK = 4
+TP2_COMBINE_WINDOWS = 2
 
 
-def make_tp2_benchmark_deployment(deployment_type, owner: int):
-    """Use the TP2 in-flight cap already exercised by gate G1.2."""
+def quota_work_slabs(quota: int) -> int:
+    """Minimum work slabs so I1 admits `quota` genuinely-in-flight TP2 requests."""
+    return quota * TP2_RESERVE_PEAK + TP2_COMBINE_WINDOWS
+
+
+def quota_recv_ring_depth(quota: int) -> int:
+    """Minimum per-sender recv-ring depth so I2 [depth >= 2*quota] holds."""
+    return 2 * quota
+
+
+def snapshot_gpu_memory(device_indices) -> dict[str, dict[str, float]]:
+    """torch.cuda.mem_get_info for the allocated devices (allocator condition)."""
+    import torch
+
+    out = {}
+    for device in device_indices:
+        total, free = torch.cuda.mem_get_info(device)
+        out[str(device)] = {
+            "total_mib": total / (1 << 20),
+            "free_mib": free / (1 << 20),
+            "used_mib": (total - free) / (1 << 20),
+        }
+    return out
+
+
+def make_tp2_benchmark_deployment(deployment_type, owner: int, quota: int):
+    """TP2 deployment whose in-flight quota admits `quota` concurrent requests.
+
+    Unlike the first TP2 benchmark (quota=2 for every K), each K gets its own
+    quota so a K-wave is K truly outstanding request IDs, not K queued behind a
+    smaller admission cap.
+    """
     return deployment_type(
         tp_degree=2,
         tp_group=0b11,
         residual_owner=owner,
         flags=1,
-        inflight_quota=2,
+        inflight_quota=quota,
     )
+
+
+def check_batch_capacities(args, abi):
+    """Fail fast (before any CUDA) if a K exceeds the compiled ABI capacities."""
+    from tapid.bench.abi import (
+        MAX_RECV_RING_DEPTH_CAP, MAX_WORK_SLABS_CAP, N_TOKEN_BUFFER,
+    )
+
+    token_buffers = int(abi[N_TOKEN_BUFFER])
+    max_work_slabs = int(abi[MAX_WORK_SLABS_CAP])
+    max_depth = int(abi[MAX_RECV_RING_DEPTH_CAP])
+    for batch_count in args.batch_counts:
+        if batch_count > token_buffers:
+            raise ValueError(
+                f"K={batch_count} exceeds N_TOKEN_BUFFER={token_buffers}; raise the "
+                f"terminal-pool count to admit that many concurrent requests"
+            )
+        need_slabs = quota_work_slabs(batch_count)
+        need_depth = quota_recv_ring_depth(batch_count)
+        if need_slabs > max_work_slabs:
+            raise ValueError(
+                f"K={batch_count} needs work_slabs>={need_slabs}, but this binary caps "
+                f"work_slabs at {max_work_slabs} (MAX_WORK_SLABS_CAP)"
+            )
+        if need_depth > max_depth:
+            raise ValueError(
+                f"K={batch_count} needs recv_ring_depth>={need_depth}, but this binary "
+                f"caps it at {max_depth} (MAX_RECV_RING_DEPTH_CAP)"
+            )
 
 
 def run(args):
     import torch
-    from tapid.bench.abi import Abi, DTYPE_F32, N_TOKEN_BUFFER, N_WORK_SLABS
+    from tapid.bench.abi import (
+        Abi, DTYPE_F32, MAX_RECV_RING_DEPTH_CAP, MAX_WORK_SLABS_CAP,
+        N_TOKEN_BUFFER, N_WORK_SLABS,
+    )
     from tapid.bench.session import Deployment, Session
 
     cases = load_cases(args)
@@ -247,13 +308,25 @@ def run(args):
 
     checkpoint = args.checkpoint.resolve()
     abi = Abi(args.lib)
-    deployment = make_tp2_benchmark_deployment(Deployment, args.owner)
-    index_path, bundles = _load_model_weights(args, abi, deployment)
+    check_batch_capacities(args, abi)
+    # Weight sharding depends only on the TP layout (degree/group/rank), never on
+    # the in-flight quota, so the per-rank host bundles are built once and bound
+    # into each phase's session. Quota is a load-time plan field (re-published per
+    # session), while work_slabs / recv_ring_depth are launch-time (Session ctor).
+    weights_deployment = make_tp2_benchmark_deployment(Deployment, args.owner, 2)
+    index_path, bundles = _load_model_weights(args, abi, weights_deployment)
     pipeline = common.production_pipeline(abi, include_final_norm=True)
-    session_work_slabs = max(args.latency_work_slabs, args.throughput_work_slabs)
+
+    latency_quota = args.latency_quota
+    latency_work_slabs = max(args.latency_work_slabs, quota_work_slabs(latency_quota))
+    latency_depth = max(args.latency_recv_depth, quota_recv_ring_depth(latency_quota))
 
     result = {
         "schema": "tapid.qwen36.tp2.prefill_latency_mpmd.v1",
+        "concurrency_model": (
+            "throughput K-wave = K independent request IDs admitted with "
+            "inflight_quota=K, work_slabs=K*4+2, recv_ring_depth=2*K (I1/I2 held)"
+        ),
         "checkpoint": str(checkpoint),
         "checkpoint_revision": common.REVISION,
         "checkpoint_index_sha256": _sha256(index_path),
@@ -269,15 +342,20 @@ def run(args):
             "weight_storage_dtype": "bfloat16",
             "activation_dtype": "float32",
             "tp_degree": 2,
-            "tp_group": deployment.tp_group,
-            "residual_owner": deployment.residual_owner,
-            "inflight_quota": deployment.inflight_quota,
+            "tp_group": weights_deployment.tp_group,
+            "residual_owner": weights_deployment.residual_owner,
             "verify_replicas": True,
             "compiled_work_slabs": int(abi[N_WORK_SLABS]),
-            "session_work_slabs": session_work_slabs,
             "token_buffers": int(abi[N_TOKEN_BUFFER]),
-            "requested_latency_work_slabs": args.latency_work_slabs,
-            "requested_throughput_work_slabs": args.throughput_work_slabs,
+            "max_work_slabs_cap": int(abi[MAX_WORK_SLABS_CAP]),
+            "max_recv_ring_depth_cap": int(abi[MAX_RECV_RING_DEPTH_CAP]),
+            "reserve_peak_per_request": TP2_RESERVE_PEAK,
+            "combine_windows": TP2_COMBINE_WINDOWS,
+            "latency_phase": {
+                "inflight_quota": latency_quota,
+                "work_slabs": latency_work_slabs,
+                "recv_ring_depth": latency_depth,
+            },
         },
         "warmups": 1,
         "serial_repeats": {"tokens_le_64": args.small_repeats,
@@ -289,6 +367,7 @@ def run(args):
             "policy": "TP2 golden gate: all outputs must be within 1% of dev rel_rms",
         },
         "measurements": {"single_batch": {}, "multi_batch": {}},
+        "gpu_memory": {},
         "completed": False,
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -300,6 +379,7 @@ def run(args):
     save_checkpoint()
 
     next_request_id = 0x1872_7000
+    correctness_checks = []
 
     def allocate_ids(count):
         nonlocal next_request_id
@@ -307,31 +387,35 @@ def run(args):
         next_request_id += count
         return ids
 
-    def setup_session(session):
-        session_started = time.monotonic()
-        session.launch()
-        session.load_model(
-            pipeline, lambda _deployment: bundles, deployment,
-            timeout_ms=args.timeout_ms,
+    def warmup(session, case):
+        wid = allocate_ids(1)[0]
+        session.submit(wid, case["embedding"], case["tokens"], common.HIDDEN,
+                       dtype=DTYPE_F32)
+        values, rows, cols = session.fetch(
+            wid, case["tokens"] * common.HIDDEN, timeout_ms=args.timeout_ms,
         )
-        result["session_setup_seconds"] = time.monotonic() - session_started
+        check = check_output(values, rows, cols, case, args)
+        correctness_checks.append(check)
+        del values
+        return check
 
-    def run_phase(session, *, do_latency: bool, section: str):
-        measurements = result["measurements"][section]
-        for case in cases:
-            tokens = case["tokens"]
-            key = str(tokens)
-            wid = allocate_ids(1)[0]
-            session.submit(wid, case["embedding"], tokens, common.HIDDEN,
-                           dtype=DTYPE_F32)
-            warm_values, warm_rows, warm_cols = session.fetch(
-                wid, tokens * common.HIDDEN, timeout_ms=args.timeout_ms,
+    def run_latency_phase():
+        with Session([args.gpu0, args.gpu1], synthetic_experts=False, abi=abi,
+                     work_slabs=latency_work_slabs,
+                     recv_ring_depth=latency_depth) as session:
+            session.launch()
+            session.load_model(
+                pipeline, lambda _deployment: bundles,
+                make_tp2_benchmark_deployment(Deployment, args.owner, latency_quota),
+                timeout_ms=args.timeout_ms,
             )
-            warm_check = check_output(warm_values, warm_rows, warm_cols, case, args)
-            del warm_values
-
-            case_result = {"warmup_correctness": warm_check}
-            if do_latency:
+            result["gpu_memory"]["latency"] = snapshot_gpu_memory(
+                [args.gpu0, args.gpu1]
+            )
+            for case in cases:
+                tokens = case["tokens"]
+                key = str(tokens)
+                warm_check = warmup(session, case)
                 repeats = args.small_repeats if tokens <= 64 else args.large_repeats
                 latencies = []
                 checks = []
@@ -346,18 +430,46 @@ def run(args):
                     )
                     latencies.append(time.monotonic() - started)
                     checks.append(check_output(values, rows, cols, case, args))
+                    correctness_checks.extend(checks[-1:])
                     del values
-                case_result["single_batch_latency"] = {
-                    **summarize_latencies(latencies),
-                    "raw_latencies_seconds": latencies,
-                    "correctness": checks,
+                result["measurements"]["single_batch"][key] = {
+                    "warmup_correctness": warm_check,
+                    "single_batch_latency": {
+                        **summarize_latencies(latencies),
+                        "raw_latencies_seconds": latencies,
+                        "correctness": checks,
+                    },
                 }
                 print(f"[TP2 tokens={tokens}] latency median="
                       f"{statistics.median(latencies):.6f}s n={repeats}",
                       flush=True)
-            else:
-                case_result["waves"] = {}
-                for batch_count in args.batch_counts:
+                save_checkpoint()
+
+    def run_throughput_phase():
+        for batch_count in args.batch_counts:
+            ws = quota_work_slabs(batch_count)
+            depth = quota_recv_ring_depth(batch_count)
+            wave_deployment = make_tp2_benchmark_deployment(
+                Deployment, args.owner, batch_count
+            )
+            with Session([args.gpu0, args.gpu1], synthetic_experts=False, abi=abi,
+                         work_slabs=ws, recv_ring_depth=depth) as session:
+                session.launch()
+                session.load_model(
+                    pipeline, lambda _deployment: bundles, wave_deployment,
+                    timeout_ms=args.timeout_ms,
+                )
+                result["gpu_memory"][f"K={batch_count}"] = snapshot_gpu_memory(
+                    [args.gpu0, args.gpu1]
+                )
+                for case in cases:
+                    tokens = case["tokens"]
+                    key = str(tokens)
+                    warm_check = warmup(session, case)
+                    multi = result["measurements"]["multi_batch"].setdefault(
+                        key, {"waves": {}}
+                    )
+                    multi.setdefault("warmup_correctness", {})[str(batch_count)] = warm_check
                     request_ids = allocate_ids(batch_count)
                     submit_times = []
                     wave_started = time.monotonic()
@@ -377,46 +489,29 @@ def run(args):
                         latencies.append(wave_ended - submit_times[i])
                         checks.append(check_output(values, rows, cols, case, args))
                         del values
+                    correctness_checks.extend(checks)
                     elapsed = wave_ended - wave_started
                     wave_result = {
                         "batch_count": batch_count,
+                        "inflight_quota": batch_count,
+                        "work_slabs": ws,
+                        "recv_ring_depth": depth,
                         "elapsed_seconds": elapsed,
                         "prefill_input_tokens_per_second": batch_count * tokens / elapsed,
                         "batches_per_second": batch_count / elapsed,
                         "latency": summarize_latencies(latencies),
                         "correctness": checks,
                     }
-                    case_result["waves"][str(batch_count)] = wave_result
-                    print(f"[TP2 tokens={tokens}] K={batch_count}: "
+                    multi["waves"][str(batch_count)] = wave_result
+                    print(f"[TP2 tokens={tokens}] K={batch_count} "
+                          f"(quota={batch_count}, ws={ws}, depth={depth}): "
                           f"{wave_result['prefill_input_tokens_per_second']:.2f} tok/s, "
                           f"batch p50={wave_result['latency']['p50_seconds']:.3f}s",
                           flush=True)
-            measurements[key] = case_result
-            save_checkpoint()
-        return measurements
+                    save_checkpoint()
 
-    def run_latency_phase(session):
-        return run_phase(session, do_latency=True, section="single_batch")
-
-    def run_throughput_phase(session):
-        return run_phase(session, do_latency=False, section="multi_batch")
-
-    run_benchmark_phases(
-        lambda: Session([args.gpu0, args.gpu1], synthetic_experts=False, abi=abi,
-                        work_slabs=session_work_slabs),
-        setup_session,
-        run_latency_phase,
-        run_throughput_phase,
-    )
-    correctness_checks = []
-    for section in result["measurements"].values():
-        for case_result in section.values():
-            correctness_checks.append(case_result["warmup_correctness"])
-            correctness_checks.extend(case_result.get("single_batch_latency", {}).get(
-                "correctness", []
-            ))
-            for wave in case_result.get("waves", {}).values():
-                correctness_checks.extend(wave["correctness"])
+    run_latency_phase()
+    run_throughput_phase()
     failed_checks = [check for check in correctness_checks if not check["ok"]]
     result["correctness"].update({
         "ok": not failed_checks,
@@ -440,9 +535,16 @@ def parse_args(argv=None):
     parser.add_argument("--gpu0", type=int, default=0)
     parser.add_argument("--gpu1", type=int, default=1)
     parser.add_argument("--owner", type=int, choices=(0, 1), default=1)
-    parser.add_argument("--batch-counts", type=int, nargs="+", default=[1, 2, 3, 4])
-    parser.add_argument("--latency-work-slabs", type=int, default=4)
-    parser.add_argument("--throughput-work-slabs", type=int, default=16)
+    parser.add_argument("--batch-counts", type=int, nargs="+", default=[8, 10, 12, 14, 16],
+                        help="K values for the throughput scan; each K is run with "
+                             "inflight_quota=K (K genuinely concurrent request IDs)")
+    parser.add_argument("--latency-quota", type=int, default=2,
+                        help="in-flight quota for the single-batch latency phase")
+    parser.add_argument("--latency-work-slabs", type=int, default=16,
+                        help="launch-time work slabs for the latency session "
+                             "(raised to the I1 floor if larger)")
+    parser.add_argument("--latency-recv-depth", type=int, default=4,
+                        help="launch-time recv-ring depth for the latency session")
     parser.add_argument("--small-repeats", type=int, default=3)
     parser.add_argument("--large-repeats", type=int, default=2)
     parser.add_argument("--timeout-ms", type=int, default=7_200_000)
@@ -454,10 +556,14 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if args.gpu0 == args.gpu1:
         parser.error("--gpu0 and --gpu1 must be different logical GPU indices")
-    if any(k < 1 or k > 15 for k in args.batch_counts):
-        parser.error("batch counts must be between 1 and the 15 active request buffers")
-    if args.latency_work_slabs < 1 or args.throughput_work_slabs < 1:
-        parser.error("work slab counts must be positive")
+    if any(k < 1 for k in args.batch_counts):
+        parser.error("batch counts must be positive")
+    if len(set(args.batch_counts)) != len(args.batch_counts):
+        parser.error("batch counts must be unique")
+    if args.latency_work_slabs < 1 or args.latency_recv_depth < 1:
+        parser.error("latency work slabs and recv depth must be positive")
+    if args.latency_quota < 1:
+        parser.error("--latency-quota must be positive")
     if args.small_repeats <= 0 or args.large_repeats <= 0:
         parser.error("repeat counts must be positive")
     if args.timeout_ms <= 0 or args.rel_rms_relative_tolerance < 0:
