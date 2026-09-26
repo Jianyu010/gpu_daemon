@@ -187,3 +187,63 @@ released).
   retained-sink witness (consistent-with, not proven). The 32-token request is
   the first one whose routed row count (320 vs 40) doubles the window cohort, in
   case cohort sizing is involved.
+
+---
+
+## 5. Resolution (2026-09-26) — stall fixed, G2.1 runs but fails numerically
+
+The coordinator's §4 hypothesis was **confirmed** by source tracing and a TDD
+regression, and the fix is committed (branch `codex/issue188-ep`, PR #193).
+
+### Root cause (confirmed)
+
+In the ScoreBoardWatcher terminal cleanup (`scheduler_daemons.cu`, the
+`else if (cleaning_terminal_output)` branch), `window_sink` was only ever set
+(a) when `cleaning_output` itself is a retained sink, or (b) by the
+**non-terminal** input-release loop (`in->retained_sink != 0u`). When the
+combine EMIT is the **terminal** program step, its `sb->input` is the retained
+window sink (a work-pool slab, `retained_sink=1`) — but the terminal branch
+only released `sb->input` when `POOL_TERMINAL` or a landed reception block. So
+`window_sink` stayed null, the #34 handshake (`in_flight → WIN_FREE`) never ran,
+the window stayed `WIN_EMIT`, and every later arrival at that pc gated on it.
+
+### Regression (RED → GREEN)
+
+- `tests/st/core/movement_e2e_test.cu` T3.5 installs a program whose
+  `EmitPerSequence` combine is the TERMINAL step, then submits two strictly
+  sequential requests. RED (`012c4c3`): `36 passed, 2 failed` — the exact
+  signature (`win gate inflight=2`, `work[0] B_STALED`, 2nd fetch timeout).
+- Fix (`1f50642`): mirror the non-terminal branch — scan `sb->input_blocks[]`
+  for `retained_sink` and hand the sink back (`window_sink = in`, `B_FILLING`)
+  before the trailing #34 handshake. GREEN: `38 passed, 0 failed, 0 blocked`.
+
+### Gate sweep (all green)
+
+`run_gates.sh --arch sm_89 --gpus "0 1 2 3" --only core_ep,moe_expert,sop,movement,wheel`:
+moe_expert 28/0, core_ep 13/0, sop 43/0, wheel 23/0, movement 38/0. The only
+non-green item was the `test-python-unit` source contract, which fails two
+`test_bench_abi.py` cases under the `MODEL=qwen3_5_122b_moe` pyshim (the
+`qwen27b_example_sop` registrations only link under the default model) — the
+pre-existing, documented shim condition, not a regression.
+
+### G2.1 numerical verdicts (first ever; stall eliminated)
+
+`--work-slabs 9 --watchdog-ms 30000 --report-path /data/ljy/issue188/g2_1_report.json`
+ran the full gate end-to-end (`EXIT=1` = failed verdict, not a hang). Phase 1
+(final hidden vs golden): 4t rel_rms 0.981 / 32t 0.824 / 64t 0.788 / 1024t
+0.784; mismatches 12142 / 96988 / 193881 / 3098752; `bitwise_stable` True at
+4,32 and False at 64,1024. Phase 2 per-layer: **layer-0 mixer PASS** (rel_rms
+0.0004, 0 mismatches — GDN mixer bit-accurate), **layer-0 moe FAIL** (rel_rms
+0.066, ~1 mismatched element per token, the worst element always at column 0),
+error compounding to rel_rms ~0.53 by layer 3.
+
+**Localization:** the first error is the layer-0 **MoE** half. The worker
+bodies pass in isolation (moe_expert 28/0, core_ep 13/0, router_topk 4/0), so
+the defect is in the EP **assembly** — the carrier layout / route-weight /
+expert-weight flow under real dimensions — not a worker body. Two threads:
+(a) the localized layer-0 moe error (worst always at column 0); (b) combine
+`atomicAdd` arrival-order non-determinism at ≥64 tokens (`bitwise_stable=False`,
+the flagged risk in the plan's §风险). The runner additionally gates `passed` on
+`bitwise_stable`, which EP arrival-order accumulation does not guarantee.
+
+G2.1 remains the only open gate; G2.2 is NOT started.
