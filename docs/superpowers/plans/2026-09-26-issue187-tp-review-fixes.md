@@ -76,6 +76,47 @@ partitioned accumulation reorders FP32 sums; the worst measured delta is 0.047%.
 Update the spec/plan text to state the real tolerance and the reason. Do **not**
 loosen it further.
 
+## F4 (P1) — reception-ring credit pinned to slot `claimed % depth`
+
+Found by the TP2 K-scan on 2026-09-26. K=8 (quota 8, ring depth 16) deadlocks on
+the first wave. On the measurement branch `codex/issue187-kscan-f1` (#194 + this
+PR, with F1 fixed) it still deadlocks, so **F1 is not the cause**.
+
+- Evidence (`/data/ljy/tp2-bench-k-scan-f1/k8-diag.log`, `k8_diag.json`):
+  - gpu0 prints `no ring credit dst=0 claimed=149 slot_released=8 want=9`. With
+    depth 16 that is self-ring slot 5 (`work[39]`), which holds
+    `pc=2 req=…156` (B_READY).
+  - The other 13 slots of that ring are free.
+  - The partner partial from gpu1 (`work[53]`, `pc=2 req=…156`) has already
+    landed. Other complete pairs are waiting too, e.g. `pc=11 req=…155` in
+    `work[36]` and `work[55]`.
+  - gpu0's trace ring is 4096/4096 `IssueFail` on a single frontier
+    (`src=work[3] pc=25 req=…153`). gpu1 is idle, waiting for gpu0's partials.
+- Root cause:
+  - `PeerRingHasCredit` / `ClaimPeerRecvSlot` pin claim *i* to slot
+    `i % depth`.
+  - Receivers release slots out of order, because a TP-sum partial stays until
+    its partner rank's partial lands.
+  - So one parked slot blocks every later send from that sender. Because the
+    masked fan-out needs credit on every destination, the two ranks can block
+    each other.
+  - I2 (`depth ≥ 2·quota`) bounds the *number* of held slots. It does not
+    guarantee that the *specific* slot `i % depth` is free.
+- Fix:
+  - `PeerRingFreeSlot` takes any slot whose release count has caught up with
+    this sender's claims of it, starting at the round-robin position, so
+    in-order consumption picks the same slot as before.
+  - `slot_epoch` becomes the slot's own prior claim count, which is what the
+    receiver's release-driven epoch equals when the slot is free.
+- Regression: `sop_test` Gate B `B18`–`B20` (`RingCreditUnit`). It fills the self
+  ring, checks a full ring refuses, releases every slot except the first, and
+  requires the next claim to succeed on another slot with a matching epoch.
+- Follow-up (not fixed here): after a credit failure the JobIssuer re-picks the
+  same frontier every round instead of issuing other ready work, such as the
+  gathers that would free the slot. With F4 a credit failure means every slot
+  is genuinely held, which I2 is meant to rule out. So this should cost
+  throughput, not liveness; the K=8–16 scan is the check.
+
 ## Out of scope
 
 EP (#188 / PR #193), the benchmark (PR #194), BF16 transport, and performance work.
