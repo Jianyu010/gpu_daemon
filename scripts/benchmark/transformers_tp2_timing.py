@@ -223,18 +223,19 @@ def run(args) -> dict:
                   f"{statistics.median(latencies):.6f}s n={args.repeats} "
                   f"finite={correct} rel_rms={metrics['rel_rms']:.3e}",
                   flush=True)
+        save_checkpoint()
 
         # batched throughput: ONE forward over K identical sequences. A K-batch at
         # long sequences can exceed the ~140 GiB L20X (FP32 weights ~50 GiB/rank +
-        # quadratic attention activations), so each forward is guarded and an OOM is
-        # recorded as a structured result rather than a crash.
+        # quadratic attention activations), so each forward (warmup and timed) is
+        # guarded and an OOM is recorded as a structured result rather than a crash.
         for batch_count in args.batch_counts:
             batched = input_ids.repeat(batch_count, 1)
-            for warmup in range(args.warmups):
-                with torch.inference_mode():
-                    text_decoder(input_ids=batched, use_cache=False, return_dict=True)
-                _sync(torch, dist)
             try:
+                for warmup in range(args.warmups):
+                    with torch.inference_mode():
+                        text_decoder(input_ids=batched, use_cache=False, return_dict=True)
+                    _sync(torch, dist)
                 _sync(torch, dist)
                 started = time.monotonic()
                 with torch.inference_mode():
@@ -266,11 +267,10 @@ def run(args) -> dict:
             report["throughput"].setdefault(str(tokens), {})[str(batch_count)] = entry
             if rank == 0:
                 print(f"[HF TP2 tokens={tokens}] K={batch_count} batch: "
-                      f"{entry.get('prefill_input_tokens_per_second') if 'prefill_input_tokens_per_second' in entry else entry.get('error', 'OOM')}",
+                      f"{entry.get('prefill_input_tokens_per_second') if 'prefill_input_tokens_per_second' in entry else 'OOM'}"
+                      f" [{entry.get('error', '')[:80] if entry.get('oom') else ''}]",
                       flush=True)
             save_checkpoint()
-
-        save_checkpoint()
 
     report["completed"] = True
     save_checkpoint()
