@@ -596,6 +596,15 @@ __global__ void EntryReleaseUnit(uint32_t* out) {
 //   5  retry admissible (EntryAdmissible true: feed_seq==next_seq, inflight<quota)
 //   6  budget returned to the free counter
 //   7  quota-only: g_inflight back to 0 after ReleaseIssueClaims
+
+// Device-safe default plan (MakeDefaultPlan is __host__ constexpr, so it cannot
+// run inside a kernel; NormalizePlan is __host__ __device__ and below yields the
+// same single-card plan).
+__device__ tapid::ps::ParallelPlan DefaultPlanDev()
+{
+    return tapid::ps::NormalizePlan(tapid::ps::ParallelPlan{});
+}
+
 __global__ void AdmissionRollbackUnit(uint32_t* out)
 {
     for (int i = 0; i < 16; i++) out[i] = 0u;
@@ -615,7 +624,7 @@ __global__ void AdmissionRollbackUnit(uint32_t* out)
 
     // ---- Case 1: TP plan with an in-flight quota — both counter rails. ----
     {
-        tapid::ps::ParallelPlan tp = tapid::ps::MakeDefaultPlan();
+        tapid::ps::ParallelPlan tp = DefaultPlanDev();
         tp.tp_degree = 2u;
         tp.tp_group = 0x3u;
         tp.residual_owner = 0u;
@@ -668,7 +677,7 @@ __global__ void AdmissionRollbackUnit(uint32_t* out)
 
     // ---- Case 2: quota-only plan (no TP) — the in-flight slot leak alone. ----
     {
-        tapid::ps::ParallelPlan q = tapid::ps::MakeDefaultPlan();
+        tapid::ps::ParallelPlan q = DefaultPlanDev();
         q.inflight_quota = 2u;
         tapid::ps::g_plan_installed = q;
         tapid::ps::ResetEntryAdmission();
@@ -704,7 +713,7 @@ __global__ void AdmissionRollbackUnit(uint32_t* out)
     }
 
     // Cleanup: restore the launch-time plan and counters, quiesce the pool.
-    tapid::ps::g_plan_installed = tapid::ps::MakeDefaultPlan();
+    tapid::ps::g_plan_installed = DefaultPlanDev();
     tapid::ps::ResetEntryAdmission();
     for (size_t i = 0; i < n_work; i++) {
         d_config.work_pool[i]->bound_sb = nullptr;
