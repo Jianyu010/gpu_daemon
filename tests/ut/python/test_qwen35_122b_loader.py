@@ -381,12 +381,14 @@ def test_expert_binding_keys_count_and_shared_ids():
         assert [k[1] for k in routed] == list(range(NUM_EXPERTS))
 
 
-def test_pack_shared_gate_up_concats_then_kmajor():
+def test_pack_gate_up_contiguous_gate_then_up_blocks():
     import torch
 
     bf = torch.bfloat16
-    gate = torch.tensor([[1.0], [2.0]], dtype=bf)
-    up = torch.tensor([[3.0], [4.0]], dtype=bf)
-    packed = loader.pack_shared_gate_up(gate, up)
-    assert tuple(packed.shape) == (1, 4)
-    assert packed.float().tolist() == [[1.0, 2.0, 3.0, 4.0]]
+    gate = torch.tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=bf)
+    up = torch.tensor([[7.0, 8.0, 9.0], [10.0, 11.0, 12.0]], dtype=bf)
+    packed = loader.pack_gate_up(gate, up)
+    # [2*hidden, intermediate]: the K-major gate block flat first, then up block.
+    assert tuple(packed.shape) == (6, 2)
+    assert packed.float()[:3].tolist() == gate.t().float().tolist()
+    assert packed.float()[3:].tolist() == up.t().float().tolist()

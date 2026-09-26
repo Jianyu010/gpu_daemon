@@ -261,22 +261,35 @@ def expert_binding_keys() -> list[tuple[int, int]]:
     return keys
 
 
-def pack_shared_gate_up(gate_proj, up_proj):
-    """Pack the shared expert's separate gate/up projections into one
-    ``[2*intermediate, hidden]`` K-major matrix, matching the routed experts'
-    packed ``[gate | up]`` row layout."""
+def pack_gate_up(gate_proj, up_proj):
+    """Pack an expert's separate gate/up projections into the ONE borrowed
+    C-EP1 tensor the device GEMM bodies read.
+
+    ResolveSegmentJobWeights derives wt[0] = table entry's gate_up pointer and
+    wt[1] = gate_up + inner_K*cols elements (the packed-matrix footprint), then
+    the GateUpSwiGLU body reads BOTH matrices with ``weight_stride ==
+    intermediate``. That only works when the gate and up matrices are two
+    contiguous ``[hidden, intermediate]`` K-major blocks: gate flat first, up
+    flat second. A ``[hidden, 2*intermediate]`` side-by-side .t() would
+    interleave the two per row and hand the GEMM the wrong columns, so this
+    is ``cat(gate.t(), up.t(), dim=0)`` ([2*hidden, intermediate]), NOT
+    ``cat(gate, up, 0).t()``."""
 
     import torch
 
-    return linear_kmajor(torch.cat((gate_proj, up_proj), dim=0))
+    return torch.cat(
+        (gate_proj.t().contiguous(), up_proj.t().contiguous()), dim=0
+    ).contiguous()
 
 
 def build_expert_bindings(raw: Mapping[str, object],
                           device: str = "cuda:0") -> list[ExpertWeightBinding]:
     """Build the borrowed-CUDA expert weight pair per (layer, expert).
 
-    gate_up = gate_up_proj[layer, e].t() ([hidden, 2*intermediate] K-major, so the
-    packed [gate | up] matrices share one row stride of `intermediate`);
+    gate_up = one contiguous tensor holding the K-major gate matrix
+    ([hidden, intermediate]) followed by the K-major up matrix ([hidden,
+    intermediate]), so wt[0]=gate and wt[1]=up resolve by a single
+    ``hidden*intermediate`` element stride (see ``pack_gate_up``);
     down = down_proj[layer, e].t() ([intermediate, hidden] K-major). The shared
     expert (id 256) packs the separate gate/up projections the same way."""
 
@@ -284,11 +297,13 @@ def build_expert_bindings(raw: Mapping[str, object],
     for layer, expert in expert_binding_keys():
         names = tensor_names(layer)
         if expert == SHARED_EXPERT_ID:
-            gate_up = pack_shared_gate_up(
+            gate_up = pack_gate_up(
                 raw[names["shared_gate_proj"]], raw[names["shared_up_proj"]])
             down = linear_kmajor(raw[names["shared_down_proj"]])
         else:
-            gate_up = linear_kmajor(raw[names["experts_gate_up"]][expert])
+            stacked = raw[names["experts_gate_up"]][expert]
+            gate_up = pack_gate_up(
+                stacked[:MOE_INTERMEDIATE], stacked[MOE_INTERMEDIATE:])
             down = linear_kmajor(raw[names["experts_down"]][expert])
         bindings.append(ExpertWeightBinding(
             layer, expert, gate_up.to(device), down.to(device)))
