@@ -5,56 +5,52 @@ import pytest
 from scripts.benchmark import qwen36_tp2_benchmark as benchmark
 
 
-def test_latency_and_throughput_phases_share_one_live_session():
-    events = []
-
-    class FakeSession:
-        def __enter__(self):
-            events.append(("enter", id(self)))
-            return self
-
-        def __exit__(self, *_exc):
-            events.append(("exit", id(self)))
-
-    def session_factory():
-        events.append(("open", None))
-        return FakeSession()
-
-    def setup(session):
-        events.append(("setup", id(session)))
-
-    def latency(session):
-        events.append(("latency", id(session)))
-
-    def throughput(session):
-        events.append(("throughput", id(session)))
-
-    assert hasattr(benchmark, "run_benchmark_phases")
-    benchmark.run_benchmark_phases(session_factory, setup, latency, throughput)
-
-    session_ids = {event[1] for event in events if event[0] != "open"}
-    assert [event[0] for event in events] == [
-        "open", "enter", "setup", "latency", "throughput", "exit"
-    ]
-    assert len(session_ids) == 1
+def test_k_scan_sizes_pools_to_admit_k_concurrent_requests():
+    # I1: F*reserve_peak + combine_windows <= work_slabs; I2: depth >= 2*quota.
+    assert benchmark.quota_work_slabs(8) == 8 * 4 + 2
+    assert benchmark.quota_recv_ring_depth(8) == 16
+    assert benchmark.quota_work_slabs(16) == 66
+    assert benchmark.quota_recv_ring_depth(16) == 32
 
 
-def test_tp2_benchmark_plan_uses_verified_two_request_quota():
+def test_tp2_benchmark_plan_sets_inflight_quota_per_k():
     assert hasattr(benchmark, "make_tp2_benchmark_deployment")
 
     class FakeDeployment:
         def __init__(self, **kwargs):
             self.values = kwargs
 
-    deployment = benchmark.make_tp2_benchmark_deployment(FakeDeployment, owner=1)
+    deployment = benchmark.make_tp2_benchmark_deployment(FakeDeployment, owner=1, quota=16)
 
     assert deployment.values == {
         "tp_degree": 2,
         "tp_group": 0b11,
         "residual_owner": 1,
         "flags": 1,
-        "inflight_quota": 2,
+        "inflight_quota": 16,
     }
+
+
+def test_batch_capacities_reject_k_above_compiled_caps(monkeypatch):
+    class FakeAbi:
+        def __getitem__(self, index):
+            from tapid.bench.abi import (
+                MAX_RECV_RING_DEPTH_CAP, MAX_WORK_SLABS_CAP, N_TOKEN_BUFFER,
+            )
+            return {
+                N_TOKEN_BUFFER: 16,
+                MAX_WORK_SLABS_CAP: 66,
+                MAX_RECV_RING_DEPTH_CAP: 32,
+            }[index]
+
+    args = benchmark.parse_args(["--output", "/tmp/tapid.json",
+                                 "--batch-counts", "8", "16"])
+    benchmark.check_batch_capacities(args, FakeAbi())  # no raise
+
+    too_wide = benchmark.parse_args(["--output", "/tmp/tapid.json",
+                                     "--batch-counts", "17"])
+    with pytest.raises(ValueError, match="N_TOKEN_BUFFER"):
+        benchmark.check_batch_capacities(too_wide, FakeAbi())
 
 
 def test_reference_manifest_requires_model_revision_checkpoint_and_prompt_identity():
