@@ -149,3 +149,6 @@ EP (#188 / PR #193), the benchmark (PR #194), BF16 transport, and performance wo
 | 2026-09-26 | G1.1 TP2 golden | fe83dad | 4/32/64/1024 all `ok=true` with VERIFY_REPLICAS, `RESULT: PASS` |
 | 2026-09-26 | G1.2/G1.3 | fe83dad | runtime-sequence: single-before/single-after `rel_rms_relative_delta 0.0` (strict), tp2 + quota-pair + quota-reused `ok=true`, `RESULT: PASS` |
 | 2026-09-26 | G1.4 full gates | fe83dad | `run_gates.sh --arch sm_89 --gpus "0 1 2 3"`: 19/20 PASS; `coord` FAIL (1) under loadavg 20.97 — re-run PASS on branch (`ALL PASS`) AND on base 53ec813 (`ALL PASS`), i.e. pre-existing flaky, not this change |
+| 2026-09-27 | F4 diag | — | K=8 on `codex/issue187-kscan-f1` (F1 fixed) still deadlocks: `no ring credit dst=0 claimed=161 slot_released=9 want=10` (`/data/ljy/tp2-bench-k-scan-f1/k8-hang-f1fixed.log`); slot dump shows parked slot 5 with its partner landed, 13/16 slots free, gpu0 issuer 4096/4096 `IssueFail` on one frontier (`k8-diag.log`, `k8_diag.json`) |
+| 2026-09-27 | F4 RED | 5b3244e | sop_test on 4 GPUs: `B18 PASS`, `B19 [FAIL]`, `B20 PASS`, `=== sop gate: 48 passed, 1 failed ===` (`/data/ljy/issue187-fixes/f4-red-sop.log`) |
+| 2026-09-27 | F4 GREEN | 9957ce7 | sop_test on 4 GPUs: `B18/B19/B20 PASS`, `=== sop gate: 49 passed, 0 failed ===` (`/data/ljy/issue187-fixes/f4-green-sop.log`) |
