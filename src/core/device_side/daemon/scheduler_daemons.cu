@@ -3885,6 +3885,26 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         cleaning_output->status.store(B_READY, cuda::memory_order_release);
                     }
                 } else if (cleaning_terminal_output) {
+                    // #34: a retained window-sink input — the combine EMIT as the
+                    // TERMINAL program step — is handed back to the window exactly like
+                    // the non-terminal branch does (below). Without this the window's
+                    // in-flight flag never returns to WIN_FREE and the next request's
+                    // arrivals gate on the stuck WIN_EMIT window forever (issue #188).
+                    for (uint32_t ii = 0;
+                         ii < sb->n_input_blocks && ii < (uint32_t)MAX_GATHER_INPUTS;
+                         ii++) {
+                        DataBlock* in = sb->input_blocks[ii];
+                        if (in == nullptr) continue;
+                        bool seen = false;
+                        for (uint32_t jj = 0; jj < ii; jj++) {
+                            if (sb->input_blocks[jj] == in) seen = true;
+                        }
+                        if (seen) continue;
+                        if (in->retained_sink != 0u) {
+                            window_sink = in;
+                            in->status.store(B_FILLING, cuda::memory_order_release);
+                        }
+                    }
                     if (sb->input != nullptr && sb->input->pool_id == POOL_TERMINAL) {
                         SubstrateReleaseToCleaned(sb->input);
                     } else if (sb->input != nullptr &&
