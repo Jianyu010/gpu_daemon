@@ -163,7 +163,16 @@ def run(args) -> dict:
         "reference_cases": [bench.case_provenance(case) for case in cases],
         "latency": {},
         "throughput": {},
+        "completed": False,
     }
+    report_path = args.output_dir / "transformers-tp2-timing.json"
+
+    def save_checkpoint():
+        if rank == 0:
+            report_path.write_text(
+                json.dumps(report, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
 
     for case in cases:
         prompt = case["prompt"]
@@ -215,43 +224,58 @@ def run(args) -> dict:
                   f"finite={correct} rel_rms={metrics['rel_rms']:.3e}",
                   flush=True)
 
-        # batched throughput: ONE forward over K identical sequences
+        # batched throughput: ONE forward over K identical sequences. A K-batch at
+        # long sequences can exceed the ~140 GiB L20X (FP32 weights ~50 GiB/rank +
+        # quadratic attention activations), so each forward is guarded and an OOM is
+        # recorded as a structured result rather than a crash.
         for batch_count in args.batch_counts:
             batched = input_ids.repeat(batch_count, 1)
             for warmup in range(args.warmups):
                 with torch.inference_mode():
                     text_decoder(input_ids=batched, use_cache=False, return_dict=True)
                 _sync(torch, dist)
-            _sync(torch, dist)
-            started = time.monotonic()
-            with torch.inference_mode():
-                output = text_decoder(input_ids=batched, use_cache=False,
-                                      return_dict=True)
-            _sync(torch, dist)
-            wall_seconds = time.monotonic() - started
-            hidden = output.last_hidden_state
-            entry = {
-                "prompt_index": case["prompt_index"],
-                "batch_count": batch_count,
-                "sequences_per_batch": batch_count,
-                "wall_seconds": wall_seconds,
-                "prefill_input_tokens_per_second": batch_count * tokens / wall_seconds,
-                "batches_per_second": batch_count / wall_seconds,
-                "shape": [int(hidden.shape[0]), int(hidden.shape[1]),
-                          int(hidden.shape[2])],
-                "finite": bool(torch.isfinite(hidden).all()),
-            }
+            try:
+                _sync(torch, dist)
+                started = time.monotonic()
+                with torch.inference_mode():
+                    output = text_decoder(input_ids=batched, use_cache=False,
+                                          return_dict=True)
+                _sync(torch, dist)
+                wall_seconds = time.monotonic() - started
+                hidden = output.last_hidden_state
+                entry = {
+                    "prompt_index": case["prompt_index"],
+                    "batch_count": batch_count,
+                    "sequences_per_batch": batch_count,
+                    "wall_seconds": wall_seconds,
+                    "prefill_input_tokens_per_second": batch_count * tokens / wall_seconds,
+                    "batches_per_second": batch_count / wall_seconds,
+                    "shape": [int(hidden.shape[0]), int(hidden.shape[1]),
+                              int(hidden.shape[2])],
+                    "finite": bool(torch.isfinite(hidden).all()),
+                }
+            except RuntimeError as exc:
+                torch.cuda.empty_cache()
+                entry = {
+                    "prompt_index": case["prompt_index"],
+                    "batch_count": batch_count,
+                    "sequences_per_batch": batch_count,
+                    "oom": True,
+                    "error": str(exc)[:500],
+                }
             report["throughput"].setdefault(str(tokens), {})[str(batch_count)] = entry
             if rank == 0:
                 print(f"[HF TP2 tokens={tokens}] K={batch_count} batch: "
-                      f"{entry['prefill_input_tokens_per_second']:.2f} tok/s",
+                      f"{entry.get('prefill_input_tokens_per_second') if 'prefill_input_tokens_per_second' in entry else entry.get('error', 'OOM')}",
                       flush=True)
+            save_checkpoint()
 
+        save_checkpoint()
+
+    report["completed"] = True
+    save_checkpoint()
     if rank == 0:
-        path = args.output_dir / "transformers-tp2-timing.json"
-        path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n",
-                        encoding="utf-8")
-        print(f"RESULT: wrote {path}", flush=True)
+        print(f"RESULT: wrote {report_path}", flush=True)
     dist.barrier()
     return report
 
