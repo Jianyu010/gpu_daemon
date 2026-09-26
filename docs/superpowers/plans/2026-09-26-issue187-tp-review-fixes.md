@@ -96,3 +96,10 @@ EP (#188 / PR #193), the benchmark (PR #194), BF16 transport, and performance wo
 | 日期 | 步骤 | commit | 证据 |
 |---|---|---|---|
 | 2026-09-26 | spec | — | Source review of `53ec813`: F1–F3 confirmed, D1 noted |
+| 2026-09-26 | F1 RED | 50fab36 | sop_test Gate B new unit: `B15` PASS, `B16 [FAIL]`, `B17 [FAIL]`, `=== sop gate: 44 passed, 2 failed ===` (log `/data/ljy/issue187-fixes/f1-red-sop.log`) |
+| 2026-09-26 | F1 GREEN | 8e31866 | sop_test `B15/B16/B17` all PASS, `=== sop gate: 46 passed, 0 failed ===` (log `/data/ljy/issue187-fixes/f1-green-sop.log`) |
+| 2026-09-26 | F3 fix | 5de21d1 | `result_store_test` `3 passed, 0 failed`; `parallel_strategies_test` `42 passed, 0 failed` |
+| 2026-09-26 | F3 RED | — | mutation (PolicyFor → global-only): `result_store_test: 1 passed, 2 failed` (`F3 single→TP2` and `F3 TP2→single` FAIL); restored → `3 passed, 0 failed` |
+| 2026-09-26 | F2 fix | 8e9c5d4 | `WaitAcceptedInputDrained` now also waits for scoreboards idle + work_pool_free==work_slabs; builds clean, sop_test still `46/0` |
+| 2026-09-26 | F2/F3 RED | 794e42d | reload-race on base `53ec813` .so: `ERROR: fetch timed out with no result …` (log `/data/ljy/issue187-fixes/f2f3-red-reload.log`) |
+| 2026-09-26 | D1 doc | 794e42d | spec/plan G1.1 wording corrected to 1% relative rel_rms tolerance (reason: partitioned FP32 sum reorder, worst 0.047%) |
