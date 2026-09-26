@@ -128,6 +128,21 @@ static SetProgramPayload rebatch_perseq_program() {
     return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 7).build();
 }
 
+// T3.5 (#188): the terminal per-seq combine emits the raw recombined sum, with no
+// trailing affine stage — out = (f + 1000) + (f + 2000) = 2f + 3000.
+static SetProgramPayload rebatch_perseq_terminal_program() {
+    Step s[5] = {};
+    s[0].node_kind = kRouteFan01;  s[0].next_pc = 1;
+    s[0].flags = STEP_FLAG_DEVICE_BOUNDARY;
+    s[1].node_kind = kRegroup;     s[1].next_pc = 2;
+    s[2].node_kind = kDevTag;      s[2].next_pc = 3;
+    s[3].node_kind = kRouteToDev0; s[3].next_pc = 4;
+    s[3].flags = STEP_FLAG_DEVICE_BOUNDARY;
+    s[4].node_kind = kCombineSeq;  s[4].next_pc = 4;
+    s[4].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 5).build();
+}
+
 // ---------------- oracles ----------------
 
 static float expected_zigzag(float f, uint32_t n_cols) {
@@ -138,6 +153,11 @@ static float expected_zigzag(float f, uint32_t n_cols) {
 static float expected_rebatch(float f, uint32_t n_cols) {
     const float combined = (f + 1000.0f) + (f + 2000.0f);   // dev0 + dev1 branch tags
     return combined * 3.0f + float(10000u + (n_cols % 997u));
+}
+
+static float expected_terminal_combine(float f, uint32_t n_cols) {
+    (void)n_cols;
+    return (f + 1000.0f) + (f + 2000.0f);   // dev0 + dev1 branch tags, no final affine
 }
 
 template <typename ExpectFn>
@@ -668,6 +688,55 @@ static void t32_perseq_ready_emit(HostScheduler& rt) {
     }
 }
 
+// ---------------- T3.5 terminal combine EmitPerSequence, sequential requests ----------------
+
+// Issue #188 regression: when the per-sequence combine EMIT is the TERMINAL program
+// step (the terminal flag lowers onto core_ep_combine in the real G2.1 prefix
+// programs), its retained window sink must be handed back to the window in the SBW
+// terminal cleanup. The pre-fix bug left the window stuck in WIN_EMIT, so the SECOND
+// sequential request's arrivals gated on it forever and the fetch timed out.
+static void t35_terminal_combine_sequential(HostScheduler& rt) {
+    std::printf("-- T3.5 terminal combine EmitPerSequence, sequential requests (#188) --\n");
+    g_score.report("T3.5a install terminal-combine program",
+                   rt.set_program(rebatch_perseq_terminal_program(),
+                                  std::chrono::milliseconds(10000)) ==
+                       HostCommandResult::Ok);
+    step45::reset_trace_all(rt);
+
+    // Two strictly sequential requests: each is a single sequence whose k=2 fan-out
+    // contributions recombine at the terminal combine. The second must reopen a fresh
+    // window after the first's drained window closes — the pre-fix stall happens here.
+    step45::BatchPlan a{8u, {step45::SeqSpec{3501u, 8u}}};
+    step45::BatchPlan b{9u, {step45::SeqSpec{3502u, 65u}}};
+    step45::submit_plan(rt, a, kExpertHint);
+    TensorResult got_a = rt.FetchResult(3501u, kFetchTimeout);
+    step45::submit_plan(rt, b, kExpertHint);
+    TensorResult got_b = rt.FetchResult(3502u, kFetchTimeout);
+
+    const bool a_ok = check_rows("T3.5", got_a.payload, a, a.seqs[0],
+                                 expected_terminal_combine);
+    const bool b_ok = check_rows("T3.5", got_b.payload, b, b.seqs[0],
+                                 expected_terminal_combine);
+    g_score.report("T3.5b terminal combine emits both sequential requests (2f+3000)",
+                   a_ok && b_ok);
+    g_score.report("T3.5c budgets restored (window closed) on dev0+dev1",
+                   step45::assert_budget_restored(rt, 0) &&
+                       step45::assert_budget_restored(rt, 1));
+
+    if (!a_ok || !b_ok) {
+        for (int d = 0; d < 2; d++) {
+            std::printf("    dev%d work blocks (free=%u):\n", d,
+                        rt.ReadAgentWorkPoolFree(d));
+            for (uint32_t slab = 0; slab < (uint32_t)MAX_WORK_POOL_TOTAL; slab++) {
+                const auto wb = rt.ReadAgentWorkDebug(d, slab);
+                std::printf("      work[%u] st=%u pc=%u req=%llu rows=%u bound=%u\n",
+                            slab, (unsigned)wb.status, wb.pc,
+                            (unsigned long long)wb.request_id, wb.token_row_n, wb.bound);
+            }
+        }
+    }
+}
+
 // ---------------- main ----------------
 
 int main(int argc, char** argv)
@@ -724,6 +793,7 @@ int main(int argc, char** argv)
     t33_destination_row_counts(rt);
     t34_segmented_scheduler(rt);
     t32_perseq_ready_emit(rt);
+    t35_terminal_combine_sequential(rt);
 
     rt.Shutdown();
     if (g_segment_test_weights != nullptr) {
