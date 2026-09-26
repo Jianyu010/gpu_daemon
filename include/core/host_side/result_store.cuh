@@ -44,8 +44,17 @@ public:
 
     // Issue #187: how many copies of each request to expect (1 outside TP), which
     // device's copy to return, and whether to bitwise-compare the replicas first
-    // (a mismatch fails the fetch loudly). Set by set_program on a full install.
+    // (a mismatch fails the fetch loudly). Set by set_program on a full install
+    // as the DEFAULT for requests submitted under that program.
     void SetReplicaPolicy(uint32_t copies, uint32_t owner_device, bool verify);
+
+    // Issue #187 F3: capture the replica policy that applies to ONE request at
+    // submit/feed time, keyed by request_id. Fetch() resolves the request's own
+    // policy (falling back to the last SetReplicaPolicy default), so a later
+    // set_program that rewrites the global default no longer changes how an
+    // already-submitted, unfetched request is collected and verified.
+    void SetRequestPolicy(uint64_t request_id, uint32_t copies,
+                          uint32_t owner_device, bool verify);
 
     // Blocks until request_id is ready or timeout elapses.
     // On timeout returns {ok=false, empty payload, 0, 0}.
@@ -62,6 +71,13 @@ public:
                            uint32_t& cols);
 
 private:
+    // Issue #187 F3: the replica-collection policy for one request (copies to
+    // wait for, whose copy to return, whether to bitwise-compare replicas).
+    struct Policy {
+        uint32_t copies{1u};
+        uint32_t owner{0u};
+        bool     verify{false};
+    };
     struct Entry {
         std::vector<float>   payload;
         std::vector<TokenId> token_ids;   // empty when no identity witness was requested
@@ -69,12 +85,16 @@ private:
         uint32_t             cols;
         uint32_t             device;
     };
-    // Pick the returned replica once `copies_` have arrived; false on a
+    // Pick the returned replica once the expected count has arrived; false on a
     // VERIFY mismatch. Caller holds mu_.
-    bool TakeLocked(uint64_t request_id, Entry& out);
+    bool TakeLocked(uint64_t request_id, const Policy& policy, Entry& out);
+    // The policy that governs `request_id`: its captured per-request policy, or
+    // the global default when none was captured. Caller holds mu_.
+    Policy PolicyFor(uint64_t request_id) const;
     std::mutex              mu_;
     std::condition_variable cv_;
     std::unordered_map<uint64_t, std::vector<Entry>> store_;
+    std::unordered_map<uint64_t, Policy>             request_policy_;
     uint32_t                copies_{1u};
     uint32_t                owner_{0u};
     bool                    verify_{false};
