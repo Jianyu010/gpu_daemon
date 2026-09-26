@@ -775,6 +775,135 @@ static void gate_b_admission_rollback_unit(int gpu0) {
            h_out[7] == 1u);
 }
 
+// Gate B unit — issue #187 F4: reception-ring credit must follow SLOT availability.
+// A masked fan-out claims one ring slot per destination; the receiver releases the
+// slot when the consuming stage completes. Under TP with several requests in flight
+// those completions are out of order: a TP-sum partial stays in its slot until the
+// partner rank's partial lands. On 3460d3c a claim could only use slot
+// (claimed % depth), so one parked partial blocked every later send from that
+// sender even with depth-1 free slots. That is the TP2 K=8 deadlock
+// (`no ring credit dst=0 claimed=149 slot_released=8 want=9` with 13 of 16 slots
+// free, and the parked slot's partner already landed).
+//
+// Runs on the self ring (mask = self), with the daemons not yet launched.
+// out[] witnesses (0 = false, 1 = true):
+//   0  fill: depth claims succeed on distinct slots, sender epoch == slot epoch
+//   1  full ring: the next claim fails (capacity is still enforced)
+//   2  F4: first slot held, every other slot released -> a claim succeeds
+//   3  F4: that claim avoided the held slot
+//   4  F4: its sender epoch equals the chosen slot's epoch (resolve guard holds)
+//   5  after the held slot releases, the next claim succeeds with a matching epoch
+//   15 preconditions
+__global__ void RingCreditUnit(uint32_t* out)
+{
+    for (int i = 0; i < 16; i++) out[i] = 0u;
+    const uint32_t self = d_config.self_device_id;
+    const uint32_t depth = d_config.recv_ring_depth;
+    const uint32_t base = self * depth;
+    auto* released = d_config.peer_recv_released[self];
+    DataBlock* source = d_config.work_pool_size > 0u ? d_config.work_pool[0] : nullptr;
+    out[15] = (released != nullptr && source != nullptr && depth >= 2u &&
+               depth <= (uint32_t)MAX_RECV_RING_DEPTH_CAP &&
+               self < d_config.active_device_count &&
+               d_config.peer_recv_block[self][base] != nullptr &&
+               d_config.peer_recv_block[self][base + depth - 1u] != nullptr) ? 1u : 0u;
+    if (out[15] == 0u) return;
+
+    const uint32_t mask = 1u << self;
+    DataBlock* outputs[MAX_DEVICES];
+    BlockRef refs[MAX_DEVICES];
+    // Receiver-side release of one ring slot, as RecvReleaseSlab does it.
+    auto release_slot = [&](uint32_t slot) {
+        DataBlock* blk = d_config.peer_recv_block[self][base + slot];
+        blk->count.store(0u, cuda::memory_order_release);
+        SubstrateReleaseToCleaned(blk);   // bumps the slot epoch
+        released[base + slot].fetch_add(1u, cuda::memory_order_release);
+    };
+    auto claim = [&](uint32_t* slot_out, bool* epoch_ok) {
+        const bool ok = ClaimMaskedFanoutOutputs(nullptr, source, nullptr, 0u, mask,
+                                                 outputs, refs);
+        if (!ok || outputs[self] == nullptr) return false;
+        *slot_out = refs[self].dblock_id - (uint32_t)d_config.work_slabs - base;
+        *epoch_ok = (refs[self].slot_epoch == outputs[self]->slot_epoch);
+        return *slot_out < depth;
+    };
+
+    // (1) Fill the ring in claim order.
+    uint32_t held[MAX_RECV_RING_DEPTH_CAP];
+    uint32_t n_held = 0u;
+    bool fill_ok = true;
+    for (uint32_t k = 0; k < depth && fill_ok; k++) {
+        uint32_t slot = 0u;
+        bool epoch_ok = false;
+        fill_ok = claim(&slot, &epoch_ok) && epoch_ok;
+        for (uint32_t j = 0; j < n_held && fill_ok; j++) fill_ok = (held[j] != slot);
+        if (fill_ok) held[n_held++] = slot;
+    }
+    out[0] = (fill_ok && n_held == depth) ? 1u : 0u;
+
+    // (2) Every slot is held: no credit.
+    {
+        uint32_t slot = 0u;
+        bool epoch_ok = false;
+        out[1] = claim(&slot, &epoch_ok) ? 0u : 1u;
+    }
+
+    // (3) Out-of-order completion: release every slot except the first one claimed.
+    for (uint32_t j = 1; j < n_held; j++) release_slot(held[j]);
+
+    // (4) A slot is free, so the claim must succeed, and not on the parked slot.
+    uint32_t slot4 = 0u;
+    bool epoch4 = false;
+    const bool got4 = (n_held == depth) && claim(&slot4, &epoch4);
+    out[2] = got4 ? 1u : 0u;
+    out[3] = (got4 && slot4 != held[0]) ? 1u : 0u;
+    out[4] = (got4 && epoch4) ? 1u : 0u;
+
+    // (5) The parked slot completes; claims keep succeeding with matching epochs.
+    uint32_t slot5 = 0u;
+    bool epoch5 = false;
+    bool got5 = false;
+    if (n_held == depth) {
+        release_slot(held[0]);
+        got5 = claim(&slot5, &epoch5);
+    }
+    out[5] = (got5 && epoch5) ? 1u : 0u;
+
+    // Cleanup: release what (4)/(5) claimed so every slot's claims equal its
+    // releases, leaving the rings balanced for the daemon launch.
+    if (got4) release_slot(slot4);
+    if (got5) release_slot(slot5);
+    if (n_held != depth) {
+        for (uint32_t j = 0; j < n_held; j++) release_slot(held[j]);
+    }
+}
+
+static void gate_b_ring_credit_unit(int gpu0) {
+    cudaSetDevice(gpu0);
+    uint32_t* d_out = nullptr;
+    uint32_t h_out[16] = {};
+    cudaMalloc(&d_out, sizeof(h_out));
+    cudaMemset(d_out, 0xEE, sizeof(h_out));
+    RingCreditUnit<<<1, 1>>>(d_out);
+    cudaError_t e = cudaDeviceSynchronize();
+    cudaMemcpy(h_out, d_out, sizeof(h_out), cudaMemcpyDeviceToHost);
+    cudaFree(d_out);
+
+    if (e != cudaSuccess || h_out[15] != 1u) {
+        report("B18 ring credit unit: self reception-ring preconditions", false);
+        return;
+    }
+    report("B18 ring credit: fill claims distinct slots with matching epochs; "
+           "a full ring refuses the next claim",
+           h_out[0] == 1u && h_out[1] == 1u);
+    report("B19 ring credit (F4): one parked slot does not block a claim while "
+           "other slots are free",
+           h_out[2] == 1u && h_out[3] == 1u && h_out[4] == 1u);
+    report("B20 ring credit (F4): claims continue with matching epochs after the "
+           "parked slot releases",
+           h_out[5] == 1u);
+}
+
 // Gate B unit — terminal publish race (the 2026-09-15 first-request hang).
 // MoveIn publishes a term_in slot mirror-first: the HBM mirror reads B_READY
 // before the host-mapped authoritative word does. A JobIssuer poll that lands
@@ -1306,6 +1435,7 @@ int main(int argc, char** argv) {
             gate_b_pinned_unit(gpu_ids[0]);    // before LaunchAll: pool/pinned-registry quiescent
             gate_b_entry_release_unit(gpu_ids[0]);   // before LaunchAll: pool/ledger quiescent
             gate_b_admission_rollback_unit(gpu_ids[0]);  // before LaunchAll: plan/counters quiescent
+            gate_b_ring_credit_unit(gpu_ids[0]);     // before LaunchAll: reception rings quiescent
             gate_b_publish_race_unit(gpu_ids[0]);    // before LaunchAll: term_in quiescent
             scheduler.LaunchAll();
             std::this_thread::sleep_for(std::chrono::milliseconds(300));

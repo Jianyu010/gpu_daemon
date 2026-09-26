@@ -62,6 +62,13 @@ __device__ void ReleaseIssueClaims(const PipelineFrontier& frontier, DataBlock* 
 // be claimed once the authoritative publish lands.
 __device__ DataBlock* FetchHighestPcReady(DataBlock** pool_a, size_t n_a,
                                           DataBlock** pool_b, size_t n_b);
+// Masked BulkByDevice fan-out claim (one reception-ring slot per masked device),
+// exported for the Gate-B ring-credit unit (issue #187 F4): credit must follow
+// slot availability, because receivers release ring slots out of order.
+__device__ bool ClaimMaskedFanoutOutputs(ScoreBoard* sb, DataBlock* source,
+                                         DataBlock* primary_sink, uint32_t pc_out,
+                                         uint32_t mask, DataBlock** outputs,
+                                         BlockRef* refs);
 
 // Step 3 substrate pull-forward (2026-07-07) — PINNED held-source lease registry. The
 // substrate primitive (SubstrateClaimPinned/SubstrateReleasePinned) lives in
