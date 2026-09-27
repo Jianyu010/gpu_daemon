@@ -216,6 +216,34 @@ def capture_reference_dumps(text_model, input_ids: Sequence[int], layer_types: S
     return ordered
 
 
+def _materialize_rotary_buffers(text_model, text_config, device: str):
+    """Recompute the text rotary embedding's non-persistent ``inv_freq`` buffers.
+
+    The four-layer fixture is built under ``torch.device("meta")`` and then
+    materialized with ``to_empty``. ``to_empty`` allocates uninitialized memory
+    for tensors it cannot copy, and the rotary embedding registers ``inv_freq``
+    (and its ``original_inv_freq`` shadow) with ``persistent=False``, so they are
+    NOT part of ``state_dict`` and the weight-loading loop below never restores
+    them. Their values are derived from the config, not the checkpoint, so after
+    ``to_empty`` they are garbage — the reference would run the full-attention
+    layers with a corrupted (identity/zero) RoPE and diverge from TAPID's correct
+    positional RoPE. Recompute them from the config here.
+
+    This is the layer-3 FA error that surfaced in G2.1: the reference's
+    ``rope_cos`` was all-1.0 / ``rope_sin`` all-0.0 (angle 0 for every token),
+    so the "error" was the reference, not TAPID.
+    """
+
+    import torch
+
+    rotary = text_model.rotary_emb
+    inv_freq, _ = rotary.compute_default_rope_parameters(
+        text_config, device=torch.device(device))
+    rotary.register_buffer("inv_freq", inv_freq, persistent=False)
+    rotary.register_buffer("original_inv_freq", inv_freq.clone(), persistent=False)
+    return inv_freq
+
+
 def _load_text_model(checkpoint: Path, device: str, *, load_weights: bool):
     import torch
     from safetensors import safe_open
@@ -261,6 +289,7 @@ def _load_text_model(checkpoint: Path, device: str, *, load_weights: bool):
             f"{metadata['fp32_parameter_bytes'] / (1 << 30):.1f} GiB plus runtime headroom"
         )
     text_model.to_empty(device=torch.device(device))
+    _materialize_rotary_buffers(text_model, text_config, device)
     state = text_model.state_dict(keep_vars=True)
     by_shard = defaultdict(list)
     for model_key, (checkpoint_key, shard) in selected.items():
