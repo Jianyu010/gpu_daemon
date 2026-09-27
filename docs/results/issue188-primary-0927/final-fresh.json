@@ -1,0 +1,319 @@
+{
+  "captures": [
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000001.f32",
+      "request_id": 1526726657,
+      "requested_tag": 1510998272,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000002.f32",
+      "request_id": 1526726658,
+      "requested_tag": 1510998273,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000003.f32",
+      "request_id": 1526726659,
+      "requested_tag": 1510998274,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000004.f32",
+      "request_id": 1526726660,
+      "requested_tag": 1510998275,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000005.f32",
+      "request_id": 1526726661,
+      "requested_tag": 1510998276,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000006.f32",
+      "request_id": 1526726662,
+      "requested_tag": 1511000064,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000007.f32",
+      "request_id": 1526726663,
+      "requested_tag": 1511000065,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000008.f32",
+      "request_id": 1526726664,
+      "requested_tag": 1511000066,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000009.f32",
+      "request_id": 1526726665,
+      "requested_tag": 1511000067,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b00000a.f32",
+      "request_id": 1526726666,
+      "requested_tag": 1511000068,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b00000b.f32",
+      "request_id": 1526726667,
+      "requested_tag": 1511002112,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b00000c.f32",
+      "request_id": 1526726668,
+      "requested_tag": 1511002113,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b00000d.f32",
+      "request_id": 1526726669,
+      "requested_tag": 1511002114,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b00000e.f32",
+      "request_id": 1526726670,
+      "requested_tag": 1511002115,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b00000f.f32",
+      "request_id": 1526726671,
+      "requested_tag": 1511002116,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000010.f32",
+      "request_id": 1526726672,
+      "requested_tag": 1511063552,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000011.f32",
+      "request_id": 1526726673,
+      "requested_tag": 1511063553,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000012.f32",
+      "request_id": 1526726674,
+      "requested_tag": 1511063554,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000013.f32",
+      "request_id": 1526726675,
+      "requested_tag": 1511063555,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-fresh.raw/000000005b000014.f32",
+      "request_id": 1526726676,
+      "requested_tag": 1511063556,
+      "rows": 1024
+    }
+  ],
+  "checkpoint": "/data/models/Qwen3.5-122B-A10B",
+  "criterion": "bitwise_stable (tolerance-only repeat check revoked)",
+  "inflight_quota": 1,
+  "layer_checks_requested": false,
+  "passed": true,
+  "provenance": {
+    "checkpoint_index_sha256": "c77116075a29fc3472512618b981645c84752348c350e34a87ca87d7bf6d2ba7",
+    "lib_mtime": 1790529130.2706232,
+    "lib_sha256": "67c53ba259bee5306d2528d41803f37ea618c1577f210650ac2bb4d2be4655eb",
+    "makefile_default_arch": "sm_80",
+    "makefile_default_debug": "0",
+    "makefile_default_model": "qwen3_6_27b_dense",
+    "nvcc": null,
+    "python": "3.12.13",
+    "source_dirty": true,
+    "source_sha": "1a472a4f63d949332af233b0716c60b3078ddb3b"
+  },
+  "reference_dir": "/data/ljy/g2_1/qwen35-122b-4layer-reference-20260925",
+  "repeats": 5,
+  "results": {
+    "1024": {
+      "all_finite": true,
+      "bitwise_stable": true,
+      "first_divergent_flat_index": null,
+      "pairwise_first_divergent_flat_index": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "repeat_sha256": [
+        "b6410aba6fb602325057a9ada032c2337adc27a75fed672e5718ed5955c8bfe4",
+        "b6410aba6fb602325057a9ada032c2337adc27a75fed672e5718ed5955c8bfe4",
+        "b6410aba6fb602325057a9ada032c2337adc27a75fed672e5718ed5955c8bfe4",
+        "b6410aba6fb602325057a9ada032c2337adc27a75fed672e5718ed5955c8bfe4",
+        "b6410aba6fb602325057a9ada032c2337adc27a75fed672e5718ed5955c8bfe4"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 39130,
+        "bitwise_equal_fraction": 0.012439092000325521,
+        "elementwise_max_abs": 9.72747802734375e-05,
+        "elementwise_rms": 2.6141639560993515e-06,
+        "finite": true,
+        "max_rel": 3.6962051391601562,
+        "mismatched_elements": 0,
+        "numel": 3145728,
+        "passed": true,
+        "rel_rms": 2.080282468988589e-06,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 445442
+      }
+    },
+    "32": {
+      "all_finite": true,
+      "bitwise_stable": true,
+      "first_divergent_flat_index": null,
+      "pairwise_first_divergent_flat_index": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "repeat_sha256": [
+        "327677beedd3dc0cb3a84d74d00abf28ffdbaee16d8da94fedd7b5442d88a1ba",
+        "327677beedd3dc0cb3a84d74d00abf28ffdbaee16d8da94fedd7b5442d88a1ba",
+        "327677beedd3dc0cb3a84d74d00abf28ffdbaee16d8da94fedd7b5442d88a1ba",
+        "327677beedd3dc0cb3a84d74d00abf28ffdbaee16d8da94fedd7b5442d88a1ba",
+        "327677beedd3dc0cb3a84d74d00abf28ffdbaee16d8da94fedd7b5442d88a1ba"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 1211,
+        "bitwise_equal_fraction": 0.012318929036458334,
+        "elementwise_max_abs": 5.91278076171875e-05,
+        "elementwise_rms": 3.1500942379715657e-06,
+        "finite": true,
+        "max_rel": 4.431269645690918,
+        "mismatched_elements": 0,
+        "numel": 98304,
+        "passed": true,
+        "rel_rms": 2.2505643045277047e-06,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 67586
+      }
+    },
+    "4": {
+      "all_finite": true,
+      "bitwise_stable": true,
+      "first_divergent_flat_index": null,
+      "pairwise_first_divergent_flat_index": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "repeat_sha256": [
+        "48898bdf53904b75c88b2730aa2e22c5016ff2c515349fef2fd093abd6f4908e",
+        "48898bdf53904b75c88b2730aa2e22c5016ff2c515349fef2fd093abd6f4908e",
+        "48898bdf53904b75c88b2730aa2e22c5016ff2c515349fef2fd093abd6f4908e",
+        "48898bdf53904b75c88b2730aa2e22c5016ff2c515349fef2fd093abd6f4908e",
+        "48898bdf53904b75c88b2730aa2e22c5016ff2c515349fef2fd093abd6f4908e"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 168,
+        "bitwise_equal_fraction": 0.013671875,
+        "elementwise_max_abs": 2.8371810913085938e-05,
+        "elementwise_rms": 4.001025234047892e-06,
+        "finite": true,
+        "max_rel": 0.029735619202256203,
+        "mismatched_elements": 0,
+        "numel": 12288,
+        "passed": true,
+        "rel_rms": 2.7441118702030645e-06,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 9239
+      }
+    },
+    "64": {
+      "all_finite": true,
+      "bitwise_stable": true,
+      "first_divergent_flat_index": null,
+      "pairwise_first_divergent_flat_index": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "repeat_sha256": [
+        "929280ba472a007aa34d06674648d20a986de4f9c030df2cbadbe91f46784b5e",
+        "929280ba472a007aa34d06674648d20a986de4f9c030df2cbadbe91f46784b5e",
+        "929280ba472a007aa34d06674648d20a986de4f9c030df2cbadbe91f46784b5e",
+        "929280ba472a007aa34d06674648d20a986de4f9c030df2cbadbe91f46784b5e",
+        "929280ba472a007aa34d06674648d20a986de4f9c030df2cbadbe91f46784b5e"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 2383,
+        "bitwise_equal_fraction": 0.012120564778645834,
+        "elementwise_max_abs": 8.0108642578125e-05,
+        "elementwise_rms": 3.011104963303608e-06,
+        "finite": true,
+        "max_rel": 4.179107189178467,
+        "mismatched_elements": 0,
+        "numel": 196608,
+        "passed": true,
+        "rel_rms": 2.163872753918134e-06,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 135170
+      }
+    }
+  },
+  "runtime": {
+    "cuda": "13.0",
+    "gpu_name": "NVIDIA L20X",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.14.1"
+  },
+  "schema": "tapid.qwen35_122b.ep.bitwise_baseline.v1",
+  "token_lengths": [
+    4,
+    32,
+    64,
+    1024
+  ],
+  "work_slabs": 9
+}

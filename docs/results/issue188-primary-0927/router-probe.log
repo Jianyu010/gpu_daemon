@@ -1,0 +1,60 @@
+Waiting for GPUs... (queue position: 7)
+Queue position updated: 6
+Queue position updated: 5
+Queue position updated: 4
+Reserved 1 GPU(s): [0] for command execution (timeout: 0h 10m 0s)
+Released automatically if no GPU usage is detected for 30m
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (9 local slabs + 4 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+[Scheduler] no execution plan installed; awaiting set_program or set_pipeline
+[Scheduler] shared ExpertRouterMap allocated and initialized
+[Scheduler] expert weight pool UNBOUND on all 1 device(s) — waiting for a client to call BindExpertPool. Tokens submitted before that will fail weight resolution.
+[Scheduler] DeviceConfig uploaded to logical gpu 0 (physical 0)
+[Scheduler] ActionMonitor started for logical gpu 0
+[Scheduler] physical gpu 0 (logical 0) launched
+MoveOut thread started
+[gpu0] win pc=5 consumed req=7405569 rows=10240 -> nseqs=1 [seq 7405569 ready 1024/1024]
+[gpu0] win pc=11 consumed req=7405569 rows=10240 -> nseqs=1 [seq 7405569 ready 1024/1024]
+shape 1024 6174
+set_mismatch_rows [462]
+routes 462 [131, 161, 122, 190, 126, 209, 120, 143] [131, 161, 122, 190, 126, 209, 120, 60]
+rawkeys ['model.language_model.layers.2.post_attention_layernorm.weight', 'model.language_model.layers.2.mlp.gate.weight', 'model.language_model.layers.2.mlp.shared_expert_gate.weight']
+carrier_dot64 [(131, -3.8849732452696775), (161, -4.177998283708304), (122, -4.373748713804771), (190, -4.505038217602844), (126, -4.520956949091009), (209, -4.545520735433599), (120, -4.568432805572222), (60, -4.5813539592290535), (143, -4.581360063129795)]
+carrier_dot32 [(131, -3.8849730491638184), (161, -4.177998065948486), (122, -4.373748779296875), (190, -4.505038261413574), (126, -4.520956993103027), (209, -4.545519828796387), (120, -4.568432807922363), (60, -4.58135461807251), (143, -4.58135986328125)]
+golden [(131, -3.8849735260009766), (161, -4.1779985427856445), (122, -4.373748779296875), (190, -4.505037784576416), (126, -4.520956516265869), (209, -4.545520782470703), (120, -4.568432807922363), (60, -4.581353664398193), (143, -4.581361293792725)]
+MoveOut thread stopping
+[ActionMonitor] gpu 0 exiting
+ActionMonitor thread joined
+MoveIn thread joined
+MoveOut thread joined
+[Host] entered destructor
+[Host] current device: 0 (error: no error)
+[Host] expected device: 0
+[Host] data substrate arenas/pools freed

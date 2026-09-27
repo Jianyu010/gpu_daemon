@@ -1,0 +1,26 @@
+=== Phase 5a Step 2 — Pipeline gate ===
+-- Gate A (host, no GPU) --
+  [PASS] A1 valid program accepted
+  [PASS] A1 out-of-range next_pc rejected
+  [PASS] A1 unregistered node_kind rejected
+  [PASS] A1 non-terminal cycle rejected
+  [PASS] A1 unroll layer overflow rejected
+  [PASS] A1 unroll n_steps overflow rejected
+  [PASS] A2 folded-replay unroll == explicit
+  [PASS] A2 REPEAT next_pc falls through body/repeats/tail
+  [PASS] A2b mixed-cadence delta unroll == explicit (layer 0..63)
+  [PASS] A2c 12-step MoE cadence body fits MAX_SECTION_STEPS
+  [PASS] A2c 48-layer MoE unroll: 145 logical steps, layers 0..47 monotonic
+  [PASS] A2c full-payload memcpy round-trips within CMD_PAYLOAD_BYTES
+  [PASS] A3 sizeof(Step)==12 & payload fits CMD_PAYLOAD_BYTES
+  [PASS] A3 builder round-trip byte-identical
+  [PASS] A4 seqlock odd-during / even-after / torn-rejected
+  [PASS] A5 backoff ramps 64 ns -> 1 ms in 7 idle rounds
+  [PASS] A5 backoff SATURATES at 1 ms over 32 further idle rounds
+  [PASS] A5 backoff clamps a sub-ceiling step up to max_ns
+  [PASS] A5 backoff disabled when max_ns <= base_ns (A/B control)
+  [PASS] A5 backoff multiply overflow clamps to max_ns
+  [PASS] A5 backoff floors a sub-base delay at base_ns
+-- Gate B (device) --
+  [SKIP] Gate B requires 4 CUDA devices (found 0) — run on L20X-4.
+=== pipeline gate: 21 passed, 0 failed ===

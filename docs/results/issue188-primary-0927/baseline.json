@@ -1,0 +1,459 @@
+{
+  "activation_dtype": "float32",
+  "checkpoint": "/data/models/Qwen3.5-122B-A10B",
+  "cuda": "13.0",
+  "dense_tensor_count": 71,
+  "dense_weight_count": 44,
+  "expert_binding_count": 1028,
+  "gpu": "NVIDIA L20X",
+  "inflight_quota": 1,
+  "layer_reference_tensors": [
+    "layer.0.residual_out",
+    "layer.0.mixer_out",
+    "layer.1.residual_out",
+    "layer.1.mixer_out",
+    "layer.2.residual_out",
+    "layer.2.mixer_out",
+    "layer.3.residual_out",
+    "layer.3.mixer_out"
+  ],
+  "parameter_count": 10811662592,
+  "passed": false,
+  "pipeline_names": [
+    "qwen35_122b_gdn_mixer",
+    "qwen35_122b_router_topk",
+    "qwen35_122b_moe_expert",
+    "qwen35_122b_fa_mixer",
+    "qwen35_122b_router_topk",
+    "qwen35_122b_moe_expert",
+    "qwen35_122b_final_norm"
+  ],
+  "pipeline_node_kinds": [
+    85,
+    80,
+    81,
+    86,
+    80,
+    81,
+    87
+  ],
+  "python": "3.12.13",
+  "reference_dir": "/data/ljy/g2_1/qwen35-122b-4layer-reference-20260925",
+  "reference_schema": "tapid.qwen35_122b.4layer.reference_manifest.v1",
+  "results": {
+    "1024": {
+      "bitwise_stable_across_repeats": false,
+      "layers": {
+        "0": {
+          "mixer": {
+            "max_abs": 0.000998854637145996,
+            "max_rel": 15.047844886779785,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0003932908965965736,
+            "request_seconds": 0.27831692807376385,
+            "worst_flat_index": 2912256
+          },
+          "moe": {
+            "max_abs": 0.0008308887481689453,
+            "max_rel": 255.71804809570312,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0006621186040621973,
+            "request_seconds": 0.38518803380429745,
+            "worst_flat_index": 3111936
+          }
+        },
+        "1": {
+          "mixer": {
+            "max_abs": 0.0010010004043579102,
+            "max_rel": 115.82769012451172,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0006601465488974106,
+            "request_seconds": 0.408660645596683,
+            "worst_flat_index": 371712
+          },
+          "moe": {
+            "max_abs": 0.00349432323127985,
+            "max_rel": 1220.6468505859375,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0018218846968957039,
+            "request_seconds": 0.5218327064067125,
+            "worst_flat_index": 768100
+          }
+        },
+        "2": {
+          "mixer": {
+            "max_abs": 0.0046645402908325195,
+            "max_rel": 432.7693786621094,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.001585376884124773,
+            "request_seconds": 0.5420319167897105,
+            "worst_flat_index": 2451456
+          },
+          "moe": {
+            "max_abs": 0.004524350166320801,
+            "max_rel": 695.9247436523438,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0026329514838356947,
+            "request_seconds": 0.6545684235170484,
+            "worst_flat_index": 2451456
+          }
+        },
+        "3": {
+          "mixer": {
+            "max_abs": 0.010760962963104248,
+            "max_rel": 512.1824951171875,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0025899437146405815,
+            "request_seconds": 0.6784425554797053,
+            "worst_flat_index": 1671168
+          },
+          "moe": {
+            "max_abs": 0.013056159019470215,
+            "max_rel": 1880.3775634765625,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.004387732575923858,
+            "request_seconds": 0.7902324805036187,
+            "worst_flat_index": 1671168
+          }
+        }
+      },
+      "max_abs": 0.4428527057170868,
+      "max_rel": 9261.3798828125,
+      "mismatched_elements": 89263,
+      "passed": false,
+      "per_request_seconds": [
+        0.8081099102273583,
+        0.8111697137355804,
+        0.8004641318693757,
+        0.7975118970498443,
+        0.7988137295469642
+      ],
+      "rel_rms": 0.009199063066466576,
+      "token_count": 1024,
+      "worst_flat_index": 1673348
+    },
+    "32": {
+      "bitwise_stable_across_repeats": false,
+      "layers": {
+        "0": {
+          "mixer": {
+            "max_abs": 0.0008081197738647461,
+            "max_rel": 4.417041301727295,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0003599983327597011,
+            "request_seconds": 0.008859081193804741,
+            "worst_flat_index": 3072
+          },
+          "moe": {
+            "max_abs": 0.0006337761878967285,
+            "max_rel": 9.278351783752441,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0003329390612918594,
+            "request_seconds": 0.037278104573488235,
+            "worst_flat_index": 3072
+          }
+        },
+        "1": {
+          "mixer": {
+            "max_abs": 0.0005525350570678711,
+            "max_rel": 11.039198875427246,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.00044974663518051783,
+            "request_seconds": 0.039295194670557976,
+            "worst_flat_index": 61440
+          },
+          "moe": {
+            "max_abs": 0.0020268582738935947,
+            "max_rel": 1220.6466064453125,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0035562674686124185,
+            "request_seconds": 0.06747168768197298,
+            "worst_flat_index": 11099
+          }
+        },
+        "2": {
+          "mixer": {
+            "max_abs": 0.0019280929118394852,
+            "max_rel": 430.1231384277344,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.003200812968305904,
+            "request_seconds": 0.0698410989716649,
+            "worst_flat_index": 11099
+          },
+          "moe": {
+            "max_abs": 0.0018488597124814987,
+            "max_rel": 105.3261947631836,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0031901742465786213,
+            "request_seconds": 0.09719263017177582,
+            "worst_flat_index": 10369
+          }
+        },
+        "3": {
+          "mixer": {
+            "max_abs": 0.002145528793334961,
+            "max_rel": 427.6330871582031,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.003118258367786337,
+            "request_seconds": 0.09970911592245102,
+            "worst_flat_index": 18432
+          },
+          "moe": {
+            "max_abs": 0.002051234245300293,
+            "max_rel": 67.91490173339844,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0030104526131039503,
+            "request_seconds": 0.1265770085155964,
+            "worst_flat_index": 9216
+          }
+        }
+      },
+      "max_abs": 0.16354340314865112,
+      "max_rel": 2492.9697265625,
+      "mismatched_elements": 2177,
+      "passed": false,
+      "per_request_seconds": [
+        0.1285888133570552,
+        0.12710456550121307,
+        0.12620684877038002,
+        0.12661411054432392,
+        0.12694010324776173
+      ],
+      "rel_rms": 0.006310236019251954,
+      "token_count": 32,
+      "worst_flat_index": 11099
+    },
+    "4": {
+      "bitwise_stable_across_repeats": false,
+      "layers": {
+        "0": {
+          "mixer": {
+            "max_abs": 0.0008081197738647461,
+            "max_rel": 3.114313840866089,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0005016150088042751,
+            "request_seconds": 0.0026739006862044334,
+            "worst_flat_index": 3072
+          },
+          "moe": {
+            "max_abs": 0.0006337761878967285,
+            "max_rel": 4.67605447769165,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0004285418968916085,
+            "request_seconds": 0.022795146331191063,
+            "worst_flat_index": 3072
+          }
+        },
+        "1": {
+          "mixer": {
+            "max_abs": 0.0005204081535339355,
+            "max_rel": 1.5483967065811157,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0005268683819506027,
+            "request_seconds": 0.022655880078673363,
+            "worst_flat_index": 9216
+          },
+          "moe": {
+            "max_abs": 0.0020268470980226994,
+            "max_rel": 1220.6448974609375,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0099351753459282,
+            "request_seconds": 0.042205916717648506,
+            "worst_flat_index": 11099
+          }
+        },
+        "2": {
+          "mixer": {
+            "max_abs": 0.0019280817359685898,
+            "max_rel": 430.0258483886719,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.008685749015542749,
+            "request_seconds": 0.04465503990650177,
+            "worst_flat_index": 11099
+          },
+          "moe": {
+            "max_abs": 0.0018488554051145911,
+            "max_rel": 105.36410522460938,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.00840399667185581,
+            "request_seconds": 0.062121883034706116,
+            "worst_flat_index": 10369
+          }
+        },
+        "3": {
+          "mixer": {
+            "max_abs": 0.0018439034465700388,
+            "max_rel": 425.0606994628906,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.007805718457228553,
+            "request_seconds": 0.06315875798463821,
+            "worst_flat_index": 10369
+          },
+          "moe": {
+            "max_abs": 0.0020514726638793945,
+            "max_rel": 36.127105712890625,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.007604412778761867,
+            "request_seconds": 0.08298589382320642,
+            "worst_flat_index": 9216
+          }
+        }
+      },
+      "max_abs": 0.16354233026504517,
+      "max_rel": 36.0655403137207,
+      "mismatched_elements": 2068,
+      "passed": false,
+      "per_request_seconds": [
+        0.08356419485062361,
+        0.08297601994127035,
+        0.08355325739830732,
+        0.0832890821620822,
+        0.08336728345602751
+      ],
+      "rel_rms": 0.01578694570144788,
+      "token_count": 4,
+      "worst_flat_index": 11099
+    },
+    "64": {
+      "bitwise_stable_across_repeats": false,
+      "layers": {
+        "0": {
+          "mixer": {
+            "max_abs": 0.0009744167327880859,
+            "max_rel": 6.963848114013672,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0003922545429773028,
+            "request_seconds": 0.016509179957211018,
+            "worst_flat_index": 116736
+          },
+          "moe": {
+            "max_abs": 0.0007975101470947266,
+            "max_rel": 65.1848373413086,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.00048425474249989484,
+            "request_seconds": 0.05102893337607384,
+            "worst_flat_index": 116736
+          }
+        },
+        "1": {
+          "mixer": {
+            "max_abs": 0.0006541013717651367,
+            "max_rel": 11.03803539276123,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0005380215379915989,
+            "request_seconds": 0.05706559028476477,
+            "worst_flat_index": 116736
+          },
+          "moe": {
+            "max_abs": 0.002026852685958147,
+            "max_rel": 1220.6478271484375,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0025384305446791502,
+            "request_seconds": 0.08823727443814278,
+            "worst_flat_index": 11099
+          }
+        },
+        "2": {
+          "mixer": {
+            "max_abs": 0.0019280891865491867,
+            "max_rel": 428.837646484375,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0023039497298354616,
+            "request_seconds": 0.09151124861091375,
+            "worst_flat_index": 11099
+          },
+          "moe": {
+            "max_abs": 0.0025133928284049034,
+            "max_rel": 105.29842376708984,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.003781866854023081,
+            "request_seconds": 0.12472235225141048,
+            "worst_flat_index": 121913
+          }
+        },
+        "3": {
+          "mixer": {
+            "max_abs": 0.002927064895629883,
+            "max_rel": 425.4994812011719,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.0036390755700852085,
+            "request_seconds": 0.12759391404688358,
+            "worst_flat_index": 119808
+          },
+          "moe": {
+            "max_abs": 0.004064283333718777,
+            "max_rel": 161.7117156982422,
+            "mismatched_elements": 0,
+            "passed": true,
+            "rel_rms": 0.00610682163115607,
+            "request_seconds": 0.15985758788883686,
+            "worst_flat_index": 165838
+          }
+        }
+      },
+      "max_abs": 0.23118135333061218,
+      "max_rel": 2149.22509765625,
+      "mismatched_elements": 8990,
+      "passed": false,
+      "per_request_seconds": [
+        0.16243793349713087,
+        0.16093226242810488,
+        0.15990205015987158,
+        0.16053444147109985,
+        0.16080582235008478
+      ],
+      "rel_rms": 0.010172180145575952,
+      "token_count": 64,
+      "worst_flat_index": 165838
+    }
+  },
+  "schema": "tapid.qwen35_122b.g2_1.report.v1",
+  "session_seconds": 12.716190848499537,
+  "single_card_self_lane": true,
+  "tapid_library": "/data/ljy/worktrees/mc-ep/build/libtapid_py.so",
+  "token_lengths": [
+    4,
+    32,
+    64,
+    1024
+  ],
+  "tolerance": {
+    "atol": 0.01,
+    "rtol": 0.01
+  },
+  "torch": "2.13.0+cu130",
+  "weight_prepare_seconds": 42.70941774453968,
+  "weights_dtype": "bfloat16",
+  "work_slabs": 9
+}

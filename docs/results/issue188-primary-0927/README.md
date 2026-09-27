@@ -1,0 +1,167 @@
+# EP verification — primary-run evidence
+
+These results were launched and inspected by primary Codex, using only queued
+`gpu run` on gpu_node. HP-laptop prepares patches; its reports are not acceptance.
+
+## Baseline
+
+Production source: `1a472a4f63d949332af233b0716c60b3078ddb3b` (PR head
+`efdaecf` adds documentation only). Original library provenance is in
+`baseline-provenance.txt`. The second run used a fresh isolated build:
+
+```
+make -j4 tapid-pyshim MODEL=qwen3_5_122b_moe ARCH=sm_89 NVCC=/usr/local/cuda/bin/nvcc
+```
+
+Actual commands/compiler flags are in `clean-baseline-build.log`; Makefile
+defaults in the JSON are not build provenance. Fresh library SHA-256:
+`6debfdab321b3769b2cf540518f868c8743ac87147a8dd082fa775b935d50470`.
+
+Five repeats per token length, four-layer model, nine work slabs, quota one.
+Reference directory: `/data/ljy/g2_1/qwen35-122b-4layer-reference-20260925`.
+Tolerance is element-wise `atol=0.01, rtol=0.01`; relative RMS is diagnostic.
+
+| Tokens | First run relative RMS | First run mismatches | First run repeat identity | Fresh-build unique final hashes / 5 |
+|---|---:|---:|---|---:|
+| 4 | 0.01578695 | 2068 | FAIL | 2 |
+| 32 | 0.00631024 | 2177 | FAIL | 1 |
+| 64 | 0.01017218 | 8990 | FAIL | 4 |
+| 1024 | 0.00919906 | 89263 | FAIL | 5 |
+
+Small-prompt variation is intermittent: the 32-token second run did not reproduce
+it. One equal set of repeats is not evidence of determinism. Layer-0 mixer was
+byte-identical at all lengths in the prefix scan. Layer-0 MoE varied at 64 and
+1024; later prefixes varied even at 4/32. Full JSON is retained in
+`baseline.json` and `baseline-bytes.json`; raw outputs remain on gpu_node at
+`/data/ljy/issue188/primary-0927/baseline-bytes.raw/`.
+
+## Verified source findings
+
+- EP combine uses arrival-order FP32 `atomicAdd`. Dispatch/return scatter also
+  permutes rows through atomic cursors. Stable logical contribution identity is
+  required through transport and the window before a fixed reduction order can
+  solve both within-block and cross-card ordering.
+- Activation storage on this path is F32. The loader nevertheless computes
+  zero-centered RMSNorm's `float(weight)+1` then rounds back to BF16, unlike the
+  HF FP32 reference. Direct CPU checkpoint inspection found changed effective
+  scales in 2953/3072 layer-0 input norm entries, 2830/3072 layer-3 input norm
+  entries, and 1313/3072 final norm entries. Maximum rounding errors were
+  0.00390625, 0.00390625 and 0.0078125 respectively.
+- The new norm regression fails against the old loader (2 failed, 1 passed),
+  and the loader regressions pass with FP32 scales. GPU results below isolate
+  the remaining router failure independently.
+- Host `RouteToDevice` ignores mixer masks for non-TP requests; AFD requires
+  mixer-aware input placement. A single-origin EP smoke does not certify DP-attn.
+
+## Review corrections
+
+The initial HP verification helper used numeric equality while claiming byte
+identity, and its aggregate verdict omitted accuracy/prefix failures. Primary
+corrected these and verified signed-zero, NaN and repeatable-but-inaccurate cases
+(3 CPU tests passed). Raw output hashes and raw F32 files are now retained.
+
+The router unit checked its reference slot encoding instead of the device's.
+Primary changed it to compare GPU expert/payload IDs exactly, reject non-finite
+output, and expose a worker-body rejection. Multi-card harness review also found
+duplicate K2 submits and inaccessible K2/redeploy branches; these are corrected.
+A device timeline check was subsequently added to distinguish pending host
+requests from genuinely overlapping device admissions.
+
+## Current acceptance (September 28, primary-run)
+
+All GPU jobs below used queued `gpu run`. Initial four-layer runs use the clean
+library SHA-256 `67c53ba259bee5306d2528d41803f37ea618c1577f210650ac2bb4d2be4655eb`.
+The build recipe is `make -B -j4 tapid-pyshim MODEL=qwen3_5_122b_moe ARCH=sm_89
+NVCC=/usr/local/cuda/bin/nvcc`; compiler output is `clean-final-build.log`.
+Tolerance remains element-wise `atol=0.01, rtol=0.01` and every output must be
+finite and byte-identical across repeats. These are hidden-state comparisons,
+not generation or performance claims.
+
+| Check | Observed result | Evidence |
+|---|---|---|
+| Single card, 4/32/64/1024 tokens | PASS, five repeats; all 32 mixer/MoE prefix cases also pass five repeats | `final-single.json` |
+| Fresh process, all four lengths | PASS, five repeats; final hashes equal the first process | `final-fresh.json` |
+| EP2, both mixer origins | PASS, three repeats/origin/length; hashes equal single card | `final-ep2.json` |
+| EP2 skew, all routed experts on GPU0 | PASS, both origins/all lengths, three repeats; zero mismatches | `final-ep2-skew.json` |
+| K2 paired sequences | Numerical/byte checks PASS for all pairs; initial report did not prove overlap | `final-k2.json` |
+| K2 with device timelines | Overlap and numerical PASS for 32+64 and 1024+1024, three cohorts each. Other pairs serialized; strict all-case overlap aggregate FAIL | `k2-traced.json` |
+| Same-session single → EP2 → AFD 1A+1F | PASS at 4 tokens, three repeats per origin; all hashes equal | `final-redeploy.json` |
+| EP4, all four mixer origins | PASS, three repeats/origin/length; zero mismatches | `final-ep4.json` |
+| Fresh AFD 1A+1F | PASS all four lengths, three repeats; clearing expert-only rank rejects submission | `accepted-afd-1a1f.json` |
+| Fresh AFD 2A+2F | PASS both mixer origins/all lengths, three repeats; clear/reject regression passes | `accepted-afd-2a2f.json` |
+| Full 48 layers on EP4 | Bitwise PASS all lengths/origins; numerical PASS 4/32/64, FAIL 1024 (relRMS 0.0207023) | `final-full48.json` |
+
+Final relative RMS at 4/32/64/1024 tokens is respectively
+2.7441e-6 / 2.2506e-6 / 2.1639e-6 / 2.0803e-6; **zero element-wise mismatches**.
+Actual feed logs show 12 requests from each EP2 mixer and all K2 requests from
+origin 0. K2 timeline evidence uses BudgetAdmit/Terminal timestamps on origin 0,
+not submit/fetch timing. The strict timeline run remains failed because 4+32,
+64+1024 and 1024+4 did not overlap; their numerical results are not disputed.
+
+CPU suite: 285 passed, 7 skipped. Router GPU regression: 9/9. Deterministic
+combine GPU regression: 9/9. Host pipeline: 21/0 **with device gate skipped**;
+host lowering/routing: 66/0 and 12/0. No skipped device suite is called a pass.
+Streaming HF references match the original four-layer artifacts bit-for-bit for
+all four lengths; the full 48-layer exporter uses the same HF forward path.
+
+Limits: repeated tests support determinism on these cases, while fixed slot order
+removes the identified arrival-order source. FP64 router performance is unmeasured.
+The program command ABI grows from 440 to 1592 bytes; fixed-layout clients must
+rebuild. Packed combine membership costs 720 KiB for two windows; a K2 cohort of
+2×1024 tokens uses 240 MiB of contribution storage inside the existing slab.
+Weight rebinding requires drained requests; keepalive storage persists until
+session close. Full-model EP2 exceeds the 4096 expert-table entries/device;
+the full-model loader deliberately targets EP4 (3120 entries/device).
+
+## Controlled fixes (primary runs, September 28)
+
+The norm-only build removes all final tolerance failures at 4/32/64 tokens,
+with relative RMS 2.3–2.6e-6. At 1024 tokens relative RMS falls to 0.001147,
+but 2266 elements still fail. Every one is in token row 462. This falsifies the
+old claim that the discrepancy is inherent to the checkpoint's BF16 weights.
+
+The terminal-router diagnostic isolates the remaining discrepancy to layer 2.
+GPU routes row 462 to expert 143 instead of 60. The HF logits at the eighth/ninth
+boundary differ by 7.629e-6. Recomputing logits from the GPU's own normalized
+carrier selects expert 60 with both a CPU FP32 matrix product and FP64 dot.
+The serial FP32 router accumulation is the source of the route flip. Raw carrier
+and `router-probe.log` are retained. A cancellation regression fails on the old
+router and passes with FP64 accumulation; the router suite passes 9/9 using an
+FP64 scalar reference for routing decisions (the old serial FP32 unit reference
+also misranked close choices).
+
+The norm-plus-deterministic-combine build produces one unique raw-output hash
+across five repeats at every length. All 32 prefix cases (four lengths × four
+layers × mixer/MoE) are also byte-identical across five repeats. Core combine
+regression: 9/9, including shuffled orders and split arrivals. That build still
+has the independent router accuracy failure at 1024 tokens; its report overall
+correctly fails. See `deterministic-norm.json`.
+
+A primary EP2 smoke on original production code completed 4/32-token requests
+across two cards; errors reproduce the baseline. This proves transport progress
+for a single mixer origin, not DP-attention or numerical acceptance.
+
+The combined clean-build results are listed above. An incremental build
+was discarded after a host SIGFPE: copied source timestamps predated an old
+`pyshim.o`, leaving a mismatched HostScheduler layout. The old library also lacked
+the new clear-expert symbol. The forced rebuild includes that symbol. This is
+recorded as a build failure, not an inference result.
+
+## Fresh AFD admission correction
+
+The first fresh AFD 2A+2F run exited 2 before admitting a request. `IsWeightBound`
+recognized dense tensors and the legacy ExpertPool, but omitted the newer
+per-layer ExpertWeightTable. The earlier redeploy run did not expose this because
+its expert-only rank retained dense bindings from EP2. DeviceAgent now publishes
+its expert-table bound state only after successful upload; an empty clear revokes
+it. Fresh AFD 1A+1F passes all lengths and the clear/reject regression.
+This host-only fix was independently reviewed and force-built; library SHA-256
+`a114e7ed9e7d7dfed03211aa63c293c415e5914902c16088885fa45163db22b7`.
+Build log and production source hashes are retained separately from the earlier
+numerical build. Core numerical kernels are unchanged.
+
+A second K2 run on this library demonstrates real same-origin overlap for both
+32+64 and 64+32 in all five cohorts, with zero mismatches and stable hashes.
+Its additional 64+64 cohort serialized, so its strict aggregate also remains
+failed (`k2-overlap-32-64.json`). No serialized cohort is counted as concurrency
+coverage. The earlier 1024+1024 trace provides the maximum-size overlap witness.
