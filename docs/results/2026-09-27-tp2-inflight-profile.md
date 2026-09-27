@@ -211,7 +211,7 @@ single-issuer critical path at ~128 sync points per request; the issue-rate coll
 compared — each GPU has its own `%globaltimer` — so "skew" is measured per-rank as the gather
 wait, which is what the issuer actually pays.)
 
-### H5 — scheduling / admission policy — **refuted as a cause (odd constituent)**
+### H5 — scheduling / admission policy — **refuted as a cause**
 
 Strict feed-seq + quota admission is shared by the single-card control, which does not degrade,
 so the admission policy alone is not the mechanism. The per-request latency vs admission position
