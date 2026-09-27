@@ -28,7 +28,8 @@ until rank 1's `bcast` partial has landed. As K grows, each rank's partial arriv
 behind the other's growing request queue, so the per-SOP issue latency grows, the issuer
 slows from 4.48 to 0.69 SOP/ms, and the 120 workers sit idle (4.6 % occupancy) with an empty
 frontier. The single-card control has no cross-rank barrier, so it saturates at 2.4 SOP/ms and
-91 % occupancy and stays flat.
+91 % occupancy; its throughput *rises* slightly with K (58 → 74 tok/s from K=2 → K=16)
+as occupancy fills — the opposite of TP2's collapse.
 
 - **H1 (issuer retry storm) — refuted.** Zero failed claims of *any* reason at every K and
   token count. F4's post-fix worry (a credit-fail retry storm costing throughput) did not
@@ -202,8 +203,8 @@ H3 is architecturally true but is not the mechanism that drops TP2 throughput at
 
 ### H4 — TP cross-rank skew — **confirmed, dominant**
 
-The single-card control (identical quota and pool sizing, no TP) is flat at 74 tok/s (4 tokens)
-and 345 tok/s (1024), so the entire 6.2× 4-token collapse is TP. The cross-rank land-to-consume
+The single-card control (identical quota and pool sizing, no TP) saturates at 74 tok/s (4 tokens,
+rising 58→74 from K=2→16) and 345 tok/s (1024), so the entire 6.2× 4-token collapse is TP. The cross-rank land-to-consume
 lag (`BoundaryArrive` → `core_tp_sum` issue, per rank's own clock): mean 66 → 90 → 89 → 100 µs
 and p95 76 → 147 → 130 → 147 µs at K=2/4/8/12. The raw lag grows only ~1.5×, but it sits on the
 single-issuer critical path at ~128 sync points per request; the issue-rate collapse
