@@ -88,6 +88,30 @@ build（gpu_node `ARCH=sm_89 make -j32`）→ 该步测试 → 本地 commit（c
 - **kMaxTokens=10240 顶格：** gate token 集合止于 1024。
 - **1024 token 单卡 slab 压力：** work slabs 需求在 {dev0} 下需满足 `SopWorkDemand` 校验。
 
+## 27B vs 122B attention config diff（G2.1 排查记录）
+
+逐项核对 Qwen3.6-27B（FA 复用其 body）与 Qwen3.5-122B-A10B 的 attention 相关字段，
+结论是**所有决定数学的字段一致**，唯一差异是 head 数（body 运行时解码，不残留常量）：
+
+| 字段 | 27B (Qwen3.6) | 122B (Qwen3.5-MoE) | 是否同 |
+|---|---|---|---|
+| num_attention_heads | 24 | 32 | 否（运行时 dims.nq）|
+| num_key_value_heads | 4 | 2 | 否（运行时 dims.nkv）|
+| GQA 组数 | 24/4=6 | 32/2=16 | 否（body `NQ/NKV`）|
+| head_dim | 256 | 256 | 同 |
+| hidden_size | 5120 | 3072 | 否（不参与 FA 数学）|
+| rope_theta | 1e7 | 1e7 | 同 |
+| partial_rotary_factor | 0.25 | 0.25 | 同 |
+| rope_type | default | default | 同 |
+| mrope_section / interleaved | [11,11,10] / true | [11,11,10] / true | 同（text-only 下 interleave 为 no-op）|
+| attn_output_gate | true | true | 同 |
+| 输出门函数 | sigmoid(gate) | sigmoid(gate) | 同（`output_gate_type=swish` 属 GDN 门控 norm，非 attention）|
+| q_norm / k_norm | `(1+w)` RMSNorm, head_dim | `(1+w)` RMSNorm, head_dim | 同 |
+| attention_bias | false | false | 同 |
+
+无任何 config 差异能解释 FA 误差 → 错误不来自 body 数学或 loader 布局（两者都按上述
+一致字段实现），而是来自 **reference 捕获侧**（见 2026-09-27 行）。
+
 ## G2.1 determinism decision（open，owner 裁决）
 
 `core_ep_combine` 用 `atomicAdd` 按到达序累加每个 token 的贡献，而 dispatch
@@ -143,3 +167,5 @@ G2.1 数值本身（rel_rms/max_abs）应独立于该判据；若"除 bitwise �
 | 2026-09-27 | G2.1 column-0 localization | — | Per-stage prefix fetches + device debug of the MoE gate/down bodies proved the router carrier (payload 0/1, top-8 ids/weights, shared_g slot), dispatch/return expert routing (correct expert ids per segment), route-weight tails (e.g. expert19 w=0.0877 vs golden 0.0877), the SELF residual, and the down matrix are all correct. The only wrong thing: every expert (routed **and** shared) emits an output of the right magnitude but uncorrelated with the golden, which surfaces as the column-0 spike because the shared expert's `down_proj` first-output row is large. Evidence: `/data/ljy/issue188/g2_1_diag*.log`, `got_moe_4tok.pt` (rc = TAPID moe output, rms 0.0009, corr with golden recombine 0.028). |
 | 2026-09-27 | G2.1 MoE root cause (gate/up packing) + fix (TDD) | `2a666d7` | **Root cause:** the loader packed each expert's gate/up as `linear_kmajor(cat(gate, up, 0))` = `[hidden, 2*intermediate]` (gate and up interleaved row by row). `ResolveSegmentJobWeights` derives `wt[1] = gate_up + inner_K*cols` elements and `GateUpSwiGLU` reads both matrices with `weight_stride == intermediate`, so the interleaved layout fed the GEMM the wrong up columns (and wrong gate rows for k≥1) — confirmed by reproducing the device's wrong expert output in torch with the interleaved read (expert62 out0 −0.001713 vs device −0.001706; expert10 0.006387 vs 0.006384). **RED:** `got_moe_4tok.pt` rc uncorrelated with golden. **Fix:** pack each expert as `cat(gate.t(), up.t(), dim=0)` = `[2*hidden, intermediate]` (two contiguous K-major blocks at a `hidden*intermediate` stride); loader unit test `test_pack_gate_up_contiguous_gate_then_up_blocks` asserts the block layout (19/0). **GREEN:** layer-0 moe prefix now `rel_rms 0.000429` (was 0.0667), max_abs 0.00063 (was 0.044) — at the mixer's 4e-4 level. Gates (MoE model): core_ep 13/0, moe_expert 28/0, router_topk 4/0, sop 12/0. Full G2.1 re-run below. |
 | 2026-09-27 | G2.1 re-run after MoE fix | — | Full G2.1 (`--work-slabs 9`, 30s watchdog) with the gate/up fix. **MoE numerics now correct:** layer-0 moe rel_rms 0.0004 (was 0.066), 0 mismatches @ 4/32/64/1024; layers 0–2 mixer+moe ALL PASS. **Newly exposed, previously-masked layer-3 FA error:** the full-attention mixer fails rel_rms ~0.03 / max_abs ~0.04, worst again at column 0 (4t row2, 32t row27, 64t row50, 1024t row963); layer-3 moe inherits it. FA reuses the Qwen3.6 dense bodies with 122B dims (32q/2kv/256hd, gate_dim=q_dim), so this is a separate pre-existing 122B-dim FA numerical defect, not the MoE assembly. **bitwise_stable False @ 4/64/1024, True @ 32** (combine `atomicAdd` arrival order) — see the determinism decision section. Report `/data/ljy/issue188/g2_1_report_fix.json`, log `/data/ljy/issue188/g2_1_gate_fix2.log`. |
+| 2026-09-27 | G2.1 FA root cause (reference RoPE) + fix (TDD) | `1a472a4` | **Stage-level localization (HF probes + torch reproduction) proved the FA error was NOT in TAPID.** The four-layer FP32 reference builds `Qwen3_5MoeTextModel` under `torch.device("meta")` then `to_empty`, which leaves the rotary emb's **non-persistent `inv_freq` buffer uninitialized** (it is config-derived, not in `state_dict`, so the weight-loading loop never restores it). The reference therefore ran every full-attention layer with an **identity RoPE** — captured `rope_cos` all-1.0 / `rope_sin` all-0.0 (angle 0 for every token) — while TAPID applies the correct positional RoPE. The position-dependent "error growing toward late rows" is exactly this mismatch. **RED:** torch FA forward with real RoPE vs the reference = rel_rms 0.027@4t (same signature as TAPID's 0.025); reference `rope_cos[0,3,:]==1.0` instead of `cos(3·freq)`. **Fix:** `_materialize_rotary_buffers()` recomputes `inv_freq`/`original_inv_freq` from the config after `to_empty`. Regression test asserts finite `1/theta**(2j/rotary_dim)` and a position-dependent cosine table (5/0 on gpu_node; skips on laptop w/o transformers). |
+| 2026-09-27 | G2.1 re-run after FA fix | — | Reference re-captured (4/32/64/1024) with the fixed RoPE. **Layer-3 FA now PASSES**: mixer rel_rms 0.0078/0.0031/0.0036/0.0026 @ 4/32/64/1024, max_abs ≤0.011, 0 mismatches (was 0.025–0.030 / 0.04–0.047); layer-3 moe inherits cleanly. **All 4 layers mixer+moe PASS** (rel_rms 4e-4–8e-3, 0 mismatches). Phase-1 final hidden: rel_rms 0.0158/0.0063/0.0102/0.0092, max_abs 0.163/0.163/0.231/0.443 — the residual per-layer error (~0.002 abs) amplified by RMSNorm (÷rms ~0.027 × scale ~2.4, verified: perturb residual[3,1883]+0.00182 → final_norm diff 0.164) — **inherent BF16-weight × FP32-activation precision, not a bug**. bitwise_stable True@4,32 · False@64,1024 (unchanged; see decision). Report `/data/ljy/issue188/g2_1_report_fix3.json`, log `/data/ljy/issue188/g2_1_gate_fix3.log`. |
