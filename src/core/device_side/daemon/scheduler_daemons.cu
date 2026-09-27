@@ -2376,6 +2376,11 @@ __device__ void JobIssuer()
                         // the mirror too, or the poll gate would keep it "claimed".
                         SubstrateTerminalHintStore(this_buffer_in, B_READY);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+#ifdef TAPID_TEST_CORE_PROFILE
+                        if (CoreProfileEnabled(d_config.core_profile)) {
+                            d_config.core_profile->issuer.issue_fail.gather++;
+                        }
+#endif
                         b_exit = true;
                     }
                 } else {
@@ -2535,6 +2540,11 @@ __device__ void JobIssuer()
                                 this_buffer_in,
                                 this_buffer_in->retained_sink != 0u ? B_FILLING : B_READY);
                             __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+#ifdef TAPID_TEST_CORE_PROFILE
+                            if (CoreProfileEnabled(d_config.core_profile)) {
+                                d_config.core_profile->issuer.issue_fail.budget_starve++;
+                            }
+#endif
                             b_exit = true;
                         }
                     } else {
@@ -2574,6 +2584,11 @@ __device__ void JobIssuer()
                         ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, nullptr);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+#ifdef TAPID_TEST_CORE_PROFILE
+                        if (CoreProfileEnabled(d_config.core_profile)) {
+                            d_config.core_profile->issuer.issue_fail.sink_claim++;
+                        }
+#endif
                         b_exit = true;
                     }
 #ifdef TAPID_TEST_CORE_PROFILE
@@ -2770,11 +2785,21 @@ __device__ void JobIssuer()
                             SubstrateTerminalHintStore(this_buffer_in, B_ERROR);  // #162
                         }
                         Termination(nullptr, D_ERROR, D_SOP_UNSUPPORTED);
+#ifdef TAPID_TEST_CORE_PROFILE
+                        if (CoreProfileEnabled(d_config.core_profile)) {
+                            d_config.core_profile->issuer.issue_fail.tile_plan++;
+                        }
+#endif
                         b_exit = true;
                     } else if (this_sb == nullptr || n_jobs_total == 0u) {
                         ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, nullptr);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+#ifdef TAPID_TEST_CORE_PROFILE
+                        if (CoreProfileEnabled(d_config.core_profile)) {
+                            d_config.core_profile->issuer.issue_fail.scoreboard++;
+                        }
+#endif
                         b_exit = true;
                     } else if (frontier.program_path &&
                                !(frontier.entry_source
@@ -2783,6 +2808,11 @@ __device__ void JobIssuer()
                         ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+#ifdef TAPID_TEST_CORE_PROFILE
+                        if (CoreProfileEnabled(d_config.core_profile)) {
+                            d_config.core_profile->issuer.issue_fail.bind_reserved++;
+                        }
+#endif
                         b_exit = true;
                     } else if (frontier.program_path &&
                                !BindNodeWorkSlabs(
@@ -2795,6 +2825,11 @@ __device__ void JobIssuer()
                         ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+#ifdef TAPID_TEST_CORE_PROFILE
+                        if (CoreProfileEnabled(d_config.core_profile)) {
+                            d_config.core_profile->issuer.issue_fail.work_slab++;
+                        }
+#endif
                         b_exit = true;
                     } else if (frontier.program_path && sop != nullptr &&
                                sop->fanout == FanoutRule::BulkByDevice &&
@@ -2813,6 +2848,11 @@ __device__ void JobIssuer()
                         ReleaseClaimedGatherInputs(gather_inputs, gather_n_inputs);
                         ReleaseIssueClaims(frontier, this_buffer_out, this_sb);
                         __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
+#ifdef TAPID_TEST_CORE_PROFILE
+                        if (CoreProfileEnabled(d_config.core_profile)) {
+                            d_config.core_profile->issuer.issue_fail.fanout++;
+                        }
+#endif
                         b_exit = true;
                     } else {
 #ifdef TAPID_TEST_CORE_PROFILE

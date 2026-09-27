@@ -351,6 +351,24 @@ struct CoreIssuerFuncProfile {
     CoreEnqueueProbe enqueue;
 };
 
+// Issue #187 TP2 inflight: per-reason failure counters for the JobIssuer's
+// claim chain, so a K-wave can be attributed to *which* transient claim is
+// retried (H1 issuer-retry storm). All written by JobIssuer thread 0 in the
+// thread-0-only issue body, so plain counters suffice. `budget_starve` is the
+// pre-admit work-budget check (entry source re-published, no IssueFail trace);
+// the rest are post-admit claim failures that go through ReleaseIssueClaims
+// (which also emits the corresponding IssueFail trace record).
+struct CoreIssueFailProbe {
+    uint64_t gather{0};             // ClaimGatherInputs: a gather partner partial not landed yet
+    uint64_t budget_starve{0};      // TryReserveWorkBudget failed (entry not admitted)
+    uint64_t sink_claim{0};         // ClaimPipelineSink / window sink unavailable
+    uint64_t scoreboard{0};         // FetchScoreBoard returned null (no idle board)
+    uint64_t bind_reserved{0};      // BindEntry/BindMidReservedSet failed
+    uint64_t work_slab{0};          // BindNodeWorkSlabs failed (block pressure)
+    uint64_t fanout{0};             // BindGraphFanoutOutputs / masked-fanout (ring credit) failed
+    uint64_t tile_plan{0};          // stage shape rejected (fatal, not a retry)
+};
+
 struct CoreIssuerProfile {
     CoreDurationAggregate phase[(uint32_t)CoreIssuerPhase::Count];
     CoreIssuerFuncProfile func[CORE_PROFILE_FUNC_CAPACITY];
@@ -372,6 +390,11 @@ struct CoreIssuerProfile {
     CoreDurationAggregate preissue_init_scoreboard;
     CoreDurationAggregate preissue_threadfence;
     CoreDurationAggregate preissue_other;
+    // Issue #187 TP2 inflight: per-reason issuer failure counts (H1). A round
+    // is "wasted" when it picks a frontier and then fails a claim; total issue
+    // attempts = sop_count + sum(issue_fail fields), and
+    // source_poll_misses counts rounds that never found a frontier.
+    CoreIssueFailProbe issue_fail;
 };
 
 struct CoreSbwProfile {

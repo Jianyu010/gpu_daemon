@@ -328,6 +328,15 @@ class IssuerFuncProfile(ctypes.Structure):
     _fields_ = [("stage_issue_wall", DurationAggregate), ("enqueue", EnqueueProbe)]
 
 
+# Issue #187 TP2 inflight: per-reason JobIssuer failure counters (H1). Mirrors
+# CoreIssueFailProbe in include/core/shared/core_profile.cuh.
+class IssueFailProbe(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint64) for name in (
+        "gather", "budget_starve", "sink_claim", "scoreboard", "bind_reserved",
+        "work_slab", "fanout", "tile_plan",
+    )]
+
+
 class SbwProfile(ctypes.Structure):
     _fields_ = [
         ("promotion_scan", DurationAggregate),
@@ -401,6 +410,7 @@ def make_core_profile_type(layout: CoreProfileLayout):
             ("preissue_init_scoreboard", DurationAggregate),
             ("preissue_threadfence", DurationAggregate),
             ("preissue_other", DurationAggregate),
+            ("issue_fail", IssueFailProbe),
         ]
 
     class WorkerProfile(ctypes.Structure):
@@ -706,6 +716,10 @@ def profile_to_dict(profile, registry_names=None, wall_seconds=None, tokens=None
                 getattr(profile.issuer, "preissue_threadfence", _empty_agg())),
             "preissue_other": duration_summary(
                 getattr(profile.issuer, "preissue_other", _empty_agg())),
+            "issue_fail": {
+                name: int(getattr(profile.issuer.issue_fail, name, 0))
+                for name, _ in IssueFailProbe._fields_
+            } if hasattr(profile.issuer, "issue_fail") else {},
         },
         "sbw": {
             name: duration_summary(getattr(sbw, name)) for name in (

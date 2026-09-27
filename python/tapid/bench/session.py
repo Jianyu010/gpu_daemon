@@ -468,7 +468,7 @@ class Session:
             raise TapidError(self.abi.last_error())
         return True
 
-    def read_trace(self, logical_id: int = 0, max_n: int = 4096) -> "list":
+    def read_trace(self, logical_id: int = 0, max_n: int = 1 << 20) -> "list":
         """Snapshot the device trace ring as a list of IssueTraceRecord."""
         from .abi import IssueTraceRecord
         self._require_open()

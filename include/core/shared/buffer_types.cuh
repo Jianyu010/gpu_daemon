@@ -413,7 +413,10 @@ struct IssueTraceRecord {
     uint64_t sm_clock;
 };
 
-static const uint32_t N_TRACE = 4096;
+// Issue #187 TP2 inflight: enlarged so one whole K-wave (e.g. 1024 tokens x
+// K=16, ~10^5 events) fits without wrapping. Test-only (TAPID_TEST_PIPELINE_TRACE);
+// 1<<19 records x 68 B = ~35.6 MiB device-side, negligible next to the work arena.
+static const uint32_t N_TRACE = 1u << 19;
 
 // One shared ring; JobIssuer and SBW both append, so the round index is one atomic across
 // both daemons (a per-daemon home could not give a single monotonic order).
