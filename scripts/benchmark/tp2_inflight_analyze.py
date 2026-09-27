@@ -142,14 +142,15 @@ def main(argv=None):
     for key in sorted(by_key):
         rows = by_key[key]
         m = lambda f: _median([r[f] for r in rows])
+        mp = lambda p: _median([r["phases"][p] for r in rows])
         f0 = rows[0]
         fail = f0["fail"]
         fs = "/".join(str(fail.get(k, 0)) for k in FAIL_KEYS)
         print(f"{f0['file']} {f0['tokens']} {f0['K']} {f0['quota']} {f0['work_slabs']} "
               f"{f0['recv_depth']} {m('tok_s'):.2f} {m('wall_s'):.4f} {m('span_s'):.4f} "
               f"{m('body_total_s'):.4f} {m('ucc'):.2f} {m('wasted_share')*100:.2f} "
-              f"{m('phases')['source_poll']:.4f} {m('phases')['plan_and_bind']:.4f} "
-              f"{m('phases')['pre_issue']:.4f} {m('phases')['stage_issue']:.4f} {fs}")
+              f"{mp('source_poll'):.4f} {mp('plan_and_bind'):.4f} "
+              f"{mp('pre_issue'):.4f} {mp('stage_issue'):.4f} {fs}")
 
     print("\n# raw waves (all repeats) for spread\n")
     for r in all_rows:
