@@ -767,6 +767,8 @@ int tapid_read_config(TapidSession* s, int logical_id, uint32_t field,
                 *out = rc.omni_retry_limit; break;
             case ConfigField::SchedMode:
                 *out = (uint32_t)rc.sched_mode; break;
+            case ConfigField::FrontierPriorityPolicy:
+                *out = rc.frontier_priority_policy; break;
             case ConfigField::CoordDaemonPassMaxSteps:
                 *out = rc.coord_daemon_pass_max_steps; break;
             case ConfigField::CoordGrantAuditBudget:

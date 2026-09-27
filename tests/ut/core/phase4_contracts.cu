@@ -23,6 +23,7 @@ static_assert(std::is_same<decltype(RuntimeConfig::nanosleep_poll_delay_ns), uin
 static_assert(std::is_same<decltype(RuntimeConfig::nanosleep_slot_wait_ns),  uint32_t>::value, "");
 static_assert(std::is_same<decltype(RuntimeConfig::provider_idle_retract_iters), uint32_t>::value, "");
 static_assert(std::is_same<decltype(RuntimeConfig::omni_retry_limit),        uint32_t>::value, "");
+static_assert(std::is_same<decltype(RuntimeConfig::frontier_priority_policy), uint32_t>::value, "");
 
 // ConfigField enum values
 static_assert((uint32_t)ConfigField::HotspotSbThreshold      == 0u, "");
@@ -30,6 +31,7 @@ static_assert((uint32_t)ConfigField::NanosleepPollDelayNs    == 1u, "");
 static_assert((uint32_t)ConfigField::NanosleepSlotWaitNs     == 2u, "");
 static_assert((uint32_t)ConfigField::ProviderIdleRetractIters == 3u, "");
 static_assert((uint32_t)ConfigField::OmniRetryLimit          == 4u, "");
+static_assert((uint32_t)ConfigField::FrontierPriorityPolicy  == 10u, "");
 
 // HostCommandType::UpdateConfig = 3 must still hold
 static_assert((uint32_t)HostCommandType::UpdateConfig == 3u,

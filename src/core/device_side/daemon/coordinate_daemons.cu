@@ -124,6 +124,9 @@ __device__ HostCommandResult ApplyUpdateConfig(const UpdateConfigPayload& payloa
         case ConfigField::SchedMode:
             if (payload.value > 2u) return HostCommandResult::InvalidPayload;  // {0=T,1=L,2=P}
             rc->sched_mode = (SchedMode)payload.value; break;
+        case ConfigField::FrontierPriorityPolicy:
+            if (payload.value > 2u) return HostCommandResult::InvalidPayload;  // {0=A,1=B,2=C}
+            rc->frontier_priority_policy = payload.value; break;
         case ConfigField::CoordDaemonPassMaxSteps:
             rc->coord_daemon_pass_max_steps = payload.value; break;
         case ConfigField::CoordGrantAuditBudget:

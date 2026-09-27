@@ -1148,6 +1148,7 @@ bool DeviceAgent::DeviceMemAlloc()
         h_rt.provider_idle_retract_iters = PROVIDER_IDLE_RETRACT_ITERS;
         h_rt.omni_retry_limit            = (uint32_t)OMNI_RETRY_LIMIT;
         h_rt.sched_mode                  = SchedMode::T;   // Step 2 default: throughput
+        h_rt.frontier_priority_policy    = 0u;             // #187 follow-up: policy A (default)
         h_rt.coord_daemon_pass_max_steps = 0u;
         h_rt.coord_grant_audit_budget    = 0u;   // 0 = full pool (D5.11 audit default)
         h_rt.coord_request_audit_budget  = 0u;   // 0 = full pool (D5.11 audit default)

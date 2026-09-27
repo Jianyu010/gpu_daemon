@@ -440,6 +440,12 @@ struct RuntimeConfig {
     uint32_t provider_idle_retract_iters; // default: PROVIDER_IDLE_RETRACT_ITERS
     uint32_t omni_retry_limit;            // default: OMNI_RETRY_LIMIT
     SchedMode sched_mode;                 // Step 2: T (default) / L / P; runtime-switchable via UpdateConfig
+    // Issue #187 follow-up: rank-consistent frontier-priority policy for the
+    // JobIssuer's FetchHighestPcReady selection (runtime-switchable so A/B/C
+    // arms share one binary). 0 = A (default): highest pc, ties -> first scanned
+    // (rank-local pool index). 1 = B: highest pc, ties -> request_id ascending.
+    // 2 = C: request_id ascending first (oldest request), then highest pc.
+    uint32_t frontier_priority_policy;    // default: 0 (historical behaviour)
     uint32_t coord_daemon_pass_max_steps; // Step 5 test/debug: cap per selected coord pass; 0 = default
     uint32_t coord_grant_audit_budget;    // D5.11: Grant-daemon audit-scan slots per pass; 0 = full pool
     uint32_t coord_request_audit_budget;  // D5.11: Request-daemon audit-scan slots per pass; 0 = full pool
@@ -559,6 +565,7 @@ enum class ConfigField : uint32_t {
     CoordGrantAuditBudget    = 7,  // D5.11: Grant-daemon audit-scan slice per pass; 0 = full pool
     CoordRequestAuditBudget  = 8,  // D5.11: Request-daemon audit-scan slice per pass; 0 = full pool
     NanosleepPollMaxNs       = 9,  // #130: idle-poll backoff ceiling; <= poll delay disables backoff
+    FrontierPriorityPolicy   = 10, // #187 follow-up: 0=A (default) / 1=B / 2=C frontier priority
 };
 
 struct UpdateConfigPayload {

@@ -119,7 +119,7 @@ def _core_report(session, logical_id, abi, wall_seconds, tokens):
 
 def run(args):
     import torch
-    from tapid.bench.abi import Abi, DTYPE_F32
+    from tapid.bench.abi import Abi, DTYPE_F32, CONFIG_FRONTIER_PRIORITY_POLICY
     from tapid.bench.session import Deployment, Session
 
     if args.tokens not in TOKENS:
@@ -129,10 +129,11 @@ def run(args):
     case = next(c for c in cases if c["tokens"] == args.tokens)
 
     abi = Abi(args.lib)
-    if abi.core_profile_size <= 0:
-        raise ValueError(
-            "this library has no TAPID_TEST_CORE_PROFILE sidecar; build "
-            "tapid-profile-pyshim and point --lib at libtapid_profile_py.so")
+    # Issue #187 follow-up: allow a production lib (no core-profile / trace
+    # sidecar) so the SAME harness measures production tok/s (A/B/C policy knob)
+    # and the profile build's trace metrics. With the production lib the
+    # core_profile / trace payloads are emitted empty.
+    have_profile = abi.core_profile_size > 0
 
     n_gpus = 2 if args.tp2 else 1
     gpu_ids = [args.gpu0, args.gpu1] if args.tp2 else [args.gpu0]
@@ -166,6 +167,7 @@ def run(args):
             "inflight_quota": args.quota,
             "work_slabs": work_slabs,
             "recv_ring_depth": recv_depth,
+            "frontier_priority_policy": args.policy,
             "warmups": args.warmups,
             "repeats": args.repeats,
         },
@@ -187,6 +189,10 @@ def run(args):
     with Session(gpu_ids, synthetic_experts=False, abi=abi,
                  work_slabs=work_slabs, recv_ring_depth=recv_depth) as session:
         session.launch()
+        # Issue #187 follow-up: select the frontier-priority policy on every
+        # device before any fabric enters its JobIssuer. 0 (A) = unchanged.
+        session.set_config_verified(
+            CONFIG_FRONTIER_PRIORITY_POLICY, args.policy)
         load_ms = args.timeout_ms
         session.load_model(
             pipeline, lambda _dep: bundles, weights_deployment,
@@ -205,9 +211,10 @@ def run(args):
 
         next_id = 0x1873_0000
         for rep in range(args.repeats):
-            for logical in range(n_gpus):
-                session.reset_trace(logical)
-                session.reset_core_profile(PROFILE_MODES["aggregate"], logical)
+            if have_profile:
+                for logical in range(n_gpus):
+                    session.reset_trace(logical)
+                    session.reset_core_profile(PROFILE_MODES["aggregate"], logical)
 
             ids = [next_id + i for i in range(args.K)]
             next_id += args.K
@@ -241,11 +248,11 @@ def run(args):
                     "max": max(latencies),
                 },
                 "correctness": checks,
-                "core_profile": [dict(_core_report(
+                "core_profile": ([dict(_core_report(
                     session, logical, abi, wall, args.tokens))
-                    for logical in range(n_gpus)],
-                "trace": [dict(_trace_rows(session, logical))
-                          for logical in range(n_gpus)],
+                    for logical in range(n_gpus)] if have_profile else []),
+                "trace": ([dict(_trace_rows(session, logical))
+                          for logical in range(n_gpus)] if have_profile else []),
             }
             result["waves"].append(wave)
             print(f"[{'tp2' if args.tp2 else 'single'} "
@@ -282,6 +289,8 @@ def parse_args(argv=None):
                    help="launch-time work slabs (default: quota*4+2)")
     p.add_argument("--recv-depth", type=int, default=None,
                    help="launch-time recv ring depth (default: 2*quota)")
+    p.add_argument("--policy", type=int, choices=(0, 1, 2), default=0,
+                   help="frontier-priority policy: 0=A (default), 1=B, 2=C")
     p.add_argument("--warmups", type=int, default=1)
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--timeout-ms", type=int, default=3_600_000)

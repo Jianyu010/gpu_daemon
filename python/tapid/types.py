@@ -47,6 +47,7 @@ class ConfigField(IntEnum):    # uint32
     CoordGrantAuditBudget = 7
     CoordRequestAuditBudget = 8
     NanosleepPollMaxNs = 9      # issue #130: idle-poll backoff ceiling; <= poll delay disables
+    FrontierPriorityPolicy = 10  # issue #187 follow-up: 0=A (default) / 1=B / 2=C frontier priority
 
 
 @dataclass

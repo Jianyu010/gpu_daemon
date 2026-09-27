@@ -1035,6 +1035,33 @@ __device__ bool ReservedSetContains(ScoreBoard* sb, DataBlock* blk)
 
 __device__ uint32_t g_fetch_reconcile_round = 0u;   // #164 Fix 2b cadence
 
+// Issue #187 follow-up: rank-consistent total order over ready frontier
+// candidates. The historical test `blk->pc > best_pc` (strict >, first-scanned
+// wins) is rank-LOCAL: pool slot allocation differs per rank, so two ranks with
+// the same two requests at the same pc can elect different requests and drift
+// apart on the cross-rank bcast->sum barrier. Policies 1/2 fold request order
+// (the host-stamped request_id, identical on every rank under TP) into the key
+// so both ranks elect the same request:
+//   policy 0 (A, default): pc descending, ties -> first scanned (unchanged).
+//   policy 1 (B): pc descending, ties -> request_id ascending.
+//   policy 2 (C): request_id ascending first (oldest request), then pc descending.
+__device__ bool FrontierCandidateOutranks(const DataBlock* cand, uint32_t cand_pc,
+                                          const DataBlock* best, uint32_t best_pc,
+                                          uint32_t policy)
+{
+    if (best == nullptr) return true;
+    if (policy == 1u) {
+        if (cand_pc != best_pc) return cand_pc > best_pc;
+        return cand->request_id < best->request_id;
+    }
+    if (policy == 2u) {
+        if (cand->request_id != best->request_id)
+            return cand->request_id < best->request_id;
+        return cand_pc > best_pc;
+    }
+    return cand_pc > best_pc;   // policy 0 (A): historical behaviour
+}
+
 __device__ DataBlock* FetchHighestPcReady(
     DataBlock** pool_a, size_t n_a,
     DataBlock** pool_b, size_t n_b)
@@ -1055,6 +1082,10 @@ __device__ DataBlock* FetchHighestPcReady(
             if (failed_slots[k] == blk) return true;
         return false;
     };
+
+    // Issue #187 follow-up: read the runtime-switchable frontier-priority policy
+    // once per call; 0 (A) leaves the historical selection bit-for-bit intact.
+    const uint32_t policy = d_config.rt_cfg->frontier_priority_policy;
 
     while (ShouldRun()) {
         // Fix 2b: periodic authoritative reconciliation of the terminal mirror.
@@ -1085,7 +1116,7 @@ __device__ DataBlock* FetchHighestPcReady(
                 if (already_failed(blk)) continue;
                 if (blk->pc == INVALID_PC) continue;
                 if (blk->status.load(cuda::memory_order_acquire) != B_READY) continue;
-                if (rec == nullptr || blk->pc > rec_pc) {
+                if (FrontierCandidateOutranks(blk, blk->pc, rec, rec_pc, policy)) {
                     rec = blk;
                     rec_pc = blk->pc;
                 }
@@ -1113,7 +1144,7 @@ __device__ DataBlock* FetchHighestPcReady(
             if (st != B_READY) continue;
             if (blk->pc == INVALID_PC) continue;
             if (!FetchCandidateReady(blk, pool_a, n_a, pool_b, n_b)) continue;
-            if (best == nullptr || blk->pc > best_pc) {
+            if (FrontierCandidateOutranks(blk, blk->pc, best, best_pc, policy)) {
                 best = blk;
                 best_pc = blk->pc;
             }
@@ -1126,7 +1157,7 @@ __device__ DataBlock* FetchHighestPcReady(
             if (blk->status.load(cuda::memory_order_acquire) != B_READY) continue;
             if (blk->pc == INVALID_PC) continue;
             if (!FetchCandidateReady(blk, pool_a, n_a, pool_b, n_b)) continue;
-            if (best == nullptr || blk->pc > best_pc) {
+            if (FrontierCandidateOutranks(blk, blk->pc, best, best_pc, policy)) {
                 best = blk;
                 best_pc = blk->pc;
             }
