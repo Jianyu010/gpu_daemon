@@ -135,7 +135,7 @@ def main(argv=None):
                 w["core_profile"][0]["issuer"]["sop_count"] /
                 max(1e-9, (w["core_profile"][0]["capture_end_ns"] -
                            w["core_profile"][0]["capture_start_ns"]) / 1e9)
-                for w in cfg["waves"]]) / 1e6  # SOP/ms
+                for w in cfg["waves"]]) / 1e3  # SOP/ms
             source_poll = _median([
                 w["core_profile"][0]["issuer"]["phases"]["source_poll"]["total_ns"] / 1e9
                 for w in cfg["waves"]])
