@@ -290,9 +290,11 @@ def parse_args(argv=None):
     p.add_argument("--rel-rms-relative-tolerance", type=float,
                    default=bench.TP_GOLDEN_REL_RMS_RELATIVE_TOLERANCE)
     args = p.parse_args(argv)
+    if args.quota is None:
+        args.quota = args.K
     if args.tp2 and args.gpu0 == args.gpu1:
         p.error("--gpu0 and --gpu1 must differ for --tp2")
-    if args.quota is not None and args.quota < 1:
+    if args.quota < 1:
         p.error("--quota must be positive")
     if args.K < 1:
         p.error("--K must be positive")
@@ -303,6 +305,8 @@ def main(argv=None):
     try:
         result = run(parse_args(argv))
     except Exception as exc:
+        import traceback
+        traceback.print_exc()
         print(f"ERROR: {exc}", file=sys.stderr, flush=True)
         return 2
     ok = all(all(c["ok"] for c in w["correctness"]) for w in result["waves"])
