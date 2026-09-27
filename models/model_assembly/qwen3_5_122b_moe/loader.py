@@ -11,7 +11,9 @@ The dense and expert tensor layouts follow the model contract in
 ``models/model_assembly/qwen3_5_122b_moe/model_spec.cuh`` and the Qwen3.6 dense
 loader conventions (``(1+w)`` RMSNorm scales, K-major dense GEMM matrices).
 Every weight is widened BF16->exactly as-is; norms are materialized by the loader
-because the device bodies consume only the effective scale.
+because the device bodies consume only the effective scale. The zero-centered
+RMSNorm scale is kept FP32 (``float(w) + 1``) to match HF's exact widening, while
+the other dense/expert matrices stay BF16.
 
 Idiom (matching the existing real-weight scripts):
     import torch, safetensors
@@ -33,6 +35,7 @@ from tapid.bench.session import DenseWeight, ExpertWeightBinding, LoadedModel
 # ---- model contract constants (mirror model_spec.cuh) ---------------------
 HIDDEN = 3072
 NUM_LAYERS = 4
+FULL_NUM_LAYERS = 48
 NUM_EXPERTS = 256
 TOPK = 8
 MOE_INTERMEDIATE = 1024
@@ -84,13 +87,13 @@ EXPECTED_LAYER_TYPES = ("linear_attention", "linear_attention",
 
 
 def is_full_attention_layer(layer: int) -> bool:
-    if not 0 <= layer < NUM_LAYERS:
-        raise ValueError(f"layer must be in [0, {NUM_LAYERS}), got {layer}")
-    return EXPECTED_LAYER_TYPES[layer] == "full_attention"
+    if not 0 <= layer < FULL_NUM_LAYERS:
+        raise ValueError(f"layer must be in [0, {FULL_NUM_LAYERS}), got {layer}")
+    return EXPECTED_LAYER_TYPES[layer % 4] == "full_attention"
 
 
 def layer_type(layer: int) -> str:
-    return EXPECTED_LAYER_TYPES[layer]
+    return EXPECTED_LAYER_TYPES[layer % 4]
 
 
 def tensor_names(layer: int) -> dict[str, str]:
@@ -133,9 +136,9 @@ def tensor_names(layer: int) -> dict[str, str]:
     return names
 
 
-def required_tensor_names() -> list[str]:
+def required_tensor_names(num_layers=NUM_LAYERS) -> list[str]:
     names = [EMBED_NAME, FINAL_NORM_NAME]
-    for layer in range(NUM_LAYERS):
+    for layer in range(num_layers):
         names.extend(tensor_names(layer).values())
     return names
 
@@ -143,15 +146,23 @@ def required_tensor_names() -> list[str]:
 # ---- layout helpers -------------------------------------------------------
 
 def qwen_rms_scale(centered_weight):
-    """Materialize Qwen3.5's zero-centered RMSNorm parameter as a BF16 scale
-    ``(1 + w)``. Only the RMSNorm family (input/post-attn/q-norm/k-norm/final)
-    is zero-centered; the gated per-head norm is NOT and must stay raw."""
+    """Materialize Qwen3.5's zero-centered RMSNorm parameter as an FP32 scale
+    ``(1 + w)``.
+
+    The checkpoint stores the zero-centered weight as BF16, but HF runs the
+    RMSNorm with its checkpoint weights widened BF16->FP32 exactly; the effective
+    scale is therefore ``float(w) + 1.0`` computed and consumed in FP32. Rounding
+    ``(1 + w)`` back to BF16 loses the mantissa bits whenever ``1 + w`` is not
+    BF16-representable, which diverges from the golden FP32 reference.
+
+    Only the RMSNorm family (input/post-attn/q-norm/k-norm/final) is
+    zero-centered; the gated per-head norm is NOT and must stay raw BF16."""
 
     import torch
 
     if centered_weight.ndim != 1 or centered_weight.dtype != torch.bfloat16:
         raise ValueError("Qwen3.5 RMSNorm checkpoint weight must be rank-1 BF16")
-    return (centered_weight.float() + 1.0).to(torch.bfloat16).contiguous()
+    return (centered_weight.float() + 1.0).contiguous()
 
 
 def linear_kmajor(weight):
@@ -193,12 +204,13 @@ def layout_gdn_projections(qkv, z, b, a, conv):
 
 # ---- DenseWeight / expert binding builders ---------------------------------
 
-def build_dense_weights(raw: Mapping[str, object]) -> list[DenseWeight]:
+def build_dense_weights(raw: Mapping[str, object], *, num_layers=NUM_LAYERS,
+                        layers=None, include_final=True) -> list[DenseWeight]:
     """Build the single-device DenseWeight bundle for the four fixture layers
     plus the final norm."""
 
     weights: list[DenseWeight] = []
-    for layer in range(NUM_LAYERS):
+    for layer in (range(num_layers) if layers is None else layers):
         names = tensor_names(layer)
         if layer_type(layer) == "linear_attention":
             proj = layout_gdn_projections(
@@ -239,25 +251,31 @@ def build_dense_weights(raw: Mapping[str, object]) -> list[DenseWeight]:
             DenseWeight(layer, ROLE_SHARED_GATE_WEIGHT,
                         raw[names["shared_gate"]].reshape(HIDDEN).contiguous()),
         ))
-    weights.append(DenseWeight(
-        NUM_LAYERS - 1, ROLE_GDN_NORM_SCALE, qwen_rms_scale(raw[FINAL_NORM_NAME]),
-    ))
+    if include_final:
+        weights.append(DenseWeight(
+            num_layers - 1, ROLE_GDN_NORM_SCALE, qwen_rms_scale(raw[FINAL_NORM_NAME]),
+        ))
     keys = [(w.layer_idx, w.role) for w in weights]
     if len(keys) != len(set(keys)):
         raise ValueError("DenseWeight bundle contains duplicate (layer, role) keys")
     return weights
 
 
-def expert_binding_keys() -> list[tuple[int, int]]:
+def expert_binding_keys(expert_ids=None, include_shared: bool = True, *, num_layers=NUM_LAYERS, layers=None) -> list[tuple[int, int]]:
     """The ``(layer, expert_id)`` keys ``build_expert_bindings`` emits, in order.
 
-    Every routed expert (0..NUM_EXPERTS-1) followed by the shared expert
-    (SHARED_EXPERT_ID == NUM_EXPERTS) for each layer."""
+    Every routed expert in ``expert_ids`` (default 0..NUM_EXPERTS-1) followed by
+    the shared expert (SHARED_EXPERT_ID == NUM_EXPERTS) for each layer when
+    ``include_shared`` is set."""
 
+    if expert_ids is None:
+        expert_ids = range(NUM_EXPERTS)
+    expert_ids = list(expert_ids)
     keys: list[tuple[int, int]] = []
-    for layer in range(NUM_LAYERS):
-        keys.extend((layer, expert) for expert in range(NUM_EXPERTS))
-        keys.append((layer, SHARED_EXPERT_ID))
+    for layer in (range(num_layers) if layers is None else layers):
+        keys.extend((layer, expert) for expert in expert_ids)
+        if include_shared:
+            keys.append((layer, SHARED_EXPERT_ID))
     return keys
 
 
@@ -283,8 +301,15 @@ def pack_gate_up(gate_proj, up_proj):
 
 
 def build_expert_bindings(raw: Mapping[str, object],
-                          device: str = "cuda:0") -> list[ExpertWeightBinding]:
+                          device: str = "cuda:0",
+                          expert_ids=None,
+                          include_shared: bool = True, *, num_layers=NUM_LAYERS,
+                          layers=None) -> list[ExpertWeightBinding]:
     """Build the borrowed-CUDA expert weight pair per (layer, expert).
+
+    ``expert_ids`` selects a routed-expert subset (default every routed expert);
+    ``include_shared=False`` drops the shared expert (used by the multi-card
+    sharder, which binds the shared expert only on mixer devices).
 
     gate_up = one contiguous tensor holding the K-major gate matrix
     ([hidden, intermediate]) followed by the K-major up matrix ([hidden,
@@ -294,7 +319,7 @@ def build_expert_bindings(raw: Mapping[str, object],
     expert (id 256) packs the separate gate/up projections the same way."""
 
     bindings: list[ExpertWeightBinding] = []
-    for layer, expert in expert_binding_keys():
+    for layer, expert in expert_binding_keys(expert_ids, include_shared, num_layers=num_layers, layers=layers):
         names = tensor_names(layer)
         if expert == SHARED_EXPERT_ID:
             gate_up = pack_gate_up(
@@ -327,7 +352,7 @@ def build_loaded_model(raw: Mapping[str, object],
 
 # ---- pipeline --------------------------------------------------------------
 
-def ep_pipeline(abi, *, through_layer=None, stop="final_norm"):
+def ep_pipeline(abi, *, through_layer=None, stop="final_norm", num_layers=NUM_LAYERS):
     """The logical four-layer EP-marked pipeline, optionally truncated per layer.
 
     Full form (``through_layer=None``): three GDN layers fold into one Repeat;
@@ -355,8 +380,8 @@ def ep_pipeline(abi, *, through_layer=None, stop="final_norm"):
     from tapid.bench.pipeline import Node, Pipeline, Repeat
 
     def mixer(layer):
-        kind = "qwen35_122b_gdn_mixer" if layer < NUM_LAYERS - 1 \
-            else "qwen35_122b_fa_mixer"
+        kind = ("qwen35_122b_fa_mixer" if layer_type(layer) == "full_attention"
+                else "qwen35_122b_gdn_mixer")
         return Node(kind, layer, delta=0)
 
     def router(layer):
@@ -366,6 +391,17 @@ def ep_pipeline(abi, *, through_layer=None, stop="final_norm"):
     def expert(layer):
         return Node("qwen35_122b_moe_expert", layer, delta=0,
                     marks=EP_RETURN_MARK)
+
+    if num_layers not in (NUM_LAYERS, FULL_NUM_LAYERS):
+        raise ValueError("num_layers must be 4 or 48")
+    if num_layers == FULL_NUM_LAYERS:
+        if through_layer is not None or stop != "final_norm":
+            raise ValueError("full48 currently requires a complete final-norm pipeline")
+        from dataclasses import replace
+        body = tuple(replace(n, delta=layer) for layer in range(4)
+                     for n in (mixer(layer), router(layer), expert(layer)))
+        return Pipeline([Repeat(body, count=12, stride=4, base=0),
+                         Node("qwen35_122b_final_norm", 47)], abi)
 
     if through_layer is None:
         if stop != "final_norm":
@@ -398,7 +434,7 @@ def ep_pipeline(abi, *, through_layer=None, stop="final_norm"):
 
 # ---- checkpoint I/O --------------------------------------------------------
 
-def load_raw(checkpoint: Path, *, device: str | None = None):
+def load_raw(checkpoint: Path, *, device: str | None = None, num_layers=NUM_LAYERS):
     """Load exactly the fixture tensors (dense + experts) from the checkpoint.
 
     Dense tensors are returned on CPU; if `device` is a CUDA string and the expert
@@ -415,7 +451,7 @@ def load_raw(checkpoint: Path, *, device: str | None = None):
         raise FileNotFoundError(f"checkpoint needs {INDEX_FILENAME}: {checkpoint}")
     weight_map = json.loads(index_path.read_text(encoding="utf-8"))["weight_map"]
 
-    names = required_tensor_names()
+    names = required_tensor_names(num_layers)
     missing = [n for n in names if n not in weight_map]
     if missing:
         raise ValueError(f"checkpoint index is missing {len(missing)} tensors: {missing[:8]}")
@@ -439,7 +475,7 @@ def load_raw(checkpoint: Path, *, device: str | None = None):
     return raw
 
 
-def validate_shapes(raw: Mapping[str, object]) -> list[str]:
+def validate_shapes(raw: Mapping[str, object], *, num_layers=NUM_LAYERS) -> list[str]:
     """Check every loaded tensor's shape against the model contract; returns the
     names of any mismatch (empty == pass)."""
 
@@ -454,7 +490,7 @@ def validate_shapes(raw: Mapping[str, object]) -> list[str]:
 
     check(EMBED_NAME, (248320, HIDDEN))
     check(FINAL_NORM_NAME, (HIDDEN,))
-    for layer in range(NUM_LAYERS):
+    for layer in range(num_layers):
         names = tensor_names(layer)
         check(names["input_norm"], (HIDDEN,))
         check(names["post_norm"], (HIDDEN,))
@@ -502,3 +538,32 @@ def _cmd_check_only(checkpoint: Path) -> int:
     print(f"check-only OK: {len(dense)} dense tensors, "
           f"{NUM_LAYERS * (NUM_EXPERTS + 1)} expert pairs selected")
     return 0
+
+def stream_loaded_model(checkpoint: Path, gpu_ids, *, num_layers=48):
+    """EP4 checkpoint loading with one layer mapped on the host at a time.
+
+    Each expert is packed on the host and uploaded to its owning GPU. No
+    full-model staging tensor is allocated on any GPU. FP32 norm scales are kept.
+    """
+    import json
+    from safetensors import safe_open
+    if len(gpu_ids) != 4 or num_layers not in (4, 48):
+        raise ValueError("stream_loaded_model requires four GPUs and 4 or 48 layers")
+    weight_map = json.loads((checkpoint / INDEX_FILENAME).read_text())["weight_map"]
+    dense, experts = [], {d: [] for d in range(4)}
+    for layer in range(num_layers):
+        raw = {}
+        for name in tensor_names(layer).values():
+            with safe_open(str(checkpoint / weight_map[name]), framework="pt", device="cpu") as f:
+                raw[name] = f.get_tensor(name)
+        dense.extend(build_dense_weights(raw, num_layers=num_layers,
+                                         layers=[layer], include_final=False))
+        for d, gpu in enumerate(gpu_ids):
+            experts[d].extend(build_expert_bindings(raw, device=f"cuda:{gpu}",
+                expert_ids=range(d*64, (d+1)*64), include_shared=True,
+                num_layers=num_layers, layers=[layer]))
+        del raw
+    with safe_open(str(checkpoint / weight_map[FINAL_NORM_NAME]), framework="pt", device="cpu") as f:
+        norm = qwen_rms_scale(f.get_tensor(FINAL_NORM_NAME))
+    dense.append(DenseWeight(num_layers-1, ROLE_GDN_NORM_SCALE, norm))
+    return LoadedModel(dense={d: dense for d in range(4)}, experts=experts)

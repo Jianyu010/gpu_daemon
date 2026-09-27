@@ -181,7 +181,8 @@ class Pipeline:
                 if n == 0 or n > per:
                     raise TapidError(
                         f"Repeat body has {n} steps, must be 1..{per} "
-                        f"(MAX_SECTION_STEPS). The Qwen 3:1 cadence group is 8 steps."
+                        f"(MAX_SECTION_STEPS). The Qwen 3:1 cadence group is 8 steps "
+                        f"and the 4-layer MoE cadence group is 12 (issue #188)."
                     )
                 if entry.count <= 0:
                     raise TapidError(f"Repeat count must be > 0, got {entry.count}")

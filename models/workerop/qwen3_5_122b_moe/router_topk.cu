@@ -53,10 +53,13 @@ __device__ __forceinline__ void TopKInsert(float v, uint32_t idx, float* vals, u
     }
 }
 
-template <typename TW>
+// The norm scale is kept FP32 by the loader (HF exact `float(w) + 1` widening),
+// while the router and shared-gate matrices stay BF16. Norm and projection may
+// therefore carry different storage dtypes, so they are templated independently.
+template <typename TWN, typename TWP>
 __device__ __forceinline__ void RouterTopkRow(
     const float* h1, uint64_t h1row, uint32_t in_stride,
-    const TW* norm_w, const TW* router_w, const TW* sg_w,
+    const TWN* norm_w, const TWP* router_w, const TWP* sg_w,
     float* out, uint64_t outrow, uint32_t out_stride)
 {
     // ---- RMSNorm -> x_norm (payload 0) + copy h1 (payload 1) ----
@@ -78,12 +81,15 @@ __device__ __forceinline__ void RouterTopkRow(
     #pragma unroll
     for (uint32_t i = 0; i < kTopK; i++) { top_val[i] = -CUDART_INF_F; top_id[i] = 0u; }
     for (uint32_t e = 0; e < kNumExperts; e++) {
-        float dot = 0.0f;
-        const TW* we = router_w + (uint64_t)e * kHidden;
+        // Router decisions are discontinuous: serial FP32 accumulation flipped
+        // the eighth expert at layer 2/token 462 of the 1024-token fixture.
+        // Accumulate exact widened inputs in FP64, round only the final logit.
+        double dot = 0.0;
+        const TWP* we = router_w + (uint64_t)e * kHidden;
         for (uint32_t c = 0; c < kHidden; c++) {
-            dot += out[outrow + c] * LoadW(we, c);
+            dot += (double)out[outrow + c] * (double)LoadW(we, c);
         }
-        TopKInsert(dot, e, top_val, top_id);
+        TopKInsert((float)dot, e, top_val, top_id);
     }
 
     // ---- renorm over the selected top-8 ----
@@ -112,6 +118,18 @@ __device__ __forceinline__ void RouterTopkRow(
                    EXPERT_SELF, 1.0f, /*payload_idx=*/1u);
 }
 
+template <typename TWN, typename TWP>
+__device__ __forceinline__ void RouterTopkRows(
+    const float* h1, uint32_t in_stride, uint32_t row_beg, uint32_t row_end,
+    uint32_t tid, uint32_t stride, const TWN* nw, const TWP* rw, const TWP* sw,
+    float* out, uint32_t out_stride)
+{
+    for (uint32_t row = row_beg + tid; row < row_end; row += stride) {
+        RouterTopkRow(h1, (uint64_t)row * in_stride, in_stride,
+                      nw, rw, sw, out, (uint64_t)row * out_stride, out_stride);
+    }
+}
+
 __device__ bool RouterTopkBody(tapid::TileCtx& ctx)
 {
     // Must see the whole hidden vector per row (norm statistic + full GEMM).
@@ -129,29 +147,43 @@ __device__ bool RouterTopkBody(tapid::TileCtx& ctx)
     const float* h1 = static_cast<const float*>(ctx.in_[0]);
     float* out = static_cast<float*>(ctx.out_);
 
-    const DType wd = ctx.weight_dtype(0);
-    if (wd != ctx.weight_dtype(1) || wd != ctx.weight_dtype(2)) return false;
+    // The norm scale (wt 0) dtype is independent of the router/shared-gate
+    // projection weights (wt 1/2). The loader keeps the norm scale FP32 while
+    // the router and shared-gate matrices stay BF16; the two projections must
+    // still share one dtype so their GEMM pass is homogeneous.
+    const DType wd_n = ctx.weight_dtype(0);
+    const DType wd_p = ctx.weight_dtype(1);
+    if (wd_p != ctx.weight_dtype(2)) return false;
+    if ((wd_n != DType::F32 && wd_n != DType::BF16) ||
+        (wd_p != DType::F32 && wd_p != DType::BF16)) return false;
 
-    if (wd == DType::BF16) {
+    const uint32_t tid = ctx.tl.linear_id, stride = ctx.tl.stride;
+    if (wd_n == DType::BF16) {
         const __nv_bfloat16* nw = static_cast<const __nv_bfloat16*>(ctx.wt_[0]);
-        const __nv_bfloat16* rw = static_cast<const __nv_bfloat16*>(ctx.wt_[1]);
-        const __nv_bfloat16* sw = static_cast<const __nv_bfloat16*>(ctx.wt_[2]);
-        for (uint32_t row = ctx.row_beg + ctx.tl.linear_id; row < ctx.row_end;
-             row += ctx.tl.stride) {
-            RouterTopkRow(h1, (uint64_t)row * in_stride, in_stride,
-                          nw, rw, sw, out, (uint64_t)row * out_stride, out_stride);
-        }
-    } else if (wd == DType::F32) {
-        const float* nw = static_cast<const float*>(ctx.wt_[0]);
-        const float* rw = static_cast<const float*>(ctx.wt_[1]);
-        const float* sw = static_cast<const float*>(ctx.wt_[2]);
-        for (uint32_t row = ctx.row_beg + ctx.tl.linear_id; row < ctx.row_end;
-             row += ctx.tl.stride) {
-            RouterTopkRow(h1, (uint64_t)row * in_stride, in_stride,
-                          nw, rw, sw, out, (uint64_t)row * out_stride, out_stride);
+        if (wd_p == DType::BF16) {
+            const __nv_bfloat16* rw = static_cast<const __nv_bfloat16*>(ctx.wt_[1]);
+            const __nv_bfloat16* sw = static_cast<const __nv_bfloat16*>(ctx.wt_[2]);
+            RouterTopkRows(h1, in_stride, ctx.row_beg, ctx.row_end, tid, stride,
+                           nw, rw, sw, out, out_stride);
+        } else {
+            const float* rw = static_cast<const float*>(ctx.wt_[1]);
+            const float* sw = static_cast<const float*>(ctx.wt_[2]);
+            RouterTopkRows(h1, in_stride, ctx.row_beg, ctx.row_end, tid, stride,
+                           nw, rw, sw, out, out_stride);
         }
     } else {
-        return false;
+        const float* nw = static_cast<const float*>(ctx.wt_[0]);
+        if (wd_p == DType::BF16) {
+            const __nv_bfloat16* rw = static_cast<const __nv_bfloat16*>(ctx.wt_[1]);
+            const __nv_bfloat16* sw = static_cast<const __nv_bfloat16*>(ctx.wt_[2]);
+            RouterTopkRows(h1, in_stride, ctx.row_beg, ctx.row_end, tid, stride,
+                           nw, rw, sw, out, out_stride);
+        } else {
+            const float* rw = static_cast<const float*>(ctx.wt_[1]);
+            const float* sw = static_cast<const float*>(ctx.wt_[2]);
+            RouterTopkRows(h1, in_stride, ctx.row_beg, ctx.row_end, tid, stride,
+                           nw, rw, sw, out, out_stride);
+        }
     }
     return true;
 }

@@ -126,3 +126,14 @@ def test_expert_weight_abi_size_is_appended_to_the_existing_size_table():
     source = _shim_source()
     table = source.split('static const uint32_t kValues[] = {', 1)[1].split('};', 1)[0]
     assert '(uint32_t)sizeof(TapidExpertWeightSpec)' in table
+
+
+def test_clear_expert_weights_delegates_to_the_scheduler_clear():
+    source = _shim_source()
+    assert 'int tapid_clear_expert_weights(' in source
+    clear = source.split('int tapid_clear_expert_weights(', 1)[1].split(
+        'int tapid_expert_pool_bound(', 1)[0]
+    assert 'logical_id >= (int)s->n_devices' in clear
+    assert 's->sched.ClearExpertWeights(' in clear
+    assert 'TAPID_ERR_REFUSED' in clear
+    assert 'tapid_clear_expert_weights' in clear

@@ -243,6 +243,7 @@ public:
     // Bind the MoE expert weight table (spec §8.5). The table borrows device
     // pointers owned by the caller (same model as BindExpertPool/DenseWeight).
     bool BindExpertWeightTable(const ExpertWeightTable& table);
+    bool IsExpertWeightTableBound() const { return expert_weight_table_bound_; }
     ScoreBoard**      GetDeviceSBArray()      const { return d_sb_; }
     // Scheduling state getters
     DaemonStatus*      GetDeviceDS()        const { return d_ds_; }
@@ -383,6 +384,7 @@ private:
     float* d_matrices_{nullptr};
     bool   owns_matrices_{false};
     bool   expert_pool_bound_{false};
+    bool   expert_weight_table_bound_{false};
     // Owned pools displaced by a later bind. Never freed at rebind time (issued
     // jobs may still hold stamped Job.wt[] pointers into them); drained at teardown.
     std::vector<float*> retired_pools_;

@@ -462,6 +462,27 @@ int tapid_bind_expert_weights(TapidSession* s, int logical_id,
     }
 }
 
+int tapid_clear_expert_weights(TapidSession* s, int logical_id, uint32_t timeout_ms)
+{
+    try {
+        if (s == nullptr || logical_id < 0 || logical_id >= (int)s->n_devices) {
+            SetError("tapid_clear_expert_weights: invalid session or logical device");
+            return TAPID_ERR_ARG;
+        }
+        const bool ok = s->sched.ClearExpertWeights(
+            logical_id, std::chrono::milliseconds(timeout_ms));
+        if (!ok) {
+            SetError("ClearExpertWeights refused: unknown device or admission did not drain");
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
 int tapid_expert_pool_bound(TapidSession* s)
 {
     if (s == nullptr) { SetError("tapid_expert_pool_bound: null session"); return TAPID_ERR_ARG; }
@@ -612,8 +633,8 @@ int tapid_submit(TapidSession* s, uint64_t request_id, const float* data, size_t
         }
         for (uint32_t logical_id = 0u; logical_id < s->n_devices; logical_id++) {
             if (!s->sched.IsWeightBound((int)logical_id)) {
-                SetError("tapid_submit: a logical device has neither DenseWeight nor "
-                         "ExpertPool bound; bind the program's weight source before submit");
+                SetError("tapid_submit: a logical device has no DenseWeight, ExpertPool or "
+                         "ExpertWeightTable bound; bind the program's weight source before submit");
                 return TAPID_ERR_STATE;
             }
         }

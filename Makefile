@@ -778,11 +778,17 @@ ROUTER_TOPK_TEST_TARGET := $(BUILD_DIR)/router_topk_test
 
 MOE_EXPERT_TEST_TARGET := $(BUILD_DIR)/moe_expert_test
 CORE_EP_TEST_TARGET := $(BUILD_DIR)/core_ep_test
+CORE_EP_DETERMINISM_TEST_TARGET := $(BUILD_DIR)/core_ep_determinism_test
 
-.PHONY: core-ep-test
+.PHONY: core-ep-test core-ep-determinism-test
 core-ep-test: $(CORE_EP_TEST_TARGET)
+core-ep-determinism-test: $(CORE_EP_DETERMINISM_TEST_TARGET)
 
 $(CORE_EP_TEST_TARGET): tests/ut/core/core_ep_test.cu $(SRC_DIR)/core/shared/core_ep_sops.cu \
+        $(SRC_DIR)/core/shared/registries.cu $(SRC_DIR)/core/shared/parallel_strategies.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
+
+$(CORE_EP_DETERMINISM_TEST_TARGET): tests/ut/core/core_ep_determinism_test.cu $(SRC_DIR)/core/shared/core_ep_sops.cu \
         $(SRC_DIR)/core/shared/registries.cu $(SRC_DIR)/core/shared/parallel_strategies.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
@@ -806,3 +812,8 @@ $(EXPERT_PLACEMENT_TEST_TARGET): tests/ut/models/expert_placement_test.cu $(HEAD
 $(ROUTER_TOPK_TEST_TARGET): tests/ut/models/router_topk_test.cu \
 		models/workerop/qwen3_5_122b_moe/router_topk.cu $(SRC_DIR)/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
+
+.PHONY: feed-targets-host-test
+feed-targets-host-test: | $(BUILD_DIR)
+	$(CXX) -std=c++17 $(INC_FLAGS) tests/ut/core/feed_targets_host_test.cpp -o $(BUILD_DIR)/feed_targets_host_test
+	$(BUILD_DIR)/feed_targets_host_test

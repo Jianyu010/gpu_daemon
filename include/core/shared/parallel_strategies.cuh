@@ -10,8 +10,9 @@
 // interleaves MANY batches. Contains:
 //   * the 16-byte ParallelPlan carried in the program header;
 //   * PLAN_VERIFY_REPLICAS and the compatibility marks;
-//   * __host__ __device__ pure policy functions (GatherLanes / FeedTargets /
-//     TerminalAction / FanoutMask / EntryAdmit / LowerProgram);
+//   * __host__ __device__ pure policy functions (GatherLanes / TerminalAction /
+//     FanoutMask / EntryAdmit / LowerProgram); FeedTargets / SelectMixerOrigin
+//     live in parallel_plan.cuh (the pure §4.3 leaf);
 //   * ValidatePlan — host-side load-time cross-checks (I1-I3, §5).
 //
 // Dependency rule (§4.1): this header depends ONLY on the shared ABI
@@ -75,14 +76,9 @@ __host__ __device__ inline uint8_t GatherLanes(const ParallelPlan& p)
     return IsTp(p) ? p.tp_group : 0u;
 }
 
-// FeedTargets — which devices receive a host-submitted batch (§4.3/§7.3).
-// TP feeds the whole group (RouteToAllRanks); everything else falls back to a
-// single hint device (legacy RouteToDevice). Returns a device mask.
-__host__ __device__ inline uint8_t FeedTargets(const ParallelPlan& p, uint32_t hint)
-{
-    if (IsTp(p)) return p.tp_group;
-    return (uint8_t)(1u << (hint & ((uint32_t)MAX_DEVICES - 1u)));
-}
+// FeedTargets / SelectMixerOrigin live in parallel_plan.cuh (the pure §4.3
+// policy leaf), next to PopcountDevices / IsTp / NormalizePlan, so both the host
+// feeder and a GPU-free host unit test can share the exact same policy code.
 
 // TerminalAction — TP default publishes only on the residual owner; the other
 // ranks release in place. VERIFY_REPLICAS forces every rank to publish.

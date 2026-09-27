@@ -29,6 +29,10 @@ constexpr uint32_t kPayloadCols = 2u;
 constexpr uint32_t kCarrierWidth = kPayloadCols + kSlots * ROUTED_SLOT_WORDS;
 constexpr uint32_t kReturnRows = 4u;
 constexpr uint32_t kHidden = 2u;
+// Combine scene: kCombineTokens tokens x kCombineSlots slots == kReturnRows arrival rows.
+constexpr uint32_t kCombineTokens = 2u;
+constexpr uint32_t kCombineSlots  = 2u;   // R (declared expected contribution count)
+static_assert(kCombineTokens * kCombineSlots == kReturnRows, "combine row accounting");
 constexpr uint32_t kContributionWidth = kHidden + 1u;
 constexpr uint32_t kOutCapacity = 16u;
 constexpr uint32_t kEpoch = 7u;
@@ -64,7 +68,8 @@ __global__ void RunCoreEpBodies(
     uint32_t* ep_counts, uint32_t* dest_rows,
     const float* return_matrix, DataBlock* return_block, const DestRoute* return_route,
     const TokenId* return_token, const ContribCount* return_contrib,
-    float* combine_out, const DestRoute* emit_route, const TokenId* emit_token, float* emit_out,
+    float* combine_out, const DestRoute* emit_route, const TokenId* emit_token,
+    const ContribCount* combine_sink_contrib, float* emit_out,
     DestRoute* emit_route_out, TokenId* emit_token_out, uint32_t* result)
 {
     ThreadLayout t{threadIdx.x, blockDim.x};
@@ -138,13 +143,14 @@ __global__ void RunCoreEpBodies(
     __syncthreads();
     if (threadIdx.x == 0u) result[2] = ok ? 1u : 0u;
 
-    ctx.row_beg = 0u; ctx.row_end = kReturnRows;
+    ctx.row_beg = 0u; ctx.row_end = kCombineTokens;
     ctx.col_beg = 0u; ctx.col_end = kHidden;
     ctx.K = kHidden; ctx.N = kHidden;
     ctx.in_stride = kHidden; ctx.out_stride = kHidden;
     ctx.contrib_out_ = nullptr;  // emit output has its own completion sidecar in the runtime.
     ctx.in_[0] = combine_out; ctx.route_in[0] = emit_route;
-    ctx.token_in_[0] = emit_token; ctx.out_ = emit_out;
+    ctx.token_in_[0] = emit_token; ctx.contrib_in_[0] = combine_sink_contrib;
+    ctx.out_ = emit_out;
     ctx.route_out = emit_route_out; ctx.token_out_ = emit_token_out;
     auto emit = WorkerBodyFor(tapid::ep::kCoreEpEmitOp);
     ok = emit != nullptr && emit(ctx);
@@ -306,12 +312,13 @@ int main() {
     std::vector<ContribCount> h_return_contrib(kReturnRows);
     std::vector<DestRoute> h_emit_route(kReturnRows);
     std::vector<TokenId> h_emit_token(kReturnRows);
-    for (uint32_t row = 0; row < kReturnRows; ++row) {
-        const bool selected_cohort = row >= 2u;
-        h_emit_route[row] = DestRoute{selected_cohort ? row - 2u : 0u,
-                                      BlockRef{}, row,
-                                      selected_cohort ? 1u : 0u};
-        h_emit_token[row] = TokenId{900u + row, row, 2u};
+    std::vector<ContribCount> h_combine_sink_contrib(kCombineTokens);
+    for (uint32_t row = 0; row < kCombineTokens; ++row) {
+        // Per-token sink sidecars for the emit body: whole cohort, batch_id = output
+        // row, kv_loc = 1 marks the cohort; expected = R (slot count).
+        h_emit_route[row] = DestRoute{row, BlockRef{}, 0u, 1u};
+        h_emit_token[row] = TokenId{900u + row, row, kCombineTokens};
+        h_combine_sink_contrib[row] = ContribCount{(uint16_t)kCombineSlots, 0u};
     }
     for (uint32_t row = 0; row < kReturnRows; ++row) {
         const float values[kReturnRows][kContributionWidth] = {
@@ -320,8 +327,9 @@ int main() {
         };
         for (uint32_t col = 0; col < kContributionWidth; ++col)
             h_return[row * kContributionWidth + col] = values[row][col];
-        h_return_route[row] = DestRoute{row % 2u,
-            BlockRef{0u, POOL_WORK, row, 0u, kEpoch}, row, row < 2u ? 0u : 1u};
+        // batch_id = slot-major sink row (token*R + slot), kv_loc = slot ordinal.
+        h_return_route[row] = DestRoute{row,
+            BlockRef{0u, POOL_WORK, row, 0u, kEpoch}, row, row % kCombineSlots};
         h_return_token[row] = TokenId{300u + row, row, kReturnRows};
         h_return_contrib[row] = ContribCount{(uint16_t)(10u + row), 0u};
     }
@@ -336,6 +344,7 @@ int main() {
     TokenId *d_carrier_token = nullptr, *d_out_token = nullptr, *d_return_token = nullptr, *d_return_out_token = nullptr, *d_emit_token = nullptr, *d_emit_token_out = nullptr;
     DestRoute *d_out_route = nullptr, *d_return_route = nullptr, *d_return_out_route = nullptr, *d_emit_route = nullptr, *d_emit_route_out = nullptr;
     ContribCount *d_out_contrib = nullptr, *d_return_contrib = nullptr, *d_return_out_contrib = nullptr;
+    ContribCount *d_combine_sink_contrib = nullptr;
     uint32_t *d_counts = nullptr, *d_dest_rows = nullptr, *d_result = nullptr;
     DataBlock *d_blocks = nullptr, *d_carrier_block = nullptr, *d_return_block = nullptr;
     DataBlock **d_pool = nullptr;
@@ -353,8 +362,11 @@ int main() {
     CK(cudaMalloc(&d_emit_route_out, 2u * sizeof(DestRoute)));
     CK(cudaMalloc(&d_emit_token, kReturnRows * sizeof(TokenId)));
     CK(cudaMalloc(&d_emit_token_out, 2u * sizeof(TokenId)));
+    CK(cudaMalloc(&d_combine_sink_contrib, kCombineTokens * sizeof(ContribCount)));
     CK(cudaMemcpy(d_emit_route, h_emit_route.data(), h_emit_route.size() * sizeof(DestRoute), cudaMemcpyHostToDevice));
     CK(cudaMemcpy(d_emit_token, h_emit_token.data(), h_emit_token.size() * sizeof(TokenId), cudaMemcpyHostToDevice));
+    CK(cudaMemcpy(d_combine_sink_contrib, h_combine_sink_contrib.data(),
+                  h_combine_sink_contrib.size() * sizeof(ContribCount), cudaMemcpyHostToDevice));
     CK(cudaMalloc(&d_carrier_token, h_carrier_token.size() * sizeof(TokenId)));
     CK(cudaMalloc(&d_out_token, kOutCapacity * sizeof(TokenId)));
     CK(cudaMalloc(&d_return_token, h_return_token.size() * sizeof(TokenId)));
@@ -417,9 +429,6 @@ int main() {
     CK(cudaMemset(d_stage1, 0, kOutCapacity * kCarrierWidth * sizeof(float)));
     CK(cudaMemset(d_return_out, 0, kOutCapacity * kContributionWidth * sizeof(float)));
     CK(cudaMemset(d_combine, 0, kReturnRows * kHidden * sizeof(float)));
-    const float h_later_cohort[kHidden * 2u] = {3.0f, 2.0f, 1.0f, 4.0f};
-    CK(cudaMemcpy(d_combine + 2u * kHidden, h_later_cohort,
-                  sizeof(h_later_cohort), cudaMemcpyHostToDevice));
     CK(cudaMemset(d_out_route, 0, kOutCapacity * sizeof(DestRoute)));
     CK(cudaMemset(d_out_token, 0, kOutCapacity * sizeof(TokenId)));
     CK(cudaMemset(d_return_out_token, 0, kOutCapacity * sizeof(TokenId)));
@@ -433,7 +442,8 @@ int main() {
         d_out_token, d_out_contrib, d_return_out, d_return_out_route,
         d_return_out_token, d_return_out_contrib, d_counts, d_dest_rows,
         d_return, d_return_block, d_return_route, d_return_token, d_return_contrib, d_combine,
-        d_emit_route, d_emit_token, d_emit_out, d_emit_route_out, d_emit_token_out, d_result);
+        d_emit_route, d_emit_token, d_combine_sink_contrib, d_emit_out,
+        d_emit_route_out, d_emit_token_out, d_result);
     CK(cudaGetLastError()); CK(cudaDeviceSynchronize());
     uint32_t result[5]{};
     CK(cudaMemcpy(result, d_result, sizeof(result), cudaMemcpyDeviceToHost));
@@ -452,6 +462,7 @@ int main() {
     CK(cudaMemcpy(got_contrib.data(), d_out_contrib, got_contrib.size() * sizeof(ContribCount), cudaMemcpyDeviceToHost));
     const uint32_t expected_experts[] = {1u, 1u, 1u, 2u, 4u, 4u, 4u, SHARED_EXPERT_ID, EXPERT_SELF};
     bool dispatch_sorted = true, dispatch_copied = true, dispatch_sidecars = true;
+    bool dispatch_slots = true;
     for (uint32_t row = 0; row < 9u; ++row) {
         dispatch_sorted &= got_route[row].expert_id == expected_experts[row];
         const uint32_t source = (uint32_t)got_route[row].batch_id;
@@ -461,12 +472,17 @@ int main() {
         dispatch_sidecars &= got_route[row].dest.device_id == 0u &&
             got_token[row].seq_id == 100u + source &&
             got_contrib[row].expected == kSlots && got_contrib[row].arrived == 0u;
+        // The router slot ordinal travels in kv_loc and must match the expert's slot.
+        const uint32_t slot = got_route[row].kv_loc;
+        dispatch_slots &= slot < kSlots && source < kRows &&
+            experts[source][slot] == got_route[row].expert_id;
     }
     uint32_t got_counts[MAX_DEVICES]{};
     CK(cudaMemcpy(got_counts, d_dest_rows, sizeof(got_counts), cudaMemcpyDeviceToHost));
     Check("dispatch groups rows into ascending expert segments", dispatch_sorted);
     Check("dispatch copies full carrier rows", dispatch_copied);
     Check("dispatch preserves token and stamps return/count sidecars", dispatch_sidecars);
+    Check("dispatch preserves the router slot ordinal in kv_loc", dispatch_slots);
     Check("dispatch publishes exact destination rows", result[3] == 9u);
 
     std::vector<float> got_return(kOutCapacity * kContributionWidth);
@@ -484,6 +500,7 @@ int main() {
                                       h_return.data() + row * kContributionWidth,
                                       kContributionWidth * sizeof(float)) == 0;
         return_sidecars &= got_return_route[row].dest.device_id == 0u &&
+            got_return_route[row].kv_loc == h_return_route[row].kv_loc &&
             got_return_token[row].seq_id == h_return_token[row].seq_id &&
             got_return_cc[row].expected == h_return_contrib[row].expected &&
             got_return_cc[row].arrived == 0u;
@@ -492,20 +509,23 @@ int main() {
     Check("return compacts rows by origin", got_counts[0] == kReturnRows && return_payload);
     Check("return forwards expected count and identity", return_sidecars);
 
-    float got_combine[2u * kHidden]{};
+    float got_combine[kReturnRows * kHidden]{};
     CK(cudaMemcpy(got_combine, d_combine, sizeof(got_combine), cudaMemcpyDeviceToHost));
-    const float expected_combine[2u * kHidden] = {1.25f, 1.5f, 1.0f, 2.25f};
+    // Consume writes each weighted contribution into its own slot row (no atomicAdd):
+    // token0 = rows [0,1], token1 = rows [2,3], slot order ascending.
+    const float expected_combine[kReturnRows * kHidden] =
+        {0.5f, 1.0f, 0.5f, 0.25f, 0.75f, 0.5f, 0.5f, 2.0f};
     bool combine_ok = true;
-    for (uint32_t i = 0; i < 2u * kHidden; ++i)
+    for (uint32_t i = 0; i < kReturnRows * kHidden; ++i)
         combine_ok &= std::fabs(got_combine[i] - expected_combine[i]) < 1e-6f;
-    Check("combine applies route weights across store and accumulate arrivals", combine_ok);
+    Check("combine scatters weighted contributions into per-slot rows", combine_ok);
     float got_emit[2u * kHidden]{}; TokenId got_emit_token[2u]{};
     CK(cudaMemcpy(got_emit, d_emit_out, sizeof(got_emit), cudaMemcpyDeviceToHost));
     CK(cudaMemcpy(got_emit_token, d_emit_token_out, sizeof(got_emit_token), cudaMemcpyDeviceToHost));
-    const float expected_emit[2u * kHidden] = {3.0f, 2.0f, 1.0f, 4.0f};
-    Check("sequence emit scans a later cohort in the retained window",
+    const float expected_emit[2u * kHidden] = {1.0f, 1.25f, 1.25f, 2.5f};
+    Check("sequence emit reduces slots in fixed ascending order",
           std::memcmp(got_emit, expected_emit, sizeof(got_emit)) == 0 &&
-          got_emit_token[0].seq_id == 902u && got_emit_token[1].seq_id == 903u);
+          got_emit_token[0].seq_id == 900u && got_emit_token[1].seq_id == 901u);
     if (!TestPeerEmit(config, d_carrier, d_carrier_token)) {
         std::printf("core_ep_test: peer probe setup failed\n");
         return 1;
@@ -514,7 +534,7 @@ int main() {
     cudaFree(d_carrier); cudaFree(d_stage0); cudaFree(d_stage1);
     cudaFree(d_out); cudaFree(d_return_out); cudaFree(d_return); cudaFree(d_combine); cudaFree(d_emit_out);
     cudaFree(d_carrier_token); cudaFree(d_out_token); cudaFree(d_return_token); cudaFree(d_return_out_token); cudaFree(d_emit_token); cudaFree(d_emit_token_out);
-    cudaFree(d_out_route); cudaFree(d_return_route); cudaFree(d_return_out_route); cudaFree(d_emit_route); cudaFree(d_emit_route_out); cudaFree(d_out_contrib); cudaFree(d_return_contrib); cudaFree(d_return_out_contrib);
+    cudaFree(d_out_route); cudaFree(d_return_route); cudaFree(d_return_out_route); cudaFree(d_emit_route); cudaFree(d_emit_route_out); cudaFree(d_out_contrib); cudaFree(d_return_contrib); cudaFree(d_return_out_contrib); cudaFree(d_combine_sink_contrib);
     cudaFree(d_counts); cudaFree(d_dest_rows); cudaFree(d_result); cudaFree(d_blocks); cudaFree(d_carrier_block);
     cudaFree(d_pool); cudaFree(d_router_map); cudaFree(d_return_block);
     std::printf("core_ep_test: %d passed, %d failed\n", g_pass, g_fail);

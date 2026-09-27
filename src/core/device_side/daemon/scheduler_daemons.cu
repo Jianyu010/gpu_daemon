@@ -635,6 +635,14 @@ struct CombineWindow {
     uint32_t   cursor;                   // rows placed (seq bases allocated from here)
     uint32_t   n_seqs;
     uint32_t   n_emitted;
+    // Slot-ordered deterministic layout (EP WeightedSum combine): the uniform
+    // contribution slot count R (declared expected count). 0 = not yet decided
+    // (first arrival sets it) or a non-slot combine. The sink matrix then stores
+    // R tightly packed vectors per token, independently of the slab row stride.
+    uint32_t   slot_count;
+    // Membership is metadata, not part of the packed payload. JobIssuer is its
+    // sole writer; clear a token only when its sequence enters this window.
+    uint32_t   seen_slots[N_ROWS_BUFFER][(tapid::ep::kExpertBucketCount + 31u) / 32u];
     // in_flight: WIN_CONSUME/WIN_EMIT set by JobIssuer at issue; cleared to WIN_FREE by
     // SBW when the corresponding batch completes (device-scope handshake).
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_flight;
@@ -695,6 +703,7 @@ __device__ CombineWindow* OpenCombineWindow(uint32_t pc)
     free_slot->cursor = 0u;
     free_slot->n_seqs = 0u;
     free_slot->n_emitted = 0u;
+    free_slot->slot_count = 0u;
     free_slot->in_flight.store(WIN_FREE, cuda::memory_order_release);
     return free_slot;
 }
@@ -799,10 +808,22 @@ __device__ void ClosePinnedSource(uint32_t pc)
 // Consume-time placement (JobIssuer thread 0; serialized by in_flight). Stamps the
 // arrival's DestRoute with the window destination (batch_id = seq_base + pos; kv_loc:
 // 0 = first branch STOREs, 1 = later branches ACCUMULATE) and updates the window's
-// per-row ContribCount + per-seq ready counters. Returns false on window overflow.
+// per-row ContribCount + per-seq ready counters. For the deterministic slot-ordered
+// combine (slot_ordered == true), batch_id = dest * R + slot (a stable per-token
+// per-slot sink row) and kv_loc carries the preserved slot ordinal; every other
+// combine keeps the legacy store/accumulate stamp. Returns false on window overflow
+// or malformed/inconsistent input.
 __device__ bool PlaceArrivalRows(
-    CombineWindow* win, DataBlock* arrival, uint32_t output_cols, uint16_t k_static)
+    CombineWindow* win, DataBlock* arrival, uint32_t output_cols, uint16_t k_static,
+    bool slot_ordered)
 {
+    if (arrival == nullptr || arrival->token_id == nullptr ||
+        arrival->dest_route == nullptr || arrival->token_row_n > arrival->n_rows_meta ||
+        win->sink->matrix == nullptr || win->sink->token_id == nullptr ||
+        win->sink->contrib_count == nullptr || output_cols == 0u ||
+        output_cols > win->sink->token_col_cap) return false;
+    if (slot_ordered && (arrival->contrib_count == nullptr ||
+                        win->sink->dtype != DType::F32)) return false;
     if (win->sink->token_col_n == 0u) {
         win->sink->token_col_n = output_cols;
     } else if (win->sink->token_col_n != output_cols) {
@@ -811,6 +832,14 @@ __device__ bool PlaceArrivalRows(
     const uint32_t n = min(arrival->token_row_n, arrival->n_rows_meta);
     for (uint32_t r = 0; r < n; r++) {
         const TokenId tok = arrival->token_id[r];
+        uint32_t R = 0u;
+        if (slot_ordered) {
+            R = k_static ? k_static : arrival->contrib_count[r].expected;
+            if (R == 0u || R > tapid::ep::kExpertBucketCount ||
+                arrival->contrib_count[r].expected != R) return false;
+            if (win->slot_count == 0u) win->slot_count = R;
+            if (win->slot_count != R) return false;
+        }
         int s = -1;
         for (uint32_t i = 0; i < win->n_seqs; i++) {
             if (win->seq_ids[i] == tok.seq_id) { s = (int)i; break; }
@@ -819,7 +848,13 @@ __device__ bool PlaceArrivalRows(
             if (win->n_seqs >= MAX_WINDOW_SEQS) return false;
             if (tok.seq_rows == 0u) return false;
             const uint32_t rows = tok.seq_rows;
-            if (win->cursor + rows > win->sink->n_rows_meta) return false;
+            const uint64_t total_rows = (uint64_t)win->cursor + rows;
+            if (total_rows > win->sink->n_rows_meta || total_rows > N_ROWS_BUFFER)
+                return false;
+            // Reuse the existing slab's flat float storage. R vectors per token
+            // are packed at N-wide strides, not TOKEN_COL_CAP-wide strides.
+            if (slot_ordered && total_rows * R * output_cols >
+                (uint64_t)N_ROWS_BUFFER * win->sink->token_col_cap) return false;
             s = (int)win->n_seqs;
             win->seq_ids[s]     = tok.seq_id;
             win->seq_base[s]    = win->cursor;
@@ -830,11 +865,17 @@ __device__ bool PlaceArrivalRows(
             // (stale ContribCount from a previous life would corrupt the arrival math).
             for (uint32_t z = win->cursor; z < win->cursor + rows; z++) {
                 win->sink->contrib_count[z] = ContribCount{0u, 0u};
+                if (slot_ordered)
+                    for (uint32_t w = 0u; w < (R + 31u) / 32u; ++w)
+                        win->seen_slots[z][w] = 0u;
             }
             win->cursor += rows;
             win->n_seqs++;
         }
+        if (tok.seq_rows != win->seq_rows[s] || tok.pos >= win->seq_rows[s]) return false;   // malformed position
         const uint32_t dest = win->seq_base[s] + tok.pos;
+        // The slot ordinal travels from dispatch/return in kv_loc (EP path only).
+        const uint32_t slot = slot_ordered ? arrival->dest_route[r].kv_loc : 0u;
         ContribCount cc = win->sink->contrib_count[dest];
         if (cc.expected == 0u) {
             // First contribution for this row. The combine's DECLARED static k is the
@@ -848,18 +889,28 @@ __device__ bool PlaceArrivalRows(
                                             : 1u);
             cc.expected = (exp != 0u) ? exp : 1u;
             cc.arrived  = 0u;
-            if (win->sink->matrix == nullptr ||
-                win->sink->token_col_cap < output_cols) return false;
-            const uint32_t elem_bytes = DTypeBytes(win->sink->dtype);
-            char* row_bytes = reinterpret_cast<char*>(win->sink->matrix) +
-                              (uint64_t)dest * win->sink->token_col_cap * elem_bytes;
-            for (uint64_t b = 0u; b < (uint64_t)output_cols * elem_bytes; ++b)
-                row_bytes[b] = 0;
+            if (!slot_ordered) {
+                const uint32_t elem_bytes = DTypeBytes(win->sink->dtype);
+                char* row_bytes = reinterpret_cast<char*>(win->sink->matrix) +
+                    (uint64_t)dest * win->sink->token_col_cap * elem_bytes;
+                for (uint64_t b = 0u; b < (uint64_t)output_cols * elem_bytes; ++b)
+                    row_bytes[b] = 0;
+            }
             win->sink->token_id[dest] = tok;
         }
         DestRoute route{};
-        route.batch_id = dest;
-        route.kv_loc   = (cc.arrived == 0u) ? 0u : 1u;   // store vs accumulate
+        if (slot_ordered) {
+            if (cc.expected != R || cc.arrived >= R || slot >= R) return false;
+            const uint64_t slot_row = (uint64_t)dest * R + slot;
+            const uint32_t mask = 1u << (slot % 32u);
+            if (win->seen_slots[dest][slot / 32u] & mask) return false;
+            win->seen_slots[dest][slot / 32u] |= mask;
+            route.batch_id = slot_row;
+            route.kv_loc   = slot;   // preserved slot ordinal
+        } else {
+            route.batch_id = dest;
+            route.kv_loc   = (cc.arrived == 0u) ? 0u : 1u;   // store vs accumulate
+        }
         arrival->dest_route[r] = route;
         cc.arrived++;
         win->sink->contrib_count[dest] = cc;
@@ -2906,9 +2957,10 @@ __device__ void JobIssuer()
                             } else {
                                 if (!PlaceArrivalRows(win_ptr, this_buffer_in,
                                                       stage_cols_logical[n_pipeline_stages - 1u],
-                                                      sop->combine_rule.expected_static)) {
-                                    printf("[gpu%u] combine window overflow (pc %u): "
-                                           "MAX_WINDOW_SEQS/rows exceeded\n",
+                                                      sop->combine_rule.expected_static,
+                                                      frontier.step.node_kind == tapid::ep::kCoreEpCombineKind)) {
+                                    printf("[gpu%u] combine window overflow/malformed "
+                                           "(pc %u): MAX_WINDOW_SEQS/rows/slot bounds exceeded\n",
                                            d_config.self_device_id, win_ptr->pc);
                                     this_buffer_in->status.store(B_ERROR,
                                                                  cuda::memory_order_release);

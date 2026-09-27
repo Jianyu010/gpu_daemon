@@ -571,7 +571,8 @@ void HostScheduler::RouteToDevice(uint64_t request_id, const void* data,
     // Issue #187: TP feeds the SAME request to every rank of the group, in one
     // host-global order (feed_seq), so each rank's strict admission sees the
     // same sequence. The feeder thread is the only caller, so the counter needs
-    // no lock; set_program resets it while admission is blocked.
+    // no lock; set_program resets it while admission is blocked. TP broadcast
+    // is preserved unchanged and never takes the single-origin path below.
     const tapid::ps::ParallelPlan plan = active_plan();
     if (tapid::ps::IsTp(plan)) {
         const uint64_t seq = next_feed_seq_++;
@@ -583,21 +584,40 @@ void HostScheduler::RouteToDevice(uint64_t request_id, const void* data,
         return;
     }
 
-    int eligible[MAX_DEVICES];
-    int n_eligible = 0;
-    for (int d = 0; d < (int)active_device_count_; d++) {
-        if (h_router_map_->expert_to_devices[expert_hint][d])
-            eligible[n_eligible++] = d;
+    // Issue #188: the candidate set comes from the FeedTargets policy. For an
+    // active EP / DP / AFD plan (mixer_group != 0) it is the mixer group — so a
+    // batch is parked ONLY on a mixer origin, never an F-only expert rank, and
+    // never broadcast to duplicate DP copies. For the legacy no-EP path
+    // (mixer_group == 0) the hint bit is replaced by the real residency: the
+    // devices that own the hinted expert in the shared ExpertRouterMap, exactly
+    // as the pre-issue #188 feeder did.
+    uint8_t candidates = tapid::ps::FeedTargets(plan, expert_hint);
+    if (plan.mixer_group == 0u) {
+        candidates = 0u;
+        for (int d = 0; d < (int)active_device_count_; d++) {
+            if (h_router_map_->expert_to_devices[expert_hint][d])
+                candidates |= (uint8_t)(1u << d);
+        }
     }
-    if (n_eligible == 0) return;
 
-    int target = eligible[0];
-    size_t min_q = agents_[eligible[0]]->TokenQueueSize();
-    for (int j = 1; j < n_eligible; j++) {
-        size_t q = agents_[eligible[j]]->TokenQueueSize();
-        if (q < min_q) { min_q = q; target = eligible[j]; }
+    // One origin per request: SelectMixerOrigin validates the candidate mask
+    // against the active rank count (out-of-range bits are discarded) and picks
+    // by shortest queue with a deterministic round-robin tie-break.
+    uint32_t queue_depth[MAX_DEVICES];
+    for (int d = 0; d < (int)active_device_count_; d++) {
+        queue_depth[d] = (uint32_t)agents_[d]->TokenQueueSize();
     }
-    agents_[target]->FeedToken(request_id, data, n_elements, dtype,
+    const uint32_t origin = tapid::ps::SelectMixerOrigin(
+        candidates, active_device_count_, queue_depth,
+        plan.mixer_group ? feed_origin_cursor_ : 0u);
+    if (origin >= (uint32_t)MAX_DEVICES) return;
+    if (plan.mixer_group) feed_origin_cursor_++;
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    printf("[feed] request=%llu origin=%u mixer_mask=%u\n",
+           (unsigned long long)request_id, origin, (unsigned)plan.mixer_group);
+#endif
+
+    agents_[origin]->FeedToken(request_id, data, n_elements, dtype,
                                rows, cols, expert_hint);
 }
 

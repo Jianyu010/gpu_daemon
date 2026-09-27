@@ -650,8 +650,9 @@ struct ProgramSection {
     uint32_t count;          // RepeatBlock: number of repeats (FlatTail: 1)
     Step     steps[MAX_SECTION_STEPS];
 };
-// header 1+1+2+2+2+4 = 12 (Step is align-4) + 8·12 = 108 bytes/section.
-static_assert(sizeof(ProgramSection) == 108, "ProgramSection ABI (12 header + 8·12 steps)");
+// header 1+1+2+2+2+4 = 12 (Step is align-4) + MAX_SECTION_STEPS·12 = 396 bytes/section.
+static_assert(sizeof(ProgramSection) == 12 + (int)MAX_SECTION_STEPS * 12,
+              "ProgramSection ABI (12 header + MAX_SECTION_STEPS·12 steps)");
 
 struct SetProgramPayload {
     uint32_t       entry_pc;
@@ -659,8 +660,9 @@ struct SetProgramPayload {
     uint8_t        _pad[3];
     ProgramSection sections[MAX_PROGRAM_SECTIONS];
 };
-static_assert(sizeof(SetProgramPayload) == 8 + (int)MAX_PROGRAM_SECTIONS * 108,
-              "SetProgramPayload = 8 header + MAX_PROGRAM_SECTIONS·108");
+static_assert(sizeof(SetProgramPayload) ==
+                  8 + (int)MAX_PROGRAM_SECTIONS * (int)sizeof(ProgramSection),
+              "SetProgramPayload = 8 header + MAX_PROGRAM_SECTIONS·ProgramSection");
 static_assert(sizeof(SetProgramPayload) <= CMD_PAYLOAD_BYTES,
               "SET_PROGRAM payload must fit in HostCommand payload");
 

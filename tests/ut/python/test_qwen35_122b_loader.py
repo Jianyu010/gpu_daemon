@@ -251,8 +251,21 @@ def test_rms_scale_materializes_one_plus_weight():
 
     w = torch.tensor([-1.0, 0.0, 1.0], dtype=torch.bfloat16)
     scale = loader.qwen_rms_scale(w)
-    assert scale.dtype == torch.bfloat16
-    assert scale.float().tolist() == [0.0, 1.0, 2.0]
+    assert scale.dtype == torch.float32
+    assert scale.tolist() == [0.0, 1.0, 2.0]
+
+
+def test_rms_scale_preserves_fp32_widening_when_one_plus_w_not_bf16_exact():
+    # HF runs the RMSNorm in FP32 with weights widened BF16->FP32 exactly; the
+    # scale must stay FP32 because 1 + w is not always BF16-representable.
+    import torch
+
+    w = torch.tensor([0.00390625], dtype=torch.bfloat16)  # 2^-8, exact in BF16
+    scale = loader.qwen_rms_scale(w)
+    assert scale.dtype == torch.float32
+    assert float(scale[0]) == 1.00390625
+    # The old BF16 round-trip collapses 1 + 2^-8 to 1.0, which is the defect.
+    assert float(scale[0].to(torch.bfloat16)) == 1.0
 
 
 def test_rms_scale_rejects_non_bfloat16_or_non_rank1():
@@ -392,3 +405,30 @@ def test_pack_gate_up_contiguous_gate_then_up_blocks():
     assert tuple(packed.shape) == (6, 2)
     assert packed.float()[:3].tolist() == gate.t().float().tolist()
     assert packed.float()[3:].tolist() == up.t().float().tolist()
+
+
+def test_full48_pipeline_folds_all_layers_with_correct_cadence():
+    abi = FakeAbi()
+    abi.values[A.MAX_SECTION_STEPS] = 32
+    abi.SetProgramPayload = A._payload_type(A._section_type(32), 4)
+    p = loader.ep_pipeline(abi, num_layers=48)
+    assert p._n_steps == 145
+    payload = p.payload()
+    assert payload.n_sections == 2
+    group = payload.sections[0]
+    assert (group.n_steps, group.count, group.layer_stride) == (12, 12, 4)
+    for i in range(12):
+        st = group.steps[i]
+        assert st.layer_delta == i // 3
+        if i % 3 == 0:
+            assert st.node_kind == (FA_MIXER if i // 3 == 3 else GDN_MIXER)
+        elif i % 3 == 1:
+            assert st.node_kind == ROUTER and st.flags & EP_DISPATCH_MARK
+        else:
+            assert st.node_kind == EXPERT and st.flags & EP_RETURN_MARK
+    assert payload.sections[1].steps[0].layer_idx == 47
+    assert payload.sections[1].steps[0].flags & 1
+    keys = loader.expert_binding_keys(range(64), num_layers=48)
+    assert len(keys) == 3120 and keys[-1] == (47, 256)
+    assert loader.layer_type(44) == "linear_attention"
+    assert loader.layer_type(47) == "full_attention"

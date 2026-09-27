@@ -1373,6 +1373,19 @@ bool DeviceAgent::BindExpertWeightTable(const ExpertWeightTable& table)
                cudaGetErrorString(status));
         return false;
     }
+    // An expert-only AFD rank has no dense weights or legacy pool. Admission
+    // must recognize its per-layer table, and clearing it must revoke that state.
+    expert_weight_table_bound_ = false;
+    for (uint32_t l = 0; l < (uint32_t)MAX_LAYERS; ++l) {
+        for (uint32_t e = 0; e <= (uint32_t)MAX_EXPERTS_PER_LAYER; ++e) {
+            const uint32_t slot = table.local_slot[l][e];
+            if (slot < (uint32_t)MAX_LOCAL_EXPERT_SLOTS &&
+                table.entry[slot].gate_up != 0u && table.entry[slot].down != 0u) {
+                expert_weight_table_bound_ = true;
+                return true;
+            }
+        }
+    }
     return true;
 }
 

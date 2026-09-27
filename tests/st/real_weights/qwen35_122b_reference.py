@@ -244,7 +244,7 @@ def _materialize_rotary_buffers(text_model, text_config, device: str):
     return inv_freq
 
 
-def _load_text_model(checkpoint: Path, device: str, *, load_weights: bool):
+def _load_text_model(checkpoint: Path, device: str, *, load_weights: bool, layer_count=LAYER_COUNT):
     import torch
     from safetensors import safe_open
     from transformers import AutoConfig
@@ -258,7 +258,7 @@ def _load_text_model(checkpoint: Path, device: str, *, load_weights: bool):
         checkpoint, local_files_only=True, trust_remote_code=False
     )
     text_config = root_config.text_config
-    layer_types = truncate_text_config(text_config)
+    layer_types = truncate_text_config(text_config, layer_count)
     # Keep the reference backend explicit and deterministic across runtime defaults.
     text_config._attn_implementation = "eager"
     with torch.device("meta"):
@@ -320,6 +320,49 @@ def _load_text_model(checkpoint: Path, device: str, *, load_weights: bool):
     return text_model, root_config, text_config, layer_types, metadata
 
 
+def load_streaming_text_model(checkpoint, device, layer_count):
+    """Run the actual HF model while materializing one decoder layer at a time.
+
+    Parameters are checkpoint BF16 widened exactly to FP32. Embedding/final norm
+    stay resident; decoder parameters return to meta after each layer finishes.
+    Hooks and forward control flow remain those of the installed HF model.
+    """
+    import torch
+    from safetensors import safe_open
+    model, root, config, types, info = _load_text_model(
+        checkpoint, device, load_weights=False, layer_count=layer_count)
+    if not torch.cuda.is_available():
+        raise RuntimeError("streaming reference requires a queued CUDA device")
+    weight_map = json.loads((checkpoint / "model.safetensors.index.json").read_text())["weight_map"]
+
+    def materialize(module, prefix):
+        module.to_empty(device=device)
+        with torch.no_grad():
+            for name, parameter in module.state_dict(keep_vars=True).items():
+                key = MODEL_PREFIX + prefix + name
+                with safe_open(str(checkpoint / weight_map[key]), framework="pt", device="cpu") as f:
+                    value = f.get_tensor(key)
+                    if value.shape != parameter.shape:
+                        raise ValueError(f"shape mismatch for {key}")
+                    parameter.copy_(value.to(device=device, dtype=torch.float32))
+
+    materialize(model.embed_tokens, "embed_tokens.")
+    materialize(model.norm, "norm.")
+    _materialize_rotary_buffers(model, config, device)
+    for index, layer in enumerate(model.layers):
+        def before(module, inputs, *, layer_index=index):
+            materialize(module, f"layers.{layer_index}.")
+        def after(module, inputs, output):
+            # CPU capture hooks retain outputs, not these borrowed parameters.
+            module.to_empty(device="meta")
+        layer.register_forward_pre_hook(before)
+        layer.register_forward_hook(after)
+    model.eval()
+    info["gpu_name"] = torch.cuda.get_device_name(torch.device(device))
+    info["streaming"] = True
+    return model, root, config, types, info
+
+
 def _tree_revision(checkpoint: Path):
     tree_dir = checkpoint / ".cache/huggingface/trees"
     revisions = sorted(path.stem for path in tree_dir.glob("*.json"))
@@ -365,9 +408,12 @@ def run(args) -> dict:
     checkpoint = args.checkpoint.resolve()
     prompts_path = args.prompts.resolve()
     prompts = _load_prompts(prompts_path)
-    text_model, root_config, text_config, layer_types, model_info = _load_text_model(
-        checkpoint, args.device, load_weights=not args.check_only
-    )
+    if args.stream and not args.check_only:
+        text_model, root_config, text_config, layer_types, model_info = load_streaming_text_model(
+            checkpoint, args.device, args.layers)
+    else:
+        text_model, root_config, text_config, layer_types, model_info = _load_text_model(
+            checkpoint, args.device, load_weights=not args.check_only, layer_count=args.layers)
     manifest = {
         "schema": MANIFEST_SCHEMA,
         "artifact_schema": ARTIFACT_SCHEMA,
@@ -385,7 +431,8 @@ def run(args) -> dict:
         "prompts_sha256": sha256_file(prompts_path),
         "input_construction": "BOS once; cycle prompts.json chunks encoded without special tokens; append EOS between chunks",
         "token_lengths": list(args.token_lengths),
-        "layer_count": LAYER_COUNT,
+        "layer_count": args.layers,
+        "streaming": bool(args.stream),
         "layer_types": layer_types,
         "hidden_size": model_info["hidden_size"],
         "num_experts": model_info["num_experts"],
@@ -464,9 +511,13 @@ def parse_args(argv=None):
     parser.add_argument("--prompts", type=Path, default=DEFAULT_PROMPTS)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--layers", type=int, choices=(4,48), default=4)
+    parser.add_argument("--stream", action="store_true", help="materialize one HF decoder layer at a time")
     parser.add_argument("--token-lengths", type=parse_token_lengths, default=DEFAULT_TOKEN_LENGTHS)
     parser.add_argument("--check-only", action="store_true", help="validate config and four-layer tensor mapping without loading weights")
     args = parser.parse_args(argv)
+    if args.layers == 48 and not args.stream and not args.check_only:
+        parser.error("48-layer reference requires --stream")
     if not args.check_only and args.output_dir is None:
         parser.error("--output-dir is required unless --check-only is set")
     return args

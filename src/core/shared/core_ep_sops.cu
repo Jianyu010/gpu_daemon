@@ -181,6 +181,9 @@ __device__ bool CoreEpDispatchScatterBody(tapid::TileCtx& ctx)
         route.batch_id = row;
         route.dest = BlockRef{ctx.device_id, POOL_WORK, 0u, 0u, 0u};
         route.expert_id = expert;
+        // Carry the original router slot ordinal through dispatch/return so the
+        // combine can reduce contributions in a fixed slot order (determinism).
+        route.kv_loc = slot;
         if (!ctx.emit_row_to(ctx.out_ref_for_device(dest), row, dst_row, route,
                              (uint16_t)slot_count)) atomicExch(&bad, 1u);
     }
@@ -263,10 +266,15 @@ __device__ bool CoreEpWeightedAccumulateBody(tapid::TileCtx& ctx)
         const uint32_t row = ctx.row_beg + k / nc;
         const uint32_t col = ctx.col_beg + k % nc;
         const DestRoute route = ctx.route(0u, row);
-        if (route.batch_id >= (uint64_t)N_ROWS_BUFFER) return false;
+        // batch_id already encodes the stable per-token per-slot sink row
+        // (PlaceArrivalRows computes dest * slot_count + slot_ordinal). Write
+        // each weighted contribution to its own slot row — no FP32 atomicAdd
+        // reduction, so arrival order cannot change the result.
+        if (ctx.N == 0u || route.batch_id >=
+            ((uint64_t)N_ROWS_BUFFER * ctx.out_stride) / ctx.N) return false;
         const float contribution = input[(uint64_t)row * ctx.in_stride + col] *
                                   input[(uint64_t)row * ctx.in_stride + ctx.N];
-        atomicAdd(&output[route.batch_id * ctx.out_stride + col], contribution);
+        output[route.batch_id * ctx.N + col] = contribution;
     }
     return true;
 }
@@ -289,8 +297,18 @@ __device__ bool CoreEpEmitBody(tapid::TileCtx& ctx)
         if (route.kv_loc != 1u) continue;
         if (route.batch_id >= (uint64_t)N_ROWS_BUFFER) return false;
         const uint32_t dest = (uint32_t)route.batch_id;
-        output[(uint64_t)dest * ctx.out_stride + col] =
-            input[(uint64_t)row * ctx.in_stride + col];
+        // Reduce the token's slot rows in ascending slot order: the declared
+        // expected count (the travelling ContribCount.expected) is the slot
+        // count, so the summation order is fixed and repeatable.
+        const uint32_t R = ctx.contrib_expected(0u, row);
+        if (R == 0u || R > tapid::ep::kExpertBucketCount) return false;
+        if (((uint64_t)row + 1u) * R * ctx.N >
+            (uint64_t)N_ROWS_BUFFER * ctx.in_stride) return false;
+        float acc = 0.0f;
+        for (uint32_t s = 0u; s < R; ++s) {
+            acc += input[((uint64_t)row * R + s) * ctx.N + col];
+        }
+        output[(uint64_t)dest * ctx.out_stride + col] = acc;
         if (col == 0u) {
             ctx.token_out_[dest] = ctx.token_in_[0][row];
             ctx.set_route(dest, DestRoute{});

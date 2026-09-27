@@ -353,6 +353,27 @@ class Session:
         self._bound_keepalive.extend(keepalive)
         return self
 
+    def clear_expert_weights(self, logical_id: int, timeout_ms: int = 5000) -> "Session":
+        """Clear one device's expert table and its router-map column.
+
+        For a redeploy where a device transitions to owning no experts (e.g. an
+        F-only rank after a {dev0} -> EP2 -> AFD reload): binding an empty table
+        drops the stale borrowed expert pointers and republishes an empty
+        placement column, so the device is never fed experts it no longer holds.
+        As with binding, callers must finish fetching all outstanding requests
+        before clearing/redeploying. Borrowed tensors remain alive until close.
+        """
+        self._require_open()
+        if not isinstance(logical_id, int) or not 0 <= logical_id < len(self.gpu_ids):
+            raise TapidError(f"clear_expert_weights logical_id out of range: {logical_id}")
+        if not hasattr(self._lib, "tapid_clear_expert_weights"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_clear_expert_weights; rebuild the shim"
+            )
+        self._check(self._lib.tapid_clear_expert_weights(
+            self._handle, logical_id, timeout_ms))
+        return self
+
     @property
     def expert_pool_bound(self) -> bool:
         self._require_open()
@@ -476,6 +497,8 @@ class Session:
             bindings = expert_bundles.get(logical_id)
             if bindings:
                 self.bind_expert_weights(logical_id, bindings, timeout_ms=timeout_ms)
+            elif logical_id in expert_bundles:
+                self.clear_expert_weights(logical_id, timeout_ms=timeout_ms)
         if not self._launched:
             self.launch()
         payload = pipeline.payload() if hasattr(pipeline, "payload") else pipeline

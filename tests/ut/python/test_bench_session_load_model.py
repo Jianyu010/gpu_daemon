@@ -115,3 +115,13 @@ def test_load_model_does_not_relaunch_an_already_launched_session():
         lambda payload, deployment, timeout_ms: events.append("install"))
     session.load_model(_Pipeline(), lambda dep: ["w"], timeout_ms=42)
     assert events == ["bind", "install"]
+
+
+def test_load_model_explicit_empty_expert_bundle_clears_before_install():
+    session, dense, experts, loaded = _session_probe_with_experts()
+    events = []
+    session.clear_expert_weights = lambda dev, timeout_ms: events.append(("clear", dev))
+    session.load_program = lambda *args, **kwargs: events.append(("install",))
+    session.load_model(_Pipeline(), lambda _: LoadedModel(experts={0: []}), timeout_ms=7)
+    assert events == [("clear", 0), ("install",)]
+    assert not experts

@@ -165,6 +165,16 @@ public:
                            std::chrono::milliseconds timeout =
                                std::chrono::milliseconds(5000));
 
+    // Issue #188: clear one device's expert table AND its ExpertRouterMap column
+    // by binding an all-UNBOUND table. The safe, empty-table clearing door for a
+    // redeploy where a device transitions to owning no experts (e.g. an F-only
+    // rank after a {dev0} -> EP2 -> AFD reload). Reuses the BindExpertWeights
+    // admission-quiesced window; callers must drain issued work first. Returns false on bad args /
+    // unknown device / drain timeout.
+    bool ClearExpertWeights(int logical_id,
+                            std::chrono::milliseconds timeout =
+                                std::chrono::milliseconds(5000));
+
     // Activate self-test mode: generates synthetic SubmitToken calls with
     // TEST_INPUT_VALUE data and auto-incrementing request_ids. Op-agnostic: the
     // caller installs the program or pipeline to run first. Returns false (and
@@ -313,7 +323,11 @@ private:
     // devices' columns are preserved. Call only after a successful table bind.
     void PublishExpertPlacement(int logical_id, const ExpertWeightTable& table);
 
-    // Route data to shortest-queue eligible device. Called by DataFeeder thread.
+    // Route data to ONE eligible device (TP broadcasts to the whole group).
+    // Consumes the FeedTargets policy: an active mixer group (EP/DP/AFD) is the
+    // candidate set — never an F-only expert rank — and SelectMixerOrigin narrows
+    // it to a single origin by shortest queue with a round-robin tie-break.
+    // Called by the DataFeeder thread.
     void RouteToDevice(uint64_t request_id, const void* data,
                        size_t n_elements, DType dtype, uint32_t rows,
                        uint32_t cols, uint32_t expert_hint);
@@ -333,6 +347,9 @@ private:
     tapid::ps::ParallelPlan      plan_{tapid::ps::MakeDefaultPlan()};
     mutable std::mutex           plan_mu_;
     uint64_t                     next_feed_seq_{0};   // feeder-thread owned (#187 I3)
+    // Round-robin cursor for the single-origin EP/DP/AFD pick (issue #188).
+    // Feeder-thread owned; only advanced after SelectMixerOrigin names an origin.
+    uint32_t                     feed_origin_cursor_{0};
 
     ExpertRouterMap*             h_router_map_{nullptr};
     cudaStream_t                 memcpy_streams_[MAX_DEVICES]{};

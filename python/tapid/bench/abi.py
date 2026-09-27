@@ -310,6 +310,12 @@ def _declare(lib: ctypes.CDLL) -> None:
     ]
     lib.tapid_bind_weights_from_host_v2.restype = ctypes.c_int
 
+    if hasattr(lib, "tapid_clear_expert_weights"):
+        lib.tapid_clear_expert_weights.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32,
+        ]
+        lib.tapid_clear_expert_weights.restype = ctypes.c_int
+
     lib.tapid_set_program.argtypes = [
         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32,
     ]
