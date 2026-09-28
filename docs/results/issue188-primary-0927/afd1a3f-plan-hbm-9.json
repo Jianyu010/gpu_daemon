@@ -1,0 +1,1195 @@
+{
+  "schema": "ep188.afd1a3f.expert_rank_hbm_probe.v1",
+  "checkpoint_index_sha256": "c77116075a29fc3472512618b981645c84752348c350e34a87ca87d7bf6d2ba7",
+  "lib_sha256": "16ad2fd96ce4470dd2583b9d644dbe04fb1294231a4f57c0a6709848a264e023",
+  "gpus": [
+    0,
+    1,
+    2,
+    3
+  ],
+  "expert_logical_id": 1,
+  "expert_range": [
+    0,
+    86
+  ],
+  "next_layer_guard_mib": 1720,
+  "work_slabs": 9,
+  "min_free_mib": 8192,
+  "snapshots": [
+    {
+      "label": "before_session",
+      "monotonic_seconds": 4620353.223647744,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 142637.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 142637.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 142637.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 142637.938,
+          "total": 143166.812
+        }
+      }
+    },
+    {
+      "label": "after_session_launch",
+      "monotonic_seconds": 4620356.237649778,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94009.938,
+          "total": 143166.812
+        }
+      }
+    },
+    {
+      "label": "after_program_install",
+      "monotonic_seconds": 4620356.452506006,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94009.938,
+          "total": 143166.812
+        }
+      }
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620360.087354455,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 92277.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94009.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 0
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620363.669588459,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 90557.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94009.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 1
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620367.535542134,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 88837.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94009.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 2
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620371.292284782,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 87117.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94009.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 3
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620374.865113157,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 85397.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94009.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 4
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620378.396581976,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 83677.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94009.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 5
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620381.826567045,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 81957.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94009.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 6
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620385.403555798,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 80237.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94009.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94009.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 7
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620388.986210713,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 78515.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 8
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620392.638341765,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 76795.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 9
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620396.471115269,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 75075.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 10
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620400.298013862,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 73355.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 11
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620403.856179432,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 71635.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 12
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620407.401110532,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 69915.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 13
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620410.242229242,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 68195.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 14
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620413.771937274,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 66475.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 15
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620417.312123355,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 64755.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 16
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620420.892705855,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 63035.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 17
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620424.495265514,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 61315.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 18
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620428.338667796,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 59595.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 19
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620432.511229381,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 57875.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 20
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620437.225424623,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 56155.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 21
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620440.841391345,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 54435.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 22
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620444.458323834,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 52715.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 23
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620447.92159513,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 50995.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 24
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620450.823483185,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 49275.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 25
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620454.407381239,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 47555.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 26
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620458.128099937,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 45835.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 27
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620461.871261437,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 44115.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 28
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620465.386998652,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 42395.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 29
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620468.375570513,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 40675.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 30
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620471.766277997,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 38955.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 31
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620475.331520526,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 37235.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 32
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620479.368455862,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 35515.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 33
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620482.992122242,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 33795.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 34
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620486.824196319,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 32075.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 35
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620490.656713683,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 30355.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 36
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620494.72138393,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 28635.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 37
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620498.141983418,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 26915.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 38
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620502.130450584,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 25195.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 39
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620505.232875499,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 23475.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 40
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620508.964111254,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 21755.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 41
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620512.493075302,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 20035.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 42
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620516.292793872,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 18315.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 43
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620520.756157811,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 16595.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 44
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620524.561125178,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 14875.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 45
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620528.362751458,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 13155.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 46
+    },
+    {
+      "label": "after_layer",
+      "monotonic_seconds": 4620532.169556014,
+      "gpu_free_total_mib": {
+        "0": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "1": {
+          "free": 11435.938,
+          "total": 143166.812
+        },
+        "2": {
+          "free": 94007.938,
+          "total": 143166.812
+        },
+        "3": {
+          "free": 94007.938,
+          "total": 143166.812
+        }
+      },
+      "layer": 47
+    }
+  ],
+  "retained_binding_count": 4128,
+  "expert_table_bound": false,
+  "program_installed": true,
+  "status": "weights_retained_with_reserve"
+}

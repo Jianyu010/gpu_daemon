@@ -212,6 +212,19 @@ measured nine-slab configuration, and its acceptance runner was not launched.
 The next four-card candidate is one mixer plus three expert ranks; that
 placement needs its own measured preflight before acceptance.
 
+The 1A+3F preflight then ran on the rebuilt 8192-slot library
+`16ad2fd9…` from source `84fac5c`, again through queued four-GPU `gpu run`
+(`afd1a3f-plan-hbm-9.json`, exit 0). It first installed the actual full48
+program with nine work slabs and masks `ep_group=0b1110`,
+`mixer_group=0b0001`, settling the plan-pool admission question. It retained
+all 48 layers × 86 routed experts on the largest expert rank: 4,128 borrowed
+binding pairs. Free HBM declined from 94,009.938 MiB after launch/program to
+11,435.938 MiB after layer 47, which is 3,243.938 MiB above the probe's
+8,192 MiB reserve floor. The probe did not bind the full table or execute
+requests; a full48 1A+3F inference/golden run is queued separately. This
+preflight supports trying that topology but is not an accuracy or
+determinism pass.
+
 ## Full48/1024 prefix isolation
 
 The complete EP4 output is bitwise identical across 12 runs but misses the
