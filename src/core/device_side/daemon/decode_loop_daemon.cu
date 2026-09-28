@@ -85,12 +85,17 @@ __device__ bool DecodeFeedSlot(uint32_t slot, uint32_t token, uint32_t pos)
     if (ctl == nullptr || d_config.program == nullptr) return false;
 
     // 1. Claim a clean terminal-input block (host-feeder handoff; see the
-    //    claim-concurrency note in the file comment).
+    //    claim-concurrency note in the file comment). SubstrateTryClaimStatus
+    //    is the canonical claim: on POOL_TERMINAL it does the load/store
+    //    handoff with the mirror-first rule; the B_CLEANED→B_FILLING pair is
+    //    this daemon's disjoint slice of the status space.
     DataBlock* blk = nullptr;
-    if (!TryClaimCleanBlock(d_config.term_in, d_config.term_in_size,
-                            B_FILLING, &blk)) {
-        return false;   // pool momentarily dry — retry next poll
+    for (size_t i = 0; i < d_config.term_in_size && blk == nullptr; i++) {
+        DataBlock* cand = d_config.term_in[i];
+        if (cand == nullptr) continue;
+        if (SubstrateTryClaimStatus(cand, B_CLEANED, B_FILLING)) blk = cand;
     }
+    if (blk == nullptr) return false;   // pool momentarily dry — retry next poll
 
     // 2. Gather the embedding row (F32 feed contract; the table is BF16).
     //    ResolveWeight tolerates an unbound embed table with a zeroed desc —
