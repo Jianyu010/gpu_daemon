@@ -1,0 +1,52 @@
+[
+  {
+    "actual_rms_inv": 9.524412155151367,
+    "captured_actual_carrier_gap": -1.5638890087377177e-06,
+    "captured_fitted_rms_inv": 9.52441406555935,
+    "captured_isolated_carrier_gap": 4.293019394419062e-06,
+    "captured_minus_cpu_norm_rms": 1.7141781998562147e-07,
+    "captured_minus_scalar_fit_rms": 2.9089948520624812e-08,
+    "cpu_actual_h1_gap": -1.5772992860152435e-06,
+    "cpu_actual_to_captured_gap_shift": 1.341027727752575e-08,
+    "cpu_golden_h1_gap": 3.965484959622678e-06,
+    "cpu_isolated_h1_gap": 4.304650291553358e-06,
+    "expert_pair_expected_actual": [
+      21,
+      249
+    ],
+    "golden_rms_inv": 9.524418830871582,
+    "golden_to_actual_h1_gap_shift": -5.542784245637922e-06,
+    "h1_actual_minus_golden_rms": 3.701556967332297e-07,
+    "h1_isolated_minus_golden_rms": 6.623357105816168e-08,
+    "hf_router_logit_gap": 4.291534423828125e-06,
+    "hf_to_cpu_golden_gap_shift": -3.260494642054468e-07,
+    "input_change_fixed_norm_gap_shift": -5.542785349981493e-06,
+    "norm_scalar_change_gap_shift": 1.1055389621788725e-12,
+    "row": 147
+  },
+  {
+    "actual_rms_inv": 14.875975608825684,
+    "captured_actual_carrier_gap": -7.3846486464135275e-06,
+    "captured_fitted_rms_inv": 14.87597367478769,
+    "captured_isolated_carrier_gap": 1.8038272995957172e-05,
+    "captured_minus_cpu_norm_rms": 8.535511673473257e-08,
+    "captured_minus_scalar_fit_rms": 2.273480255724336e-08,
+    "cpu_actual_h1_gap": -7.44216143694354e-06,
+    "cpu_actual_to_captured_gap_shift": 5.7512790530012126e-08,
+    "cpu_golden_h1_gap": 1.797883365090014e-05,
+    "cpu_isolated_h1_gap": 1.7997482299497713e-05,
+    "expert_pair_expected_actual": [
+      231,
+      205
+    ],
+    "golden_rms_inv": 14.875953674316406,
+    "golden_to_actual_h1_gap_shift": -2.542099508784368e-05,
+    "h1_actual_minus_golden_rms": 5.659547658249495e-07,
+    "h1_isolated_minus_golden_rms": 7.649259538485413e-08,
+    "hf_router_logit_gap": 1.71661376953125e-05,
+    "hf_to_cpu_golden_gap_shift": 8.12695955587639e-07,
+    "input_change_fixed_norm_gap_shift": -2.542098411400067e-05,
+    "norm_scalar_change_gap_shift": -1.0973408626475387e-11,
+    "row": 890
+  }
+]

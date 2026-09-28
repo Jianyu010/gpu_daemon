@@ -198,6 +198,17 @@ observed RMS 0.003836738, residual RMS 3.8e-7. This is strong evidence for a
 single routing change. The actual-carrier capture confirms the selected ID.
 The standalone router agrees with HF on the exact HF input.
 
+A CPU replay using the checkpoint's widened BF16 router weights and the
+captured layer-34 mixer residual decomposed the logit-gap reversal
+(`layer34-cpu-decompose.json`). For row 147, replacing the golden mixer
+residual with the actual one shifts the expert-21-minus-249 gap by
+-5.5428e-6; the RMSNorm scalar change contributes only +1.1e-12 and the
+remaining CPU-versus-captured carrier gap is +1.34e-8. Row 890 shows the
+same pattern: a -2.5421e-5 shift from the mixer residual, versus -1.1e-11
+from the RMSNorm scalar. I reran this CPU probe with GPUs hidden and reproduced
+both records. This localizes the route flips to the layer-34 mixer input,
+without yet identifying which earlier operation accumulated the drift.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This
