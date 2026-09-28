@@ -120,7 +120,11 @@ which is a scheduling change deliberately **out of scope** for this narrow admis
 
 ## 6. Gates
 
-(TBD.)
+`scripts/run_gates.sh --arch sm_89 --build-only`: **build ok (2m51s, 15 targets)** — every gate
+binary links against the fix with no compile errors. CPU-only checks already pass
+(`parallel-strategies-test` 42 passed, `result-store-test` 3 passed). The full 20-gate run needs
+4 GPUs (`sop_test` Gates B/C/D) and is **queued** behind two 4-GPU reservations on a busy box;
+result to be appended when the run lands.
 
 ## Artifacts (gpu_node)
 
@@ -137,3 +141,5 @@ which is a scheduling change deliberately **out of scope** for this narrow admis
 | 2026-09-28 | discriminating runs (Task 1) | `d93c17b` | `run_discriminate.sh` 7 arms rc=0; cap follows owner (owner=0 → rank 0 capped), VERIFY off unchanged; host-feed trace shows all 16 B_READY both ranks |
 | 2026-09-28 | fix (Task 3) | `01e7995` | `FetchEagerEntry` + eager call in `FetchHighestPcReady`; build BUILD_RC=0 |
 | 2026-09-28 | RED regression (Task 3) | `a305f9f` | `scripts/benchmark/tp2_admit_regression.py` (profile K=16, asserts both ranks admit < 2000 ms) |
+| 2026-09-28 | RED/GREEN + re-measure (Task 4) | `d93294f` | `run_remeasure.sh` rc=0; regression PASS (max admit0_ms rank0 6.8 / rank1 6.7); correct on all waves; tok/s unchanged (§5) — admission flat but barrier-limited |
+| 2026-09-28 | gates (Task 5) | `d93294f` | `run_gates.sh --build-only` build ok (15 targets); CPU tests pass; 4-GPU run queued (busy box) |
