@@ -425,6 +425,32 @@ worker descriptors, `ResolveWeight` results — can be computed then and cached 
 keyed by (pc, rows, program epoch); the issue path uses the cache on a key hit and the current code on a miss.
 Prediction: ≥ 30 µs off each of 129 boundaries (≈ 4 ms per T=1 request); refuted if T=1 improves < 2 ms.
 
+### H6 verdict — REFUTED as specified (small real gain; branch `claude/sb-plan-memo`, not PR'd)
+
+hp-laptop `sb-planmemo` implemented a device-global one-entry-per-pc `IssuePlanMemo` (key pc, rows, cols, program
+version, weight desc_epoch; caches SOP/tiling resolution, stage extents/tiles/shapes, DenseWeight `ResolveWeight`
+results). Doc `docs/results/2026-09-29-sb-plan-memo.md`, evidence `/data/ljy/sb-planmemo/`. Correctness VERIFIED:
+every output bit-identical; full 4-GPU gates on `7f0d720` ALL PASS 20/20.
+
+- Its A/B (interleaved-T `sb_bench`) showed no gain (T=1 +1.1%). VERIFIED cause (counters, `diag-k1.log`):
+  hits 0 / misses 2580 — round-robin T makes a single entry per pc thrash; K=4 hits 46% but off the critical path.
+- My warm single-T A/B (`/data/ljy/sb/h6warm/`, T=1 only, 15 repeats, arms ×3 interleaved, hits 2967 / misses 258
+  per process, all bit-identical): memo 65.40 / 64.94 / 64.85 ms vs H5b 66.88 / 66.94 / 67.01 ms → **−1.9 ms
+  (−2.8%) ≈ 15 µs per SOP**, below the pre-stated 2 ms bar and half the ≥ 30 µs/SOP prediction. The hit path
+  copies a ~700 B entry with thread 0 alone and the remaining 100+ µs per boundary (claims, binds, graph
+  publish, stamps, CleanupTail) is untouched.
+- Not pursued further: a multi-way, warp-parallel memo might reach ~3 ms (≈ 4%) for a core-scheduler change.
+
+### Line 3 recommendation (for the owner, not implemented)
+
+The boundary is ~190 µs of SERIAL single-CTA work that runs strictly after the predecessor's last job, while the
+issuer sits idle for the whole predecessor body (≈ 427 µs per SOP at T=1). Shaving individual blocks buys a few
+µs each (H6: 15 µs). Hiding the boundary needs the successor to be issued BEFORE the predecessor finishes —
+its jobs gated on the predecessor's completion (a cross-SOP dependency, the "SOP = device boundary" /
+ahead-of-time graph direction), with CleanupTail's publish becoming the release of already-stamped jobs. Upper
+bound at T=1: ≈ 129 × (122 + 17.5) µs ≈ 18 ms of the current 67 ms (≈ 27%). That is an architectural change to
+issue/park ownership and needs an owner decision before any code.
+
 ### hp-laptop jobs (planned; none dispatched before the H1 verdict)
 
 | job | branch / worktree | what | when |
@@ -433,7 +459,7 @@ Prediction: ≥ 30 µs off each of 129 boundaries (≈ 4 ms per T=1 request); re
 | `sb-issmark` | `claude/sb-issuer-marks` from `ec79e28`, `~/wt/sb-issmark`, gpu_node `/data/ljy/worktrees/sb-issmark`, evidence `/data/ljy/sb-issmark/` | line 3 measurement: IssuerMark trace checkpoints across one JobIssuer iteration + CleanupTail, T=1/T=4 profile + production, per-checkpoint cost table (no fixes) | done 03:45 (`SB_ISSMARK_END`) |
 | `sb-accept` | same branch | the acceptance chain for any candidate: interleaved `sb_bench` dev vs candidate (one `gpu run --gpus 1`), strict G1.0, full 4-GPU `run_gates.sh` | per candidate |
 
-| `sb-planmemo` | `claude/sb-plan-memo` from `ea7f0c1`, `~/wt/sb-planmemo`, gpu_node `/data/ljy/worktrees/sb-planmemo`, evidence `/data/ljy/sb-planmemo/` | H6 implementation: per-pc issue-plan memo (SOP/tiling lookup, stage extents/tiles/shapes, worker descs, resolved weights), A/B vs H5b, gates | dispatched 2026-09-29 03:49 |
+| `sb-planmemo` | `claude/sb-plan-memo` from `ea7f0c1`, `~/wt/sb-planmemo`, gpu_node `/data/ljy/worktrees/sb-planmemo`, evidence `/data/ljy/sb-planmemo/` | H6 implementation: per-pc issue-plan memo (SOP/tiling lookup, stage extents/tiles/shapes, worker descs, resolved weights), A/B vs H5b, gates | done 05:05 (`SB_PLANMEMO_END`) |
 
 ## 进度记录
 
@@ -468,3 +494,5 @@ Prediction: ≥ 30 µs off each of 129 boundaries (≈ 4 ms per T=1 request); re
 | 2026-09-29 | H5c refuted (T=1 +4%), reverted | `2693dd9` | `/data/ljy/sb/h5c/` |
 | 2026-09-29 | dispatched hp-laptop `sb-planmemo` (H6) | `ea7f0c1` base | `~/oc-tasks/sb-planmemo/` |
 | 2026-09-29 | H5b long A/B (T=4 +0.6% vs #196, T=16 −14.2%) + gates 20/20 → stacked PR | `e0c5c05` | `/data/ljy/sb/h5b_long/`, `/data/ljy/sb/gates5/` |
+| 2026-09-29 | sb-planmemo done: bit-identical, gates 20/20, no gain in interleaved A/B (thrash) | `45017f8` (claude/sb-plan-memo) | `/data/ljy/sb-planmemo/` |
+| 2026-09-29 | H6 warm single-T A/B: −1.9 ms at T=1 (< 2 ms bar) → refuted as specified | `7f0d720` | `/data/ljy/sb/h6warm/` |
