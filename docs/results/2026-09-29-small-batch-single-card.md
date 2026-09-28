@@ -231,6 +231,38 @@ measure consumer cycles/k directly. If it cannot get below ~8 cycles/k (≈ 70 �
 bit-identical staged line is capped at ≈ 2–3× per stage and a k-split GEMV (deterministic, but a
 numeric change needing owner approval) becomes the next question.
 
+#### Probes v4–v7 — where a bit-identical staged GEMV can go (`/data/ljy/sb/probe{3,4,5,6}/`)
+
+stream_probe, rows=1, K=17408 (down), µs per CTA-job, 1 CTA (107 CTAs identical per CTA):
+
+| scheme | C=48 | C=96 | C=128 |
+|---|---:|---:|---:|
+| production thin (register chain) | 410 | 413 | 416 |
+| consumer ALONE from smem (v4, float4 X, pointer-stepped W) | **41** | 41 | 41 |
+| cp.async copy ALONE, 8 warps (ring8nc best kb) | 101 | 196 | 222 |
+| v4 warp-specialised, 4 consumer + 4 producer warps | 159 | 264 | 334 |
+| v7 same + `__nanosleep` in mbarrier waits (32/128/512 ns) | 154–157 | — | — |
+| **v7, 2 consumer + 6 producer warps, kb 128, 3 slots** | **110** | — | — |
+| per-row TMA bulk (sm_90) | 494 | 494 | 509 |
+| 2D TMA tensor-map box (sm_90), best (kb 256, 3 slots) | 138 | 138 | 140 |
+
+- VERIFIED: the k-ordered chain is not the cap — a tight consumer runs K=17408 in 41 µs
+  (≈ 4.7 cycles/k, the FMA-latency floor).
+- VERIFIED: the copy side is. cp.async issue rate scales with the number of issuing warps; spinning
+  or sleeping waits do not matter. With 6 producer warps the combined kernel runs at the copy-only
+  rate (110 vs 101 µs) — 3.2× the production 352 µs per down job.
+- REFUTED for this layout: TMA. 2D boxes cost ≈ 7 ns per box ROW whatever the width, so
+  [K × N] slabs 48–128 columns wide are row-bound (≈ 138 µs); only a K-major weight copy would
+  make rows wide. The sm_90 build gives nothing by itself here (thin/ring numbers equal on sm_89
+  and sm_90 builds).
+
+#### v5 (production) — warp-specialised staged thin GEMM
+
+`ThinStagedGemm` rewritten: warps 0–1 consume (thread t owns columns t, t+64, t+128, t+192 of the
+job, every row ≤ 4 and every weight — one accumulator each, k order unchanged), warps 2–7
+produce (16-B cp.async + `cp.async.mbarrier.arrive.noinc` on a per-slot `full` mbarrier; consumers
+release slots through `empty`). Ring: largest kb in [16, 256] with ≥ 3 slots inside 48 KB.
+
 ### hp-laptop jobs (planned; none dispatched before the H1 verdict)
 
 | job | branch / worktree | what | when |
@@ -252,3 +284,4 @@ numeric change needing owner approval) becomes the next question.
 | 2026-09-29 | H2 v2 op_body_bench — refuted; E2E cancelled | `d2501a8` | `/data/ljy/sb/obb/h2v2-*.log` |
 | 2026-09-29 | stream_probe: ring rate depth-independent, lock-step consumer halves it | `stream_probe.cu` commit | `/data/ljy/sb/probe/` |
 | 2026-09-29 | v3 warp-specialised probe — refuted (consumer chain bound) | stream_probe v3 commit | `/data/ljy/sb/probe2/` |
+| 2026-09-29 | probes v4–v7 (consumer floor, TMA, producer warps) | stream_probe commits `…`→v7 | `/data/ljy/sb/probe{3,4,5,6}/` |
