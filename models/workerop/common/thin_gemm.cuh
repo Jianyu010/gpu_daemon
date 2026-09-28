@@ -249,7 +249,10 @@ __device__ __forceinline__ bool ThinGemmColumnTagged(
 
 constexpr uint32_t kThinStagedMaxRows = 4u;
 constexpr uint32_t kThinStagedConsumerThreads = 64u;
-constexpr uint32_t kThinStagedColsPerThread = 4u;
+// One column per consumer thread: per-job time grows with columns per consumer
+// thread (op_body_bench v5b: down 1x48 155 us, 1x120 353 us, 1x256 949 us vs
+// thin 352 us), so the staged path only pays for jobs <= 64 columns wide.
+constexpr uint32_t kThinStagedColsPerThread = 1u;
 constexpr uint32_t kThinStagedMaxCols =
     kThinStagedConsumerThreads * kThinStagedColsPerThread;       // 256
 constexpr uint32_t kThinStagedHeaderBytes = 256u;                 // mbarriers
