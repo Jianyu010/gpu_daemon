@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Transformers BF16 eager prefill for Qwen3.6-27B (Qwen3_5 VL checkpoint).
+"""Transformers eager prefill for Qwen3.6-27B (Qwen3_5 VL checkpoint).
 
 Mirrors the protocol of ``transformers_prefill_timing.py`` (load once, warmup,
 then timed ``text_decoder(input_ids, use_cache=False)`` forwards) but with two
 adjustments:
 
-* ``dtype`` is bfloat16 (isolating the dtype effect vs the existing FP32
-  numbers);
 * the loader is ``AutoModelForImageTextToText`` so the multimodal-wrapped
   checkpoint (``Qwen3_5ForConditionalGeneration``, keys ``model.language_model.*``)
   is loaded correctly.  ``AutoModelForCausalLM`` resolves this checkpoint to the
   text-only ``Qwen3_5ForCausalLM`` whose weight prefix does not match.
+* ``--dtype`` selects the weight/compute dtype (default ``bfloat16``); ``fp32``
+  yields a clean same-checkpoint counterpart for the dtype-effect comparison.
 
 It also computes the greedy first token for the 4-token prompt (``[23066]*4``)
 and writes it to ``--first-token-output`` so vLLM can compare.
@@ -113,7 +113,10 @@ def run(args):
     index_path = checkpoint / "model.safetensors.index.json"
     if not index_path.is_file():
         raise FileNotFoundError(f"checkpoint index is missing: {index_path}")
-    dtype = torch.bfloat16
+    dtype = torch.bfloat16 if args.dtype == "bf16" else torch.float32
+    if args.no_tf32:
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
 
     load_started = time.monotonic()
     model, loaded_by = load_model(checkpoint, dtype)
@@ -155,7 +158,8 @@ def run(args):
                 "metadata": {
                     "checkpoint": str(checkpoint),
                     "index_sha256": _sha256(index_path),
-                    "dtype": "bfloat16",
+                    "dtype": args.dtype,
+                    "no_tf32": args.no_tf32,
                     "loader": loaded_by,
                     "repeat": rep,
                     "warmups": args.warmups,
@@ -194,7 +198,8 @@ def run(args):
         by_tokens.setdefault(r["tokens"], []).append(r["wall_seconds"])
     summary = {
         "loader": loaded_by,
-        "dtype": "bfloat16",
+        "dtype": args.dtype,
+        "no_tf32": args.no_tf32,
         "model_load_seconds": model_load_seconds,
         "warmups": args.warmups,
         "repeats": args.repeats,
@@ -212,6 +217,8 @@ def parse_args(argv=None):
     parser.add_argument("--tokens", type=int, nargs="+", default=[4, 32, 64, 1024])
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--dtype", choices=("bf16", "fp32"), default="bf16")
+    parser.add_argument("--no-tf32", action="store_true")
     parser.add_argument("--first-token-output", type=Path, default=None)
     args = parser.parse_args(argv)
     if any(t <= 0 for t in args.tokens):
