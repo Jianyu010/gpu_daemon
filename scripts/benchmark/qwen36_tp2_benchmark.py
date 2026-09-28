@@ -241,18 +241,19 @@ def snapshot_gpu_memory(device_indices) -> dict[str, dict[str, float]]:
     return out
 
 
-def make_tp2_benchmark_deployment(deployment_type, owner: int, quota: int):
+def make_tp2_benchmark_deployment(deployment_type, owner: int, quota: int, flags: int = 1):
     """TP2 deployment whose in-flight quota admits `quota` concurrent requests.
 
     Unlike the first TP2 benchmark (quota=2 for every K), each K gets its own
     quota so a K-wave is K truly outstanding request IDs, not K queued behind a
-    smaller admission cap.
+    smaller admission cap. `flags` is the plan deployment flags; bit 0
+    (PLAN_VERIFY_REPLICAS) is set by default (the golden gate runs it on).
     """
     return deployment_type(
         tp_degree=2,
         tp_group=0b11,
         residual_owner=owner,
-        flags=1,
+        flags=flags,
         inflight_quota=quota,
     )
 

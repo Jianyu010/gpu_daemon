@@ -89,4 +89,18 @@ bool PublishPlanMailbox(const ParallelPlan& plan)
     return cudaMemcpyToSymbol(g_plan_mailbox, &n, sizeof(n)) == cudaSuccess;
 }
 
+uint64_t ReadNextFeedSeq()
+{
+    uint64_t v = 0u;
+    cudaMemcpyFromSymbol(&v, g_next_feed_seq, sizeof(v));
+    return v;
+}
+
+uint32_t ReadInflight()
+{
+    uint32_t v = 0u;
+    cudaMemcpyFromSymbol(&v, g_inflight, sizeof(v));
+    return v;
+}
+
 }  // namespace tapid::ps

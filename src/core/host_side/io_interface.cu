@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -23,6 +24,30 @@
 #include "core/host_side/device_agent.cuh"
 #include "core/host_side/host_scheduler.cuh"
 #include "core/host_side/result_store.cuh"
+
+// ---- env-gated host-feed tracing (issue #187 follow-up, tpsb-admit) -------
+// Off by default and zero-cost when off: a plain getenv() probe at trace sites
+// plus a precomputed steady-clock epoch. Enabled with TAPID_HOST_FEED_DEBUG=1
+// to timestamp, per device, the FeedToken enqueue, the free-term_in-slot claim,
+// and the B_READY publish. This is diagnostic logging for the TP2 admission-cap
+// investigation, not a supported runtime feature.
+namespace {
+bool HostFeedTraceEnabled()
+{
+    static const bool enabled = [] {
+        const char* e = std::getenv("TAPID_HOST_FEED_DEBUG");
+        return e != nullptr && e[0] != '\0' && e[0] != '0';
+    }();
+    return enabled;
+}
+
+double HostFeedTraceMs()
+{
+    static const auto epoch = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    return std::chrono::duration<double, std::milli>(now - epoch).count();
+}
+}  // namespace
 
 // ============================================================
 // DeviceAgent — input path
@@ -41,6 +66,13 @@ void DeviceAgent::FeedToken(uint64_t request_id, const void* h_data,
     const uint8_t* bytes = static_cast<const uint8_t*>(h_data);
     token_queue_.push({request_id, std::vector<uint8_t>(bytes, bytes + nbytes),
                        dtype, rows, cols, expert_hint, feed_seq});
+    if (HostFeedTraceEnabled()) {
+        std::fprintf(stderr,
+                     "[feed gpu%d] enqueue req=%llu feed_seq=%llu q=%zu t=%.3f\n",
+                     gpu_, (unsigned long long)request_id,
+                     (unsigned long long)feed_seq, token_queue_.size(),
+                     HostFeedTraceMs());
+    }
     token_queue_cv_.notify_one();
 }
 
@@ -187,6 +219,12 @@ void DeviceAgent::DrainTokenQueue()
                 BufferStatus expected = B_CLEANED;
                 if (ti->status.compare_exchange_strong(expected, B_FILLING,   // R7: CAS claim (was load+store)
                         cuda::memory_order_acq_rel, cuda::memory_order_relaxed)) {
+                    if (HostFeedTraceEnabled()) {
+                        std::fprintf(stderr,
+                                     "[feed gpu%d] free term_in slot=%d req=%llu feed_seq=%llu t=%.3f\n",
+                                     gpu_, i, (unsigned long long)req.request_id,
+                                     (unsigned long long)req.feed_seq, HostFeedTraceMs());
+                    }
                     // #164: no B_FILLING mirror write — the device has no reader
                     // for it; the only host term_in mirror that matters is the
                     // B_READY publish below (mirror first, authoritative last).
@@ -258,6 +296,12 @@ void DeviceAgent::DrainTokenQueue()
                     // never overwrite this publish once B_READY is host-visible.
                     BumpTerminalMirror(true, (uint32_t)i, B_READY);
                     ti->status.store(B_READY, cuda::memory_order_release);
+                    if (HostFeedTraceEnabled()) {
+                        std::fprintf(stderr,
+                                     "[feed gpu%d] publish B_READY slot=%d req=%llu feed_seq=%llu t=%.3f\n",
+                                     gpu_, i, (unsigned long long)req.request_id,
+                                     (unsigned long long)req.feed_seq, HostFeedTraceMs());
+                    }
                     found = true;
                     break;
                 }

@@ -12,6 +12,7 @@
 #include <memory>
 
 #include "core/shared/auxiliary.cuh"
+#include "core/shared/parallel_strategies.cuh"
 #include "core/device_side/daemon/coordinate_daemons.cuh"
 #include "core/host_side/device_agent.cuh"
 #include "core/host_side/graph_builder.cuh"
@@ -414,6 +415,10 @@ void DeviceAgent::DebugDump()
            (unsigned long long)health.heartbeat, health.stalled_sb_mask, health.stalled_list_id,
            health.worst_stall_ms, health.complete_sb_mask, health.leaked_slab_mask,
            health.contradictions);
+    // Issue #187 follow-up: admission counters (g_inflight / g_next_feed_seq).
+    printf("[dump gpu%d] admission g_inflight=%u g_next_feed_seq=%llu\n",
+           gpu_, tapid::ps::ReadInflight(),
+           (unsigned long long)tapid::ps::ReadNextFeedSeq());
 
     if (d_wsb_) {
         auto wsb = std::make_unique<char[]>(sizeof(WorkerStatusBoard));

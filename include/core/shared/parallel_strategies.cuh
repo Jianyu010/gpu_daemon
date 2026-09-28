@@ -445,6 +445,12 @@ __device__ inline void ResetEntryAdmission()
 // cudaSetDevice). Returns false on a CUDA error.
 bool PublishPlanMailbox(const ParallelPlan& plan);
 
+// Host: read back the current device's admission counters (diagnosis only).
+// These mirror the device globals g_next_feed_seq / g_inflight via
+// cudaMemcpyFromSymbol; call after cudaSetDevice to select the target device.
+uint64_t ReadNextFeedSeq();
+uint32_t ReadInflight();
+
 }  // namespace tapid::ps
 
 #endif  // PARALLEL_STRATEGIES_CUH

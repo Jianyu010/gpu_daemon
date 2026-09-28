@@ -139,7 +139,7 @@ def run(args):
     gpu_ids = [args.gpu0, args.gpu1] if args.tp2 else [args.gpu0]
     if args.tp2:
         weights_deployment = bench.make_tp2_benchmark_deployment(
-            Deployment, args.owner, args.quota)
+            Deployment, args.owner, args.quota, args.flags)
     else:
         weights_deployment = Deployment(tp_degree=1, inflight_quota=args.quota)
 
@@ -165,6 +165,7 @@ def run(args):
             "gpu_ids": gpu_ids,
             "owner": args.owner,
             "inflight_quota": args.quota,
+            "flags": args.flags,
             "work_slabs": work_slabs,
             "recv_ring_depth": recv_depth,
             "frontier_priority_policy": args.policy,
@@ -180,7 +181,7 @@ def run(args):
             "weight_storage_dtype": "bfloat16",
             "activation_dtype": "float32",
             "tp_degree": 2 if args.tp2 else 1,
-            "verify_replicas": True,
+            "verify_replicas": bool(args.flags & 1),
         },
         "waves": [],
         "completed": False,
@@ -283,6 +284,9 @@ def parse_args(argv=None):
     p.add_argument("--gpu0", type=int, default=0)
     p.add_argument("--gpu1", type=int, default=1)
     p.add_argument("--owner", type=int, choices=(0, 1), default=1)
+    p.add_argument("--flags", type=int, default=1,
+                   help="plan deployment flags (bit 0 = PLAN_VERIFY_REPLICAS; "
+                        "default 1 = replica verification on)")
     p.add_argument("--quota", type=int, default=None,
                    help="inflight_quota (default: K)")
     p.add_argument("--work-slabs", type=int, default=None,
