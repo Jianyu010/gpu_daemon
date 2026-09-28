@@ -22,6 +22,7 @@
 #include "tapid/runtime_tensor.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "fa_prefill_e2e.cuh"
+#include "core/kv_cache/kv_cache_mgr.cuh"
 
 namespace {
 
@@ -75,6 +76,126 @@ __device__ bool FullAttnPrefillMicroBody(tapid::TileCtx& ctx)
     const uint32_t warp = tid >> 5u;
     const uint32_t lane = tid & 31u;
     const float inv_sqrt_dk = rsqrtf((float)HD);
+
+    // ------------------------------------------------------------------
+    // Issue #190 §3.4: M==1 decode attention. One query row (absolute
+    // position P, from the TokenId sidecar) attends the whole history
+    // 0..P from the slot's FA region — stage 1 (QkNormRope) has already
+    // committed this step's K/V at pos P, and the stage barrier makes
+    // those writes visible here, so the input row's own K/V is not read.
+    //
+    // Split-K softmax: the 8 warps take keys by parity (p ≡ warp mod 8),
+    // each keeping an online-softmax partial (m, l, acc); a shared-memory
+    // merge rescales and sums the partials. Region rows past cap or an
+    // unconfigured slot fall through to the prefill path below.
+    // ------------------------------------------------------------------
+    const TokenId* dec_side = ctx.token_in_[0];
+    if (tile_h == 1u && ctx.src_row_n == 1u && dec_side != nullptr &&
+        HD == qwen27b::kHeadDim) {
+        const tapid::KvRegionDesc* reg = tapid::KvLookup(
+            (uint32_t)dec_side[row_beg].seq_id, ctx.layer_idx);
+        const uint32_t dec_pos = (uint32_t)dec_side[row_beg].pos;
+        if (reg != nullptr && dec_pos < reg->cap) {
+            const uint32_t pos = dec_pos;
+            const uint32_t n_keys = pos + 1u;   // keys 0..P inclusive
+
+            float q[kDimsPerLane] = {};
+            #pragma unroll
+            for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
+                const uint32_t d = lane + dd * 32u;
+                if (d < HD) {
+                    q[dd] = input[(uint64_t)row_beg * in_stride +
+                                  head_idx * HD + d];
+                }
+            }
+
+            const bool reg_is_bf16 = (reg->dtype == DType::BF16);
+            const uint64_t stride = reg->stride_elems;
+            const uint32_t k_col = kv_head * HD;                  // K [0, K_DIM)
+            const uint32_t v_col = (uint32_t)(stride / 2u) + kv_head * HD;
+
+            float m_w = -1e30f;
+            float s_w = 0.0f;
+            float acc_w[kDimsPerLane] = {};
+
+            for (uint32_t p = warp; p < n_keys; p += kWarps) {
+                float score = 0.0f;
+                #pragma unroll
+                for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
+                    const uint32_t d = lane + dd * 32u;
+                    if (d < HD) {
+                        const uint64_t idx = (uint64_t)p * stride + k_col + d;
+                        const float kv = reg_is_bf16
+                            ? __bfloat162float(((__nv_bfloat16*)reg->base)[idx])
+                            : ((const float*)reg->base)[idx];
+                        score += q[dd] * kv;
+                    }
+                }
+                #pragma unroll
+                for (uint32_t offset = 16u; offset != 0u; offset >>= 1u)
+                    score += __shfl_down_sync(0xffffffffu, score, offset);
+                score = __shfl_sync(0xffffffffu, score, 0) * inv_sqrt_dk;
+
+                const float new_max = score > m_w ? score : m_w;
+                const float old_scale = expf(m_w - new_max);
+                const float weight = expf(score - new_max);
+                s_w = s_w * old_scale + weight;
+                #pragma unroll
+                for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
+                    const uint32_t d = lane + dd * 32u;
+                    if (d < HD) {
+                        const uint64_t idx =
+                            (uint64_t)p * stride + v_col + d;
+                        const float vv = reg_is_bf16
+                            ? __bfloat162float(
+                                  ((__nv_bfloat16*)reg->base)[idx])
+                            : ((const float*)reg->base)[idx];
+                        acc_w[dd] = acc_w[dd] * old_scale + weight * vv;
+                    }
+                }
+                m_w = new_max;
+            }
+
+            // Cross-warp merge: partials to shared, then every thread
+            // rescales against the global max and reduces.
+            extern __shared__ float dsmem[];
+            float* s_m   = dsmem;                 // [kWarps]
+            float* s_l   = s_m + kWarps;          // [kWarps]
+            float* s_acc = s_l + kWarps;          // [kWarps * HD]
+            if (lane == 0u) { s_m[warp] = m_w; s_l[warp] = s_w; }
+            #pragma unroll
+            for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
+                const uint32_t d = lane + dd * 32u;
+                if (d < HD) s_acc[warp * HD + d] = acc_w[dd];
+            }
+            __syncthreads();
+
+            float m = -1e30f;
+            for (uint32_t w = 0u; w < kWarps; w++) m = fmaxf(m, s_m[w]);
+            float denom = 0.0f;
+            for (uint32_t w = 0u; w < kWarps; w++)
+                denom += s_l[w] * expf(s_m[w] - m);
+            #pragma unroll
+            for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
+                const uint32_t d = lane + dd * 32u;
+                if (d < HD) {
+                    float a = 0.0f;
+                    for (uint32_t w = 0u; w < kWarps; w++)
+                        a += s_acc[w * HD + d] * expf(s_m[w] - m);
+                    float value = a / denom;
+                    const float gate = input[(uint64_t)row_beg * in_stride +
+                                             Q_DIM + head_idx * HD + d];
+                    value *= SigmoidGate(gate);
+                    output[(uint64_t)row_beg * out_stride + col_beg + d] =
+                        value;
+                }
+            }
+            return true;
+        }
+        // reg == nullptr or pos past cap: not a live decode slot — fall
+        // through to the prefill path (plain causal attention over the
+        // in-block rows).
+    }
 
     extern __shared__ float smem[];
     float* sK = smem;

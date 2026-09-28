@@ -15,6 +15,7 @@
 #include "tapid/runtime_tensor.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "gdn_prefill_e2e.cuh"
+#include "core/kv_cache/kv_cache_mgr.cuh"
 
 namespace {
 
@@ -64,6 +65,19 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
     float* kv_smem   = q_smem + DK;
 
     // ---- recurrence: one v_head per tile, SIMT over DV ----
+    // Issue #190 §3.1: the slot's GDN region carries the recurrence state S
+    // across steps: SSM at region offset 0, layout hv*(DV*DK) + dv*DK + dk
+    // (F32). The state is reloaded before the t-loop and committed after it —
+    // exactly one CTA runs per (slot, layer, hv) (the row_beg==0 guard above),
+    // so the load/store is single-writer. reg == nullptr (no KvConfigure /
+    // golden run) keeps the zero-initialized pre-decode behavior.
+    const TokenId* side = ctx.token_in_[0];
+    const tapid::KvRegionDesc* reg = nullptr;
+    if (side != nullptr) {
+        const tapid::KvRegionDesc* r =
+            tapid::KvLookup((uint32_t)side[0].seq_id, ctx.layer_idx);
+        if (r != nullptr && r->dtype == DType::F32) reg = r;
+    }
     for (uint32_t hv = hv_beg; hv < hv_end; hv++) {
         const uint32_t kh = hv / GQA;
 
@@ -76,7 +90,16 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
 
         // Thread tid owns state row: state[idx] for idx ∈ [0, DK)
         // Only threads 0..DV-1 are active (DV=128 ≤ n_thr=256)
-        float state[128] = {};  // DK=128 fixed
+        float state[128];  // DK=128 fixed
+        if (reg != nullptr && tid < DV) {
+            // §3.1: reload this head's persistent state from the region.
+            const float* s_base = (const float*)reg->base;
+            const uint64_t s_idx =
+                (uint64_t)hv * (DV * DK) + (uint64_t)tid * DK;
+            for (uint32_t j = 0; j < DK; j++) state[j] = s_base[s_idx + j];
+        } else {
+            for (uint32_t j = 0; j < DK; j++) state[j] = 0.0f;
+        }
 
         for (uint32_t t = 0; t < M; t++) {
             const auto in_row = input + (uint64_t)(row_beg + t) * ctx.in_stride;
@@ -126,6 +149,15 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
                 output[(uint64_t)(row_beg + t) * ctx.out_stride + out_col] = acc;
             }
             __syncthreads();
+        }
+
+        // §3.1: commit the evolved state back to the region (the next decode
+        // step's scan reloads it; prefill's commit is the decode step-1 load).
+        if (reg != nullptr && tid < DV) {
+            float* s_base = (float*)reg->base;
+            const uint64_t s_idx =
+                (uint64_t)hv * (DV * DK) + (uint64_t)tid * DK;
+            for (uint32_t j = 0; j < DK; j++) s_base[s_idx + j] = state[j];
         }
     }
 

@@ -24,6 +24,9 @@ from .abi import (
     DTYPE_BF16,
     N_WORK_SLABS,
     N_RECV_RING_DEPTH,
+    TokenIdMirror,
+    KV_LAYER_KIND_FA,
+    KV_LAYER_KIND_GDN,
 )
 
 
@@ -393,6 +396,109 @@ class Session:
                 f"abi[N_TOKEN_BUFFER] * abi[EXPERT_DIM_0] up front"
             )
         return list(out[:got]), out_rows.value, out_cols.value
+
+    # ---- issue #190 decode: drain-fetch + kv cache / decode-loop doors ----
+
+    def fetch_with_token_ids(self, request_id: int, n_expect: int,
+                             timeout_ms: int = 120000,
+                             token_cap: int | None = None):
+        """Drain EVERY queued result for request_id in one call.
+
+        Returns (payload_list, rows, cols, token_mirrors). Payload rows from
+        multiple queued entries are concatenated (cols come from the first
+        entry); token_mirrors carries one TokenIdMirror per payload row (16 B
+        each: seq_id / pos / seq_rows), truncated to token_cap if given.
+        Differs from fetch(), which pops exactly one entry.
+        """
+        self._require_open()
+        if not hasattr(self._lib, "tapid_fetch_with_token_ids"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_fetch_with_token_ids; "
+                "rebuild the shim (make tapid-pyshim)"
+            )
+        out = (ctypes.c_float * max(n_expect, 1))()
+        out_rows = ctypes.c_uint32()
+        out_cols = ctypes.c_uint32()
+        if token_cap is None:
+            # One sidecar per row is always enough; over-allocate by 64.
+            token_cap = n_expect + 64
+        tokens = (TokenIdMirror * max(token_cap, 1))()
+        got = self._lib.tapid_fetch_with_token_ids(
+            self._handle, request_id, timeout_ms,
+            out, n_expect,
+            ctypes.byref(out_rows), ctypes.byref(out_cols),
+            tokens, token_cap)
+        if got < 0:
+            raise TapidError(self.abi.last_error())
+        rows, cols = out_rows.value, out_cols.value
+        n_tokens = min(rows, token_cap) if rows else 0
+        return (list(out[:got]), rows, cols,
+                [tokens[i] for i in range(n_tokens)])
+
+    def kv_configure(self, max_slots: int, max_len: int,
+                     layer_kinds: Sequence[int], *,
+                     fa_stride_elems: int, gdn_region_elems: int,
+                     eos_id: int, embed_layer: int, embed_role: int,
+                     hidden: int, timeout_ms: int = 10000) -> None:
+        """Arm the kv_cache_mgr + decode-loop daemon on every active device.
+
+        layer_kinds[i] is KV_LAYER_KIND_FA (0) or KV_LAYER_KIND_GDN (1) for
+        model layer i. The embed binding (embed_layer/embed_role) is the
+        DenseWeight key the daemon gathers fed-token rows from.
+        """
+        self._require_open()
+        if not hasattr(self._lib, "tapid_kv_configure"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_kv_configure; rebuild the shim"
+            )
+        n = len(layer_kinds)
+        buf = (ctypes.c_uint32 * n)()
+        for i, kind in enumerate(layer_kinds):
+            buf[i] = int(kind)
+        self._check(self._lib.tapid_kv_configure(
+            self._handle, int(max_slots), int(max_len), buf, n,
+            int(fa_stride_elems), int(gdn_region_elems),
+            DTYPE_BF16, DTYPE_F32,
+            int(eos_id), int(embed_layer), int(embed_role), int(hidden),
+            int(timeout_ms)))
+
+    def kv_alloc(self, slot: int, prompt_len: int, max_new_tokens: int) -> None:
+        """Arm one decode slot: zero its regions, arm the loop state.
+
+        remaining = max_new_tokens - 1 (the first generated token comes from
+        the prefill step's own head output). Must be called BEFORE the prefill
+        for this slot is submitted (alloc-before-submit runner contract).
+        """
+        self._require_open()
+        if not hasattr(self._lib, "tapid_kv_alloc"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_kv_alloc; rebuild the shim"
+            )
+        self._check(self._lib.tapid_kv_alloc(
+            self._handle, int(slot), int(prompt_len), int(max_new_tokens)))
+
+    def kv_release(self, slot: int) -> None:
+        """Free one decode slot (idempotent). Call once the loop is done."""
+        self._require_open()
+        if not hasattr(self._lib, "tapid_kv_release"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_kv_release; rebuild the shim"
+            )
+        self._check(self._lib.tapid_kv_release(self._handle, int(slot)))
+
+    def kv_audit(self) -> str:
+        """Per-device descriptor-table listing (meta only, no content)."""
+        self._require_open()
+        if not hasattr(self._lib, "tapid_kv_audit"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_kv_audit; rebuild the shim"
+            )
+        need = self._lib.tapid_kv_audit(self._handle, None, 0)
+        if need < 0:
+            raise TapidError(self.abi.last_error())
+        buf = ctypes.create_string_buffer(int(need) + 1)
+        self._lib.tapid_kv_audit(self._handle, buf, int(need) + 1)
+        return buf.value.decode(errors="replace")
 
     # ---- introspection ----
 

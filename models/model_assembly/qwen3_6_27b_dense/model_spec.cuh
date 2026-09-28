@@ -56,8 +56,12 @@ inline constexpr WeightRole GdnOut = static_cast<WeightRole>(19);
 inline constexpr WeightRole AttnQNorm = static_cast<WeightRole>(20);
 inline constexpr WeightRole AttnKNorm = static_cast<WeightRole>(21);
 inline constexpr WeightRole LmHead = static_cast<WeightRole>(22);
+// Issue #190 §3.2: the model vocabulary embedding table, bound like any dense
+// weight so the decode-loop daemon can gather the next token's row on-device
+// (DecodeLoopCtl.embed_layer/embed_role name this binding).
+inline constexpr WeightRole EmbedTable = static_cast<WeightRole>(26);
 
-static_assert(static_cast<uint16_t>(AttnKNorm) < MAX_DENSE_WEIGHT_ROLES,
+static_assert(static_cast<uint16_t>(EmbedTable) < MAX_DENSE_WEIGHT_ROLES,
               "Qwen dense-weight roles must fit in the packed role table");
 }  // namespace role
 
@@ -105,6 +109,21 @@ inline constexpr uint32_t kFullAttnInterval = 4;   // 3 linear then 1 full
 __host__ __device__ inline bool IsFullAttentionLayer(uint32_t layer_idx) {
     return ((layer_idx + 1u) % kFullAttnInterval) == 0u;
 }
+
+// --- kv_cache_mgr region sizing (issue #190 §3.1) ---
+// FA layers: ONE region per (slot, layer), BF16, stride = K|V packed per
+// token — K block at columns [0, kKVDim), V at [kKVDim, 2*kKVDim).
+inline constexpr uint32_t kFaKvStrideElems = 2u * kKVDim;   // 2048 elems/token
+// GDN layers: ONE region per (slot, layer), F32 — the recurrent SSM state
+// (NV*DV*DK, head-major as GdnScan keeps it) followed by the conv window
+// (the (kLinConvWidth-1) previous tokens' qkv prefix, GdnConvSiLU's shape).
+inline constexpr uint64_t kGdnSsmElems =
+    (uint64_t)kLinValueHeads * kLinValueHeadDim * kLinKeyHeadDim;   // 786432
+inline constexpr uint64_t kGdnConvElems =
+    (uint64_t)(kLinConvWidth - 1u) * kLinQkvDim;                    // 30720
+inline constexpr uint64_t kGdnRegionElems = kGdnSsmElems + kGdnConvElems;
+static_assert(kGdnRegionElems == 817152ull,
+              "GDN state region: SSM (48*128*128) + conv window (3*10240)");
 
 // Graph-orchestration capacity envelope is now core-owned: it lives in
 // capacity.cuh (tapid::capacity::*) so the per-ScoreBoard dynamic graph

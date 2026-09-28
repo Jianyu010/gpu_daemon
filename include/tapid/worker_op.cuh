@@ -83,6 +83,19 @@ struct TileCtx {
     // Step 4.5: the executing device's logical id (public — a DeviceTag-style body may
     // stamp a device-distinct path tag so misroutes are never silently correct).
     uint32_t device_id;
+    // Issue #190 §3.3: cache of the source block's program layer — copied from
+    // input_blocks[0]->layer_idx (stamped by StampOutputPc for every stage>0
+    // consumer). The M==1 decode operators key their kv_cache_mgr region
+    // lookup on it, because KernelParams is a frozen 16-byte ABI with no room
+    // for a layer word. Zero-init keeps raw-ABI probe behavior unchanged.
+    uint16_t layer_idx;
+    // Issue #190 §3.3: cache of the source block's token_row_n — the number of
+    // REAL rows the producing stage submitted. The conv-window store (gdn_conv_silu)
+    // uses it to elect the single CTA that refreshes the persistent window
+    // (the CTA owning the last real row), and the M==1 attention path uses
+    // rows==1 && src_row_n==1 to recognise a decode row. Zero-init keeps
+    // raw-ABI probe behavior unchanged.
+    uint32_t src_row_n;
     // Issue #33: the stage's raw KernelParams, so registered bodies can read
     // op-specific parameter words (e.g. SlowIdentity's DelayConfig via params.comm)
     // without any scheduler-only side channel.
@@ -489,6 +502,14 @@ __device__ inline tapid::TileCtx BuildTileCtx(
                                 (uint8_t)(plan.tp_group & ((1u << self) - 1u))) : 0u;
         ctx.adds_residual_ = !tp || self == (uint32_t)plan.residual_owner;
     }
+    ctx.layer_idx   = (j.sb != nullptr && j.sb->n_input_blocks > 0u &&
+                       j.sb->input_blocks[0] != nullptr)
+                          ? j.sb->input_blocks[0]->layer_idx
+                          : (uint16_t)0u;   // issue #190 §3.3: decode region key
+    ctx.src_row_n   = (j.sb != nullptr && j.sb->n_input_blocks > 0u &&
+                       j.sb->input_blocks[0] != nullptr)
+                          ? j.sb->input_blocks[0]->token_row_n
+                          : 0u;         // issue #190 §3.3: real source rows
     ctx.params      = params;   // issue #33: body-visible stage parameter words
     ctx.tl          = t;
     return ctx;

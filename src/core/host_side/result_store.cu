@@ -48,17 +48,30 @@ ResultStore::Policy ResultStore::PolicyFor(uint64_t request_id) const
 
 bool ResultStore::TakeLocked(uint64_t request_id, const Policy& policy, Entry& out)
 {
-    std::vector<Entry> entries = std::move(store_.at(request_id));
-    store_.erase(request_id);
-    request_policy_.erase(request_id);   // one-shot: the request and its policy go together
-    size_t pick = 0u;
-    for (size_t i = 0u; i < entries.size(); i++) {
-        if (entries[i].device == policy.owner) { pick = i; break; }
+    // Queue semantics (issue #190 decode): one collectable unit is the OLDEST
+    // `copies`-sized replica group at the front of the request's FIFO; the
+    // queue keeps earlier steps ahead of later ones and lets a decode sequence
+    // consume step results one drain at a time.
+    std::deque<Entry>& q = store_.at(request_id);
+    if (q.size() < policy.copies) return false;
+    std::vector<Entry> group;
+    group.reserve(policy.copies);
+    for (uint32_t i = 0u; i < policy.copies; i++) {
+        group.push_back(std::move(q.front()));
+        q.pop_front();
     }
-    if (policy.verify && entries.size() > 1u) {
-        const Entry& ref = entries[pick];
-        for (size_t i = 0u; i < entries.size(); i++) {
-            const Entry& e = entries[i];
+    if (q.empty()) {
+        store_.erase(request_id);
+        request_policy_.erase(request_id);   // the request and its policy go together
+    }
+    size_t pick = 0u;
+    for (size_t i = 0u; i < group.size(); i++) {
+        if (group[i].device == policy.owner) { pick = i; break; }
+    }
+    if (policy.verify && group.size() > 1u) {
+        const Entry& ref = group[pick];
+        for (size_t i = 0u; i < group.size(); i++) {
+            const Entry& e = group[i];
             const bool same = e.rows == ref.rows && e.cols == ref.cols &&
                               e.payload.size() == ref.payload.size() &&
                               std::memcmp(e.payload.data(), ref.payload.data(),
@@ -72,16 +85,17 @@ bool ResultStore::TakeLocked(uint64_t request_id, const Policy& policy, Entry& o
                 std::fprintf(stderr,
                              "[Host] VERIFY_REPLICAS: request %llu replica from device %u "
                              "differs from device %u (shape %ux%u vs %ux%u, "
-                             "first different element %zu: %.9g vs %.9g)\n",
+                             "first different element %zu: %.9g vs %.9g)
+",
                              (unsigned long long)request_id, e.device, ref.device,
                              e.rows, e.cols, ref.rows, ref.cols, first,
                              first < e.payload.size() ? e.payload[first] : 0.0f,
-                             first < ref.payload.size() ? ref.payload[first] : 0.0f);
+                             first < ref.payload.size() ? e.payload[first] : 0.0f);
                 return false;
             }
         }
     }
-    out = std::move(entries[pick]);
+    out = std::move(group[pick]);
     return true;
 }
 
@@ -114,11 +128,21 @@ bool ResultStore::FetchWithTokenIds(uint64_t request_id,
         return it != store_.end() && it->second.size() >= policy.copies;
     });
     if (!ok) return false;
+    // Decode drain (issue #190): pick up every COMPLETE replica group queued
+    // so far, owner payloads concatenated in arrival order (rows = sum of
+    // per-step rows). Cols must agree across entries - one request_id serves
+    // one sequence, whose head width never changes. A trailing partial group
+    // (some replicas still in flight) stays queued for the next drain.
+    rows = 0u;
+    cols = 0u;
+    payload.clear();
+    token_ids.clear();
     Entry e;
-    if (!TakeLocked(request_id, policy, e)) return false;
-    payload   = std::move(e.payload);
-    token_ids = std::move(e.token_ids);
-    rows      = e.rows;
-    cols      = e.cols;
+    while (TakeLocked(request_id, policy, e)) {
+        if (cols == 0u) cols = e.cols;
+        payload.insert(payload.end(), e.payload.begin(), e.payload.end());
+        token_ids.insert(token_ids.end(), e.token_ids.begin(), e.token_ids.end());
+        rows += e.rows;
+    }
     return true;
 }

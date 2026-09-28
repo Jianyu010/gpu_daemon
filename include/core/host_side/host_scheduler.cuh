@@ -84,6 +84,26 @@ public:
     bool IsDenseWeightBound(int logical_id) const;
     bool IsWeightBound(int logical_id) const;
 
+    // kv_cache_mgr control doors (issue #190 decode design §3.1). The manager
+    // state is per-device, so every call fans out to ALL active devices and
+    // returns false (with `error` set) on the first device that fails.
+    // KvConfigure quiesces admission like BindDenseWeights — it republishes the
+    // device-visible descriptor/decode-ctl tables. Alloc/Release are safe
+    // against live traffic: they touch only the target slot's row (the slot is
+    // idle on alloc, and release's in_use=0 word is what stops the reader).
+    bool KvConfigure(uint32_t max_slots, uint32_t max_len,
+                     const uint32_t* layer_kinds, uint32_t n_layers,
+                     uint32_t fa_stride_elems, uint64_t gdn_region_elems,
+                     DType fa_dtype, DType gdn_dtype,
+                     const tapid::DecodeLoopCtl& decode_cfg,
+                     std::chrono::milliseconds timeout,
+                     std::string* error = nullptr);
+    bool KvAllocSequence(uint32_t slot, uint32_t prompt_len,
+                         uint32_t max_new_tokens, std::string* error = nullptr);
+    bool KvReleaseSequence(uint32_t slot, std::string* error = nullptr);
+    // Per-device audit dump, appended in logical-device order.
+    bool KvDumpAudit(std::string& out);
+
     bool IsAllStopped() const;
 
     // True when EVERY active device can run a submitted batch: a pc-program is

@@ -26,6 +26,7 @@
 #include "tapid/runtime_tensor.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "fa_prefill_e2e.cuh"
+#include "core/kv_cache/kv_cache_mgr.cuh"
 
 namespace {
 
@@ -50,6 +51,21 @@ __device__ __forceinline__ void RoPEAngle(
     float ang = (float)pos * freq;
     cos_out = __cosf(ang);
     sin_out = __sinf(ang);
+}
+
+// Issue #190 §3.1: single-element store into an FA kv region. Region row
+// layout: K at cols [0, K_DIM), V at cols [K_DIM, 2*K_DIM); stride_elems is
+// the row pitch in elements (2*KV_DIM). Called only by the CTA that owns the
+// (row, col) output element — single writer per element, no RMW needed.
+__device__ __forceinline__ void KvStoreElem(
+    const tapid::KvRegionDesc& reg, uint32_t pos_row, uint32_t col, float v)
+{
+    const uint64_t idx = (uint64_t)pos_row * reg.stride_elems + col;
+    if (reg.dtype == DType::BF16) {
+        ((__nv_bfloat16*)reg.base)[idx] = __float2bfloat16(v);
+    } else if (reg.dtype == DType::F32) {
+        ((float*)reg.base)[idx] = v;
+    }
 }
 
 __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
@@ -92,6 +108,20 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
         const uint32_t row = row_beg + ri;
         const auto in_row = input + (uint64_t)row * in_stride;
 
+        // Issue #190 §3.3 decode kv: this row's position and slot come from
+        // the TokenId sidecar (host feeder stamps pos=row-index; the decode
+        // daemon stamps pos=absolute sequence position). The region exists
+        // only when KvConfigure armed the slot AND this layer is an FA layer —
+        // golden/probe runs see reg == nullptr and keep the exact pre-decode
+        // behavior (RoPE pos = row index, no region writes).
+        const TokenId* side = ctx.token_in_[0];
+        const tapid::KvRegionDesc* reg = nullptr;
+        uint32_t pos_row = row;
+        if (side != nullptr) {
+            reg = tapid::KvLookup((uint32_t)side[row].seq_id, ctx.layer_idx);
+            if (reg != nullptr) pos_row = (uint32_t)side[row].pos;
+        }
+
         // Pass 1: per-head RMSNorm via warp reduction
         for (uint32_t h = warp; h < N_HEADS; h += n_warps) {
             const bool is_q = (h < NQ);
@@ -123,7 +153,7 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
                 v = v * inv_rms * scale;
                 if (d < ROT) {
                     float ca, sa;
-                    RoPEAngle(row, d, ROT, ca, sa);
+                    RoPEAngle(pos_row, d, ROT, ca, sa);
                     uint32_t half = ROT / 2u;
                     if (d < half) {
                         uint32_t d2 = d + half;
@@ -149,7 +179,7 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
                 v = v * inv_rms * scale;
                 if (d < ROT) {
                     float ca, sa;
-                    RoPEAngle(row, d, ROT, ca, sa);
+                    RoPEAngle(pos_row, d, ROT, ca, sa);
                     uint32_t half = ROT / 2u;
                     if (d < half) {
                         uint32_t d2 = d + half;
@@ -163,9 +193,17 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
                 } else {
                     result = v;
                 }
+                // §3.1: commit the normed+RoPE'd K into the slot's region
+                // (cols [0, K_DIM) of the row at pos_row).
+                if (reg != nullptr) KvStoreElem(*reg, pos_row, c_off, result);
             } else {
                 // v: pass through
                 result = v;
+                // §3.1: commit V into the region (cols [K_DIM, 2*K_DIM)).
+                if (reg != nullptr) {
+                    KvStoreElem(*reg, pos_row, K_DIM + (c - (K_OFF + K_DIM)),
+                                result);
+                }
             }
             out_row[c] = result;
         }

@@ -223,6 +223,11 @@ void DeviceAgent::DrainTokenQueue()
                     // INVALID_PC (no program loaded) → block takes the non-program path (the
                     // installed PipelineDescriptor; SubmitTokenTyped refused it if there was none).
                     ti->pc          = ActiveProgramEntryPc();
+                    // Issue #190 §3.3: the entry stage is layer 0's first op —
+                    // make its layer_idx cache deterministic (the daemon feeder
+                    // stamps the same value; downstream stages get program-
+                    // stamped layer_idx via the Step-2 sink stamp).
+                    ti->layer_idx   = 0;
                     // R7: stamp per-row token identity at model ingest (D1.8). seq_id from the request id
                     //   (one sequence per terminal block today); pos = row index. The token_id arena is
                     //   device HBM, so stage on host + copy. n_rows_meta was set at allocation.

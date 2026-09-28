@@ -9,12 +9,17 @@
 namespace tapid::capacity {
 
 // Persistent worker CTAs per device. The launch grid is this plus
-// N_DAEMON_BLOCKS, and it must stay strictly below the device SM count:
-// measured on gpu_node (L20X, 132 SMs), 80/120/122/124 all run, while 126
-// (grid == 132 == SM count) and 132 hang. See the residency guard in
-// src/core/host_side/device_agent.cu, and issue #184 for making this
-// runtime-derived instead of compile-time.
-inline constexpr uint32_t kWorkersPerDevice = 120u;
+// N_DAEMON_BLOCKS (7 since the issue #190 decode daemon), and it must stay
+// strictly below the device SM count: measured on gpu_node (L20X, 132 SMs),
+// 80/120/122/124 all run, while 126 (grid == 132 == SM count) and 132 hang.
+// See the residency guard in src/core/host_side/device_agent.cu, and issue
+// #184 for making this runtime-derived instead of compile-time.
+//
+// 99 sizes for the A100 cloud node (108 SMs): 99 + 7 = 106 = 108 - 2, exactly
+// the N_OMNI_LAUNCH_SM_HEADROOM boundary. It also fits gpu_node (106 <= 130).
+// If an A100 run still hangs at launch, drop to 98 and re-measure — the
+// residency guard turns the mismatch into a fail-fast error, not a hang.
+inline constexpr uint32_t kWorkersPerDevice = 99u;
 inline constexpr uint32_t kThreadsPerWorker = 256u;
 // Carrier envelope row capacity. 2560 = 20 x 128 keeps the row count a
 // multiple of the private 128-row micro-tile used by the body

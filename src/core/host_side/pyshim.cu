@@ -29,6 +29,7 @@
 
 #include "core/shared/config.cuh"
 #include "core/shared/buffer_types.cuh"
+#include "core/kv_cache/kv_cache_types.cuh"
 #include "core/host_side/host_scheduler.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/weights.cuh"
@@ -211,6 +212,8 @@ int tapid_abi_sizes(uint32_t* out, size_t n)
         (uint32_t)MAX_WORK_SLABS_CAP,            // 21
         (uint32_t)MAX_RECV_RING_DEPTH_CAP,       // 22
         (uint32_t)sizeof(tapid::ps::ParallelPlan), // 23
+        (uint32_t)sizeof(TokenId),               // 24 (issue #190 decode drain)
+        (uint32_t)N_TERMINAL,                    // 25 == MAX_DECODE_SLOTS
     };
     const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
     if (out == nullptr) return count;          // query the count with a null buffer
@@ -612,6 +615,176 @@ int64_t tapid_fetch(TapidSession* s, uint64_t request_id, uint32_t timeout_ms,
         *out_cols = r.cols;
         ClearError();
         return (int64_t)r.payload.size();
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// Decode drain (issue #190): fetch ALL queued results for request_id in one
+// call — a decode sequence appends one [1, cols] result per step and this is
+// the door that picks up every token produced since the last drain. Payload
+// rows arrive concatenated (rows = sum of per-entry rows); out_tokens receives
+// the TokenId sidecars (16 B each, see buffer_types.cuh) in the same order.
+// Returns the number of payload elements the result HOLDS (may exceed cap; the
+// copy is truncated), or negative on error/timeout. token_cap is in ELEMENTS
+// (TokenId count); a 0/null token buffer skips the sidecar copy.
+int64_t tapid_fetch_with_token_ids(TapidSession* s, uint64_t request_id,
+                                   uint32_t timeout_ms,
+                                   float* out, size_t cap,
+                                   uint32_t* out_rows, uint32_t* out_cols,
+                                   TokenId* out_tokens, size_t token_cap)
+{
+    try {
+        if (s == nullptr || out == nullptr || out_rows == nullptr ||
+            out_cols == nullptr) {
+            SetError("tapid_fetch_with_token_ids: null session, output buffer, "
+                     "or shape pointer");
+            return TAPID_ERR_ARG;
+        }
+        std::vector<float> payload;
+        std::vector<TokenId> tokens;
+        uint32_t rows = 0u, cols = 0u;
+        const bool ok = s->sched.FetchResultWithTokenIds(
+            request_id, std::chrono::milliseconds(timeout_ms), payload, tokens,
+            rows, cols);
+        if (!ok) {
+            SetError("fetch_with_token_ids timed out with nothing queued. For a "
+                     "decode slot this usually means the daemon stopped (EOS or "
+                     "budget) and the final drain already happened");
+            return TAPID_ERR_TIMEOUT;
+        }
+        const size_t copy = (payload.size() < cap) ? payload.size() : cap;
+        std::memcpy(out, payload.data(), copy * sizeof(float));
+        if (out_tokens != nullptr && token_cap > 0u) {
+            const size_t tcopy =
+                (tokens.size() < token_cap) ? tokens.size() : token_cap;
+            std::memcpy(out_tokens, tokens.data(), tcopy * sizeof(TokenId));
+        }
+        *out_rows = rows;
+        *out_cols = cols;
+        ClearError();
+        return (int64_t)payload.size();
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// kv_cache_mgr (issue #190 decode design §3.1) — per-device manager control.
+// Configure fans out to every active device and republishes the descriptor +
+// decode-ctl tables under the same admission quiesce as a DenseWeight bind.
+// ---------------------------------------------------------------------------
+
+int tapid_kv_configure(TapidSession* s, uint32_t max_slots, uint32_t max_len,
+                       const uint32_t* layer_kinds, uint32_t n_layers,
+                       uint32_t fa_stride_elems, uint64_t gdn_region_elems,
+                       uint32_t fa_dtype, uint32_t gdn_dtype,
+                       uint32_t eos_id, uint32_t embed_layer,
+                       uint32_t embed_role, uint32_t hidden,
+                       uint32_t timeout_ms)
+{
+    try {
+        if (s == nullptr || layer_kinds == nullptr || n_layers == 0u) {
+            SetError("tapid_kv_configure: null session/layer_kinds or n_layers == 0");
+            return TAPID_ERR_ARG;
+        }
+        if (!s->launched) {
+            SetError("tapid_kv_configure: call tapid_launch() first");
+            return TAPID_ERR_STATE;
+        }
+        if (fa_dtype != (uint32_t)DType::BF16 && fa_dtype != (uint32_t)DType::F32) {
+            SetError("tapid_kv_configure: fa_dtype must be BF16 or F32");
+            return TAPID_ERR_ARG;
+        }
+        if (gdn_dtype != (uint32_t)DType::BF16 && gdn_dtype != (uint32_t)DType::F32) {
+            SetError("tapid_kv_configure: gdn_dtype must be BF16 or F32");
+            return TAPID_ERR_ARG;
+        }
+        tapid::DecodeLoopCtl ctl{};
+        ctl.eos_id     = eos_id;
+        ctl.embed_layer = embed_layer;
+        ctl.embed_role  = embed_role;
+        ctl.hidden      = hidden;
+        std::string error;
+        const bool ok = s->sched.KvConfigure(
+            max_slots, max_len, layer_kinds, n_layers, fa_stride_elems,
+            gdn_region_elems, (DType)fa_dtype, (DType)gdn_dtype, ctl,
+            std::chrono::milliseconds(timeout_ms), &error);
+        if (!ok) {
+            SetError(("tapid_kv_configure refused: " + error).c_str());
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+int tapid_kv_alloc(TapidSession* s, uint32_t slot, uint32_t prompt_len,
+                   uint32_t max_new_tokens)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_kv_alloc: null session"); return TAPID_ERR_ARG; }
+        if (!s->launched) {
+            SetError("tapid_kv_alloc: call tapid_launch() first");
+            return TAPID_ERR_STATE;
+        }
+        std::string error;
+        if (!s->sched.KvAllocSequence(slot, prompt_len, max_new_tokens, &error)) {
+            SetError(("tapid_kv_alloc refused: " + error).c_str());
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+int tapid_kv_release(TapidSession* s, uint32_t slot)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_kv_release: null session"); return TAPID_ERR_ARG; }
+        if (!s->launched) {
+            SetError("tapid_kv_release: call tapid_launch() first");
+            return TAPID_ERR_STATE;
+        }
+        std::string error;
+        if (!s->sched.KvReleaseSequence(slot, &error)) {
+            SetError(("tapid_kv_release refused: " + error).c_str());
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// Returns the bytes the full audit listing needs (excluding the terminator), so
+// an under-sized caller can size exactly and retry. Meta-only: descriptor
+// table state (len/cap/in_use/gen per (slot, layer)), no content checksum.
+int64_t tapid_kv_audit(TapidSession* s, char* buf, size_t cap)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_kv_audit: null session"); return TAPID_ERR_ARG; }
+        std::string out;
+        if (!s->sched.KvDumpAudit(out)) {
+            SetError("tapid_kv_audit: one or more devices failed the dump");
+        }
+        if (buf != nullptr && cap > 0u) {
+            const size_t copy = (out.size() < cap - 1) ? out.size() : cap - 1;
+            std::memcpy(buf, out.data(), copy);
+            buf[copy] = '\0';
+        }
+        ClearError();
+        return (int64_t)out.size();
     } catch (const std::exception& e) {
         SetError(e.what());
         return TAPID_ERR_EXCEPTION;

@@ -4,6 +4,7 @@
 #include "buffer_types.cuh"
 #include "auxiliary.cuh"
 #include "core_profile.cuh"
+#include "core/kv_cache/kv_cache_types.cuh"
 
 // ============================================================
 // DeviceConfig — per-device __constant__ coordination bundle
@@ -56,6 +57,15 @@ struct DeviceConfig {
     // lifetime; load_model may replace WeightPool::base before program install.
     WeightPool*       weight_pool;
     DenseWeightTable* dense_weights;
+
+    // kv_cache_mgr + decode-loop daemon (issue #190). Same publication shape as
+    // dense_weights: pointers stable for the daemon lifetime, wired once here;
+    // the CONTENTS are republished by the host (KvConfigure/Alloc/Release) and
+    // always read through the pointer. Null/zeroed until KvConfigure — every
+    // consumer must tolerate the unconfigured state (old registrations keep
+    // their exact pre-mgr behavior).
+    tapid::KvCacheState*  kv_cache;
+    tapid::DecodeLoopCtl* decode_ctl;
 
     // Host-signaling queue — pinned-mapped; device writes instructions, host reads and dispatches
     HostActionQueue*  local_haq;

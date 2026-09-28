@@ -12,7 +12,7 @@ TAPID evolves; the only pinned surface is the pyshim ABI, which
 | --- | --- | --- |
 | TAPID (additive) | `python/tapid_vllm/__init__.py` | Generic door session: `TapidVllmSession` (submit staging + numpy fetch). No model knowledge. |
 | TAPID (additive) | `models/model_assembly/qwen3_6_27b_dense/vllm_adapter.py` | Model contract: checkpoint → 752-tensor decoder bundle, skeleton tensors, prefill program payload. |
-| vLLM (branch `v2-e2e`) | `vllm/v1/worker/tapid_model_runner.py` | `TapidGPUModelRunnerV2`: single-weight-copy load, door session lifecycle, prefill-only gating. |
+| vLLM (branch `v2-e2e`) | `vllm/v1/worker/tapid_model_runner.py` | `TapidGPUModelRunnerV2`: single-weight-copy load, door session lifecycle, prefill gating, decode mode (issue #190). |
 | vLLM | `run_tapid_vllm.py`, `run_e2e.sh` | Launch script; `TAPID_REPO` points at this repo. |
 
 ## The contract
@@ -131,10 +131,11 @@ deliberately excluded from the program; the engine applies
 
 ## What is deliberately unsupported
 
-* Decode steps (row count 1 with prior context): raises, because the decoder
-  weights are freed and TAPID writes no vLLM KV/GDN state.
-* Chunked prefill (`num_computed_tokens != 0` on a prefill step): raises; run
-  with `max_num_batched_tokens >= max_model_len`.
+* Decode steps without decode mode (row count 1 with prior context): raises;
+  with `decode: true` in the tapid config they are handled by the device-side
+  loop (see the decode mode section).
+* Chunked prefill (`num_computed_tokens != 0` on a prefill step): raises in
+  both modes; run with `max_num_batched_tokens >= max_model_len`.
 * Batches with more than one scheduled request: raises (the submit path is a
   single fresh prefill rectangle).
 * Verify/probe/state-audit modes from the previous integration are gone: with
@@ -142,6 +143,9 @@ deliberately excluded from the program; the engine applies
   validated offline by the st test suite.
 
 ## Extending to decode (future work reference)
+
+**DONE 2026-09-28 (issue #190)** — see the "Decode mode" section below. The
+notes here are kept as the original design rationale.
 
 The prefill-only design was chosen to be extensible, not terminal. When TAPID
 gains decode, this integration extends without touching the kernel — the work
@@ -154,42 +158,99 @@ Reusable as-is (no changes needed):
   submit/fetch instructions; only the program payload differs.
 * The weight bundle: decode reuses the same 752-tensor arena — the single
   weight copy survives decode.
-* The vLLM skeleton (embed / final norm / lm_head): a decode step needs
-  exactly these three — embed one token, TAPID decodes, final norm, sample.
 * Kernel-launch discipline (`_warm_tapid_kernels`, stream-only syncs): keep
   warming any new kernel the decode path will launch before `tapid_arm`.
 
-Required from TAPID first (the actual gate):
+Built exactly this way: TAPID owns state (kv_cache_mgr slot pool, vLLM's
+caches stay idle) + three new host instructions
+(`tapid_kv_configure/alloc/release`, `tapid_fetch_with_token_ids`).
 
-1. **Decode program + SOPs** exposed through the same pyshim ABI
-   (`set_program` payload with decode nodes).
-2. **State semantics** — the open question, two routes:
-   * *TAPID owns state* (preferred): pyshim grows state-aware submit/fetch
-     (e.g. slot-indexed submit, a preallocated state pool), and the prefill
-     program persists GDN/KV state for the decode steps to pick up. The vLLM
-     integration then adds zero new bindings — vLLM's own KV caches simply
-     stay idle.
-   * *Bind vLLM's caches* (the upstream vllm-branch route): state read/write
-     attaches to vLLM's KV/GDN tensors. Acceptable ONLY as TAPID-provided host
-     instructions (e.g. a `bind_state_pool` entry); the integration calls
-     them but still modifies no kernel.
+## Decode mode (issue #190, implemented 2026-09-28)
 
-Then in the vLLM runner (small, contained):
+### Contract
 
-* `_prefill_batch` becomes a classifier: fresh prefill (computed == 0) →
-  prefill door; query_len == 1 with computed > 0 → decode door; everything
-  else keeps the explicit refusals.
-* Decode forward: embed the one token → submit with the request's state slot →
-  fetch one row → final norm → return. Same staging, same warmup rules.
-* `run_tapid_vllm.py`: lift `--max-tokens`, chunked-prefill, and multi-request
-  gates as the door's semantics allow.
-* Gating state continuity: a prefill must leave state readable by the next
-  decode of the same request (request_id ↔ slot mapping on the TAPID side);
-  verify with the st suite before trusting generated text.
+Additional config gate: `additional_config["tapid"]["decode"] = true`
+(`run_tapid_vllm.py --decode`, or auto-on with `--max-tokens > 1`).
 
-If TAPID instead ships decode requiring kernel modifications on the vLLM side,
-that is the upstream route — do not graft it silently onto this zero-modification
-integration; extend TAPID's host-side ABI instead.
+1. **Program**: `decoder_program_payload(abi, output_head=True)` — the 64-layer
+   program ends on the 3-stage head SOP (final RMSNorm → lm_head → argmax), so
+   the terminal output is `[T, 2]` (token id at col 1) instead of `[T, hidden]`.
+   The engine no longer applies the final norm or samples.
+2. **Weights**: `load_decode_tail_weights` adds 3 tensors to the arena upload
+   (final norm riding layer-63 GdnNormScale, lm_head K-major, embed table
+   native [vocab, hidden]) — +~4.9 GiB arena. The decode daemon gathers fed
+   tokens' embedding rows from the EmbedTable binding itself, so the host
+   never sends per-token data.
+3. **Slots** (TAPID-side, vLLM's KV/mamba caches stay idle):
+   `configure_decode(session, max_slots=N_TERMINAL, max_len=max_model_len,
+   eos_id)` arms the kv_cache_mgr + decode-loop daemon. A decode sequence's
+   TAPID request_id IS its slot, stable for the generation. `kv_alloc(slot,
+   prompt_len, budget)` must precede the prefill submit (alloc-before-submit;
+   the prefill's qk_norm_rope commits K/V into the slot's regions). Budget is
+   `max_model_len - prompt_len` — the runner cannot see SamplingParams, so
+   vLLM finishing earlier (its own max_tokens / stop strings) is the real
+   limit; the released slot's undrained device tokens are discarded.
+4. **Decode steps are never submitted.** The device-side daemon feeds the
+   last token back through the entry stage autonomously (GPU self-loop) and
+   queues each step's `[1, 2]` head output in the ResultStore. The runner's
+   decode forward only embeds the scheduled rows and submits FRESH prefills
+   (continuous batching may mix both in one step); it returns a dummy tensor.
+5. **Sampling replaced**: `sample_tokens` in decode mode drains
+   `fetch_with_token_ids(slot)` — first token of a fresh prefill blocks on
+   the prefill itself (heartbeats every 30 s, stall → double
+   `tapid_debug_dump`); later tokens pop the per-slot backlog buffer first,
+   then a fresh drain (5 s chunks, 120 s deadline → dump + raise). Exactly
+   one token per request per engine step is reported; the rest buffer.
+   Greedy argmax ON DEVICE — temperature/top-p are ignored.
+6. **Lifecycle**: vLLM finishing a request (eos/max_tokens/abort, seen via
+   `finished_req_ids`) → `kv_release(slot)` + slot back to the free list.
+   `--max-num-seqs` must stay ≤ 8 (= N_TERMINAL = the slot pool).
+
+### Cloud verification (M0 → M3)
+
+Prereqs: same as the prefill flow, plus rebuild the shim (new ABI):
+`make clean && make -j32 tapid-pyshim ARCH=sm_80`, unset any stale
+`TAPID_PY_LIB`. Decode needs ~2.3 GiB more device memory (slot regions at
+max_model_len=2048) + ~4.9 GiB arena tail; the auto gpu-memory-utilization
+already keeps a 10 GiB free-at-arm floor.
+
+* **M0 (no code)**: superseded — the assumptions it guarded are implemented
+  and unit-probed by the st suite instead.
+* **M1a/M1b/M1c (device-only, no vLLM)**: kernel-side st probes — mgr
+  alloc→write→release→reuse, per-layer state round-trip vs torch reference,
+  daemon single-sequence self-loop with EOS/budget/cancel. Run the repo's
+  st targets for `kv_cache_mgr` / `decode_loop_daemon` first; do not bring
+  up vLLM until these pass.
+* **M2 prefill contract (vLLM, --max-tokens 1)**:
+  `./run_e2e.sh --model /data/models/Qwen3.6-27B --max-model-len 2048
+  --max-tokens 1 --prompt "..." --dump-tokens m2.json` — with decode mode
+  OFF the payload must stay `output_head=False` and behavior must be
+  byte-identical to the 2026-09-22 prefill measurements (door= lines).
+* **M3 decode closed loop**:
+  `./run_e2e.sh --model /data/models/Qwen3.6-27B --max-model-len 2048
+  --decode --max-tokens 32 --prompt "The capital of France is"`.
+  Expect per token: `TAPID decode: slot N token #k = id (prefill)` first,
+  then `(next tokens)`; compare text against `run_vllm_baseline.py` greedy
+  (temperature=0, same prompts — the acceptance口径 is per-token fork
+  count). Then: two prompts (`--max-num-seqs 2`), eos early stop (a prompt
+  that finishes before --max-tokens), and slot reuse (second wave of
+  prompts after the first finishes — regions must be zeroed).
+
+Failure signatures: decode steps hang in vLLM's pre-forward (prepare_attn /
+mamba state copy — the §1.2 risk; these kernels run for the first time
+post-arm, EAGER module loading should cover them) → dump shows the stall;
+`no free slots` → a leak (a finish path missed kv_release — check
+`kv_audit()` via the session); residency failure at launch → decode daemon
+block count (N_DAEMON_BLOCKS=7) pushed residency over the ~8 GiB free floor
+— drop `kWorkersPerDevice` 99 → 98.
+
+### Known limitations
+
+* Greedy sampling only (device argmax); no logprobs, no stop strings inside
+  TAPID (vLLM applies stop strings host-side after detokenization).
+* Chunked prefill still refused; prompt must fit one step.
+* Concurrent prefill + decode share the 8 terminal input blocks — a large
+  prefill lengthens decode tail latency (observation point, not a bug).
 
 
 ## Fixed: hang after the first prefill

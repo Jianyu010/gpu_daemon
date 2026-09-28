@@ -7,6 +7,7 @@
 #include "core/shared/parallel_strategies.cuh"  // issue #187: installed plan (fan-out mask, gather arity)
 #include "core/shared/auxiliary.cuh"        // TapidGlobalClockNs (issue #122 probe)
 #include "core/device_side/daemon/graph_orchestration.cuh"  // graph instance publication
+#include "core/device_side/daemon/decode_loop_daemon.cuh"   // #190 §3.2 decode mailbox hook
 
 extern __constant__ DeviceConfig d_config;
 
@@ -3845,6 +3846,12 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         SubstrateTerminalHintStore(cleaning_output, B_READY);
                         __threadfence();
                         cleaning_output->status.store(B_READY, cuda::memory_order_release);
+                        // Issue #190 §3.2 decode mailbox: record the sampled token
+                        // and bump the slot's done_gen. Inert unless KvConfigure
+                        // ran (decode_ctl null / enabled==0 / non-decode slot).
+                        // Runs AFTER the publish — the token read needs the head
+                        // payload, which is final once this CTA owns the cleanup.
+                        tapid::NotifyDecodeLoopTerminal(cleaning_output);
                     }
                 } else {
                     // Local continuation exists only if a LOCAL ready block survives

@@ -15,6 +15,7 @@
 
 #include "core/shared/buffer_types.cuh"
 #include "core/shared/device_config.cuh"
+#include "core/kv_cache/kv_cache_types.cuh"
 #include "result_store.cuh"
 #include "core/device_side/daemon/scheduler_daemons.cuh"
 #include "core/device_side/worker/workers.cuh"
@@ -53,8 +54,8 @@ struct NodeRuntime;
 //   block 3               – CoordProviderDaemon
 //   block 4               – CoordGrantTracker
 //   block 5               – HostCommandDecoder
-//   block 7               – JobPromoter          (issue #122 RFC §4)
-//   blocks 6 .. 6+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=6, local to device_agent.cu)
+//   block 6               – DecodeLoopDaemon     (issue #190 §3.2)
+//   blocks 7 .. 7+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=7, local to device_agent.cu)
 // All state is accessed via __constant__ d_config; kernel is zero-arg.
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry();
 
@@ -182,6 +183,24 @@ public:
     bool BindDenseWeightsFromHost(const tapid::HostWeightPoolDesc& desc,
                                   std::string& error);
     bool IsDenseWeightBound() const { return dense_weight_bound_; }
+
+    // ---- kv_cache_mgr + decode-loop control (issue #190 decode design §3.1/§3.2) ----
+    // Configure carves the state pools, builds the [slot][layer] descriptor
+    // table, publishes it, and installs the decode daemon's generation config.
+    // Alloc/Release manage slot sequences; Audit dumps the live device table.
+    // The pyshim reaches these through HostScheduler fan-out. State pools are
+    // TAPID-owned HBM (KV storage is new, unlike the borrowed weight arena).
+    bool KvConfigure(uint32_t max_slots, uint32_t max_len,
+                     const uint32_t* layer_kinds, uint32_t n_layers,
+                     uint32_t fa_stride_elems, uint64_t gdn_region_elems,
+                     DType fa_dtype, DType gdn_dtype,
+                     const tapid::DecodeLoopCtl& decode_cfg, std::string& error);
+    bool KvAllocSequence(uint32_t slot, uint32_t prompt_len,
+                         uint32_t max_new_tokens, std::string& error);
+    bool KvReleaseSequence(uint32_t slot, std::string& error);
+    bool KvDumpAudit(std::string& out);
+    tapid::KvCacheState*  GetDeviceKvCache()   const { return d_kv_cache_; }
+    tapid::DecodeLoopCtl* GetDeviceDecodeCtl() const { return d_decode_ctl_; }
     // Dedicated non-blocking stream used by DenseWeight upload (CODEX-P1-001/P1-002).
     // Persistent-kernel safe: allocation/copy/event on this stream do not perform a
     // device-wide implicit synchronization against the daemon's resident kernels.
@@ -417,6 +436,17 @@ private:
     // feeds term_out (MoveOut) — one writer per row, no inter-thread hazard.
     cuda::atomic<uint32_t, cuda::thread_scope_device>* d_term_in_hint_{nullptr};
     cuda::atomic<uint32_t, cuda::thread_scope_device>* d_term_out_hint_{nullptr};
+
+    // kv_cache_mgr + decode-loop control (issue #190). Stable daemon-lifetime
+    // pointers wired into the uploaded DeviceConfig; contents are published by
+    // DMA from the pinned staging mirrors (same pattern as d_dense_weights_).
+    // The state pool is TAPID-owned HBM carved at KvConfigure.
+    tapid::KvCacheState*  d_kv_cache_{nullptr};
+    tapid::KvCacheState*  h_kv_cache_staging_{nullptr};   // pinned, host mirror
+    void*                 d_kv_pool_{nullptr};
+    uint64_t              d_kv_pool_bytes_{0};
+    tapid::DecodeLoopCtl* d_decode_ctl_{nullptr};
+    tapid::DecodeLoopCtl* h_decode_ctl_staging_{nullptr}; // pinned, host mirror
     uint32_t*    h_term_hint_stage_{nullptr};   // [2][N_TERMINAL], pinned
     cudaStream_t terminal_mirror_stream_{nullptr};
 

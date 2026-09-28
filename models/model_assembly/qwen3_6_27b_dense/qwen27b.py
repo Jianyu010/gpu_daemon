@@ -82,6 +82,12 @@ QWEN27B_WEIGHT_ROLES = {
     "AttnQNorm": 20,
     "AttnKNorm": 21,
     "LmHead": 22,
+    # Issue #190 decode: the token-embedding table, bound so the device-side
+    # decode daemon can gather the fed token's row itself (the host prefill
+    # path embeds torch-side and submits hidden states; only the decode loop
+    # needs the table inside TAPID). Mirrors qwen27b::role::EmbedTable in
+    # model_spec.cuh.
+    "EmbedTable": 26,
 }
 
 # Individual role-id constants, for callers that want a name instead of a dict
@@ -111,6 +117,7 @@ QWEN27B_ROLE_GDN_OUT = QWEN27B_WEIGHT_ROLES["GdnOut"]
 QWEN27B_ROLE_ATTN_Q_NORM = QWEN27B_WEIGHT_ROLES["AttnQNorm"]
 QWEN27B_ROLE_ATTN_K_NORM = QWEN27B_WEIGHT_ROLES["AttnKNorm"]
 QWEN27B_ROLE_LM_HEAD = QWEN27B_WEIGHT_ROLES["LmHead"]
+QWEN27B_ROLE_EMBED_TABLE = QWEN27B_WEIGHT_ROLES["EmbedTable"]
 
 
 def text_config_of(config: Mapping) -> Mapping:

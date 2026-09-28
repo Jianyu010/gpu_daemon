@@ -33,9 +33,10 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // a grid that merely equals the SM count deadlocks the Qwen GDN FullBarrier
 // path rather than running.
 //
-// N_DAEMON_BLOCKS is 6: S5c removed the JobPromoter (workers take work off
-// the graph ready frontier) and S6 the ScoreBoardWatcher (the completing
-// worker CTA owns the ordered cleanup).
+// N_DAEMON_BLOCKS is 7 (local to src/core/host_side/device_agent.cu): S5c
+// removed the JobPromoter (workers take work off the graph ready frontier)
+// and S6 the ScoreBoardWatcher (the completing worker CTA owns the ordered
+// cleanup); issue #190 §3.2 added role 6 = DecodeLoopDaemon.
 //
 // THIS VALUE IS DEVICE-SPECIFIC AND IS NOT PORTABLE. 120 is sized for
 // gpu_node (1x L20X, 132 SMs): 120 + 6 = 126 CTAs, measured working, and
@@ -46,7 +47,7 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // instead of a hang, so a wrong value is loud, not silent. Issue #184 tracks
 // deriving this from the device at runtime.
 static const size_t N_WORKERS_PER_DEVICE =
-    tapid::capacity::kWorkersPerDevice;   // 120 + 6 daemons = 126 (L20X=132 SMs)
+    tapid::capacity::kWorkersPerDevice;   // 99 + 7 daemons = 106 (A100=108 SMs)
 // Minimum number of SMs the omni_entry launch grid must leave idle.
 // DeviceAgent::LaunchKernels enforces grid <= occupancy-derived resident
 // capacity - this margin before the persistent kernel starts. Measured on

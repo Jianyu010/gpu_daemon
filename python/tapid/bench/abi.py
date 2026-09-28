@@ -45,7 +45,9 @@ from pathlib import Path
     MAX_WORK_SLABS_CAP,
     MAX_RECV_RING_DEPTH_CAP,
     SZ_PARALLEL_PLAN,
-) = range(24)
+    SZ_TOKEN_ID,
+    N_TERMINAL,
+) = range(26)
 
 SECTION_REPEAT = 1
 SECTION_FLAT = 2
@@ -53,6 +55,11 @@ SECTION_FLAT = 2
 # Element dtype codes; mirrors `enum class DType` in buffer_types.cuh.
 DTYPE_F32 = 0
 DTYPE_BF16 = 2
+
+# kv_cache layer-kind codes; mirrors KV_LAYER_KIND_* in
+# include/core/kv_cache/kv_cache_types.cuh (issue #190 decode).
+KV_LAYER_KIND_FA = 0
+KV_LAYER_KIND_GDN = 1
 
 # Runtime-config field ids; mirrors `enum class ConfigField` in buffer_types.cuh.
 # Kept as plain ints rather than an IntEnum so a stale library that rejects a
@@ -126,6 +133,16 @@ class DenseWeightSpecV2(ctypes.Structure):
         ("dtype", ctypes.c_uint16),
         ("reserved0", ctypes.c_uint16),
         ("reserved1", ctypes.c_uint32),
+    ]
+
+
+# Issue #190 decode: TokenId sidecar mirror (16 B; buffer_types.cuh TokenId).
+# Returned by tapid_fetch_with_token_ids alongside the payload.
+class TokenIdMirror(ctypes.Structure):
+    _fields_ = [
+        ("seq_id", ctypes.c_uint64),
+        ("pos", ctypes.c_uint32),
+        ("seq_rows", ctypes.c_uint32),
     ]
 
 
@@ -318,6 +335,40 @@ def _declare(lib: ctypes.CDLL) -> None:
         ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
     ]
     lib.tapid_fetch.restype = ctypes.c_int64
+
+    # Issue #190 decode: drain-fetch carrying TokenId sidecars, plus the kv
+    # cache/decode-loop control doors. `hasattr` guards keep older .so files
+    # usable for pre-decode flows.
+    if hasattr(lib, "tapid_fetch_with_token_ids"):
+        lib.tapid_fetch_with_token_ids.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_float), ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(TokenIdMirror), ctypes.c_size_t,
+        ]
+        lib.tapid_fetch_with_token_ids.restype = ctypes.c_int64
+    if hasattr(lib, "tapid_kv_configure"):
+        lib.tapid_kv_configure.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
+            ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.c_uint32,
+        ]
+        lib.tapid_kv_configure.restype = ctypes.c_int
+    if hasattr(lib, "tapid_kv_alloc"):
+        lib.tapid_kv_alloc.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+        ]
+        lib.tapid_kv_alloc.restype = ctypes.c_int
+    if hasattr(lib, "tapid_kv_release"):
+        lib.tapid_kv_release.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        lib.tapid_kv_release.restype = ctypes.c_int
+    if hasattr(lib, "tapid_kv_audit"):
+        lib.tapid_kv_audit.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t,
+        ]
+        lib.tapid_kv_audit.restype = ctypes.c_int64
 
     # Issue #122 latency probe: device-side trace ring I/O.
     lib.tapid_reset_trace.argtypes = [ctypes.c_void_p, ctypes.c_int]
