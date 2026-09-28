@@ -147,7 +147,8 @@ _UNDERLYING_GATE = {"k2": "ep2"}
 _FULL48_BLOCKER = (
     "Use qwen35_122b_full48.py with an EP4 deployment and a 48-layer streamed "
     "reference. This fixture runner uses four layers. EP4 needs 3120 expert "
-    "table slots per device; full-model EP2 exceeds the 4096-slot capacity."
+    "table slots per device. Other full48 placements need measured HBM fit "
+    "and their own acceptance runners."
 )
 
 

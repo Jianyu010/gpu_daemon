@@ -110,8 +110,10 @@ The program command ABI grows from 440 to 1592 bytes; fixed-layout clients must
 rebuild. Packed combine membership costs 720 KiB for two windows; a K2 cohort of
 2×1024 tokens uses 240 MiB of contribution storage inside the existing slab.
 Weight rebinding requires drained requests; keepalive storage persists until
-session close. Full-model EP2 exceeds the 4096 expert-table entries/device;
-the full-model loader deliberately targets EP4 (3120 entries/device).
+session close. At the time of this run, full-model EP2 exceeded the then-4096
+expert-table entries/device; the full-model loader targeted EP4 (3120
+entries/device). The later 8192-slot patch removes that count limit but not
+the measured HBM limit described below.
 
 ## Controlled fixes (primary runs, September 28)
 
