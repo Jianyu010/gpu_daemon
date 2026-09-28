@@ -290,7 +290,33 @@ dev thin numbers from `/data/ljy/sb/h2/obb-dev-ctas120.log` and the H1 table):
 - Expected T=1 gain (op-level): down (352 − 155) × 64 + out_proj/fa_out (133 − 57) × 64 ≈ 17.5 ms
   (≈ 21% of 84.7 ms); larger at T=4 (down 738 → 196 µs per layer).
 
-E2E A/B (v5c vs dev, interleaved ×2, `/data/ljy/sb/run_v5.sh` → `/data/ljy/sb/v5c/`): PENDING.
+#### v5c E2E A/B — VERIFIED improvement, no deterioration
+
+`/data/ljy/sb/run_v5.sh` (one `gpu run`, GPU 7, 2026-09-29 02:15–02:30), arms interleaved
+h2v5c-1, dev-2, h2v5c-3, dev-4; logs `/data/ljy/sb/v5c/*.log`. **Every output of every arm
+bit-identical to the dev reference; rel_rms relative delta vs the strict goldens 0.0.** dev-2 ran
+under loadavg 118 (spreads 4–16%); dev-4 (loadavg 41) is the clean dev arm and matches the
+session baseline within 0.3%.
+
+| K=1 latency, median ms (spread) | T=1 | T=4 | T=16 | T=64 | T=1024 |
+|---|---:|---:|---:|---:|---:|
+| dev-4 | 84.85 (0.7%) | 100.88 (0.9%) | 203.51 (1.1%) | 573.80 (0.8%) | 2931.5 (0.7%) |
+| dev-2 (loaded) | 90.10 (6.4%) | 103.03 (9.1%) | 211.23 (16%) | 586.44 (4.3%) | 3199.1 (4.0%) |
+| v5c-1 | **67.41** (1.4%) | **85.94** (1.2%) | 202.35 (0.9%) | 568.83 (1.8%) | 2926.5 (2.5%) |
+| v5c-3 | **67.53** (10.4%*) | **85.93** (1.5%) | 202.96 (0.4%) | 569.06 (1.1%) | 2928.9 (0.9%) |
+| v5c vs dev-4 | **−20.5%** | **−14.8%** | −0.4% | −0.8% | −0.1% |
+
+| K=4 throughput, median tok/s (spread) | T=4 | T=32 | T=64 | T=1024 |
+|---|---:|---:|---:|---:|
+| dev-4 | 74.38 (1.2%) | 147.75 (0.5%) | 137.47 (0.4%) | 409.57 (1.1%) |
+| v5c-1 | **88.72** (1.2%) | 149.86 (0.7%) | 139.58 (0.6%) | 411.44 (1.0%) |
+| v5c-3 | **88.67** (0.7%) | 149.53 (0.6%) | 139.35 (0.6%) | 413.40 (1.2%) |
+| v5c vs dev-4 | **+19.2%** | +1.3% | +1.5% | +0.7% |
+
+\* one slow repeat; median unaffected. T=16/64/1024 are within noise (rows > 4 never take the
+staged path). Boundary lints (`core_model_boundary.sh`, `sdk_boundary_lint.sh` incl. the Qwen
+drop-in dir) OK. Pending for acceptance: strict G1.0 (`/data/ljy/sb/run_g10.sh`) and full 4-GPU
+`run_gates.sh` on `7fdefa5` (`/data/ljy/sb/gates/`, queued).
 
 ### hp-laptop jobs (planned; none dispatched before the H1 verdict)
 
@@ -317,3 +343,5 @@ E2E A/B (v5c vs dev, interleaved ×2, `/data/ljy/sb/run_v5.sh` → `/data/ljy/sb
 | 2026-09-29 | v5 warp-specialised production body (slow generic consumer) | `d7d9080` | `/data/ljy/sb/v5/obb-h2v5.log` |
 | 2026-09-29 | v5b row-templated consumer: down 1×48 155 µs (2.3×) | `a98bf48` | `/data/ljy/sb/v5b/obb-h2v5b.log` |
 | 2026-09-29 | v5c: staged only ≤ 64 cols (down / out_proj stages); E2E queued | `7fdefa5` | `/data/ljy/sb/v5c/` |
+| 2026-09-29 | v5c E2E A/B: T=1 −20.5%, T=4 −14.8%, K4@4 +19%, all bit-identical, rest within noise | `7fdefa5` | `/data/ljy/sb/v5c/` |
+| 2026-09-29 | boundary lints OK; G1.0 strict + 4-GPU gates queued | — | `/data/ljy/sb/g10/`, `/data/ljy/sb/gates/` |
