@@ -1,0 +1,58 @@
+{
+  "layer": 34,
+  "tokens": 1024,
+  "checkpoint_index_sha256": "c77116075a29fc3472512618b981645c84752348c350e34a87ca87d7bf6d2ba7",
+  "reference_sha256": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+  "hf_chunk_reproduces_reference_bitwise": true,
+  "chunk_vs_reference": {
+    "rel_rms": 0.0,
+    "max_abs": 0.0,
+    "rms": 0.0
+  },
+  "recurrent_vs_reference": {
+    "rel_rms": 1.3881358152236217e-06,
+    "max_abs": 1.9073486328125e-06,
+    "rms": 4.3785043293185236e-08
+  },
+  "recurrent_vs_chunk": {
+    "rel_rms": 1.3881358152236217e-06,
+    "max_abs": 1.9073486328125e-06,
+    "rms": 4.3785043293185236e-08
+  },
+  "rows": {
+    "147": {
+      "chunk_vs_reference": {
+        "rel_rms": 0.0,
+        "max_abs": 0.0,
+        "rms": 0.0
+      },
+      "recurrent_vs_reference": {
+        "rel_rms": 6.201652819866663e-07,
+        "max_abs": 7.59027898311615e-08,
+        "rms": 1.98643260762927e-08
+      },
+      "recurrent_vs_chunk": {
+        "rel_rms": 6.201652819866663e-07,
+        "max_abs": 7.59027898311615e-08,
+        "rms": 1.98643260762927e-08
+      }
+    },
+    "890": {
+      "chunk_vs_reference": {
+        "rel_rms": 0.0,
+        "max_abs": 0.0,
+        "rms": 0.0
+      },
+      "recurrent_vs_reference": {
+        "rel_rms": 1.1776079596173828e-06,
+        "max_abs": 7.152557373046875e-07,
+        "rms": 3.598290607458076e-08
+      },
+      "recurrent_vs_chunk": {
+        "rel_rms": 1.1776079596173828e-06,
+        "max_abs": 7.152557373046875e-07,
+        "rms": 3.598290607458076e-08
+      }
+    }
+  }
+}

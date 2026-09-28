@@ -85,7 +85,7 @@ not generation or performance claims.
 | EP2 skew, all routed experts on GPU0 | PASS, both origins/all lengths, three repeats; zero mismatches | `final-ep2-skew.json` |
 | K2 paired sequences | Numerical/byte checks PASS for all pairs; initial report did not prove overlap | `final-k2.json` |
 | K2 with device timelines | Overlap and numerical PASS for 32+64 and 1024+1024, three cohorts each. Other pairs serialized; strict all-case overlap aggregate FAIL | `k2-traced.json` |
-| Same-session single → EP2 → AFD 1A+1F | PASS at 4 tokens, three repeats per origin; all hashes equal | `final-redeploy.json` |
+| Same-session single → EP2 → AFD 1A+1F | PASS at 4/32/64/1024 tokens, three repeats per origin; all 48 raw hashes and actual feed origins audited | `redeploy-all-lengths.json`, `redeploy-all-lengths-audit.json` |
 | EP4, all four mixer origins | PASS, three repeats/origin/length; zero mismatches | `final-ep4.json` |
 | Fresh AFD 1A+1F | PASS all four lengths, three repeats; clearing expert-only rank rejects submission | `accepted-afd-1a1f.json` |
 | Fresh AFD 2A+2F | PASS both mixer origins/all lengths, three repeats; clear/reject regression passes | `accepted-afd-2a2f.json` |
@@ -166,6 +166,17 @@ Its additional 64+64 cohort serialized, so its strict aggregate also remains
 failed (`k2-overlap-32-64.json`). No serialized cohort is counted as concurrency
 coverage. The earlier 1024+1024 trace provides the maximum-size overlap witness.
 
+The same-session redeploy gate now checks every requested length after each
+transition, rather than just the first. On the host-admission library above,
+the two-card queued run completed all twelve deployment/length cases with
+three repeats per expected origin, zero `.01/.01` element mismatches, finite
+outputs, and one raw F32 SHA-256 per length across all three deployments.
+I recomputed all 48 output-file SHA-256 values from their bytes and checked
+their lengths; none disagreed with the report. The CPU auditor independently
+matched all 48 `[feed]` records to contiguous request IDs and the expected
+origin sequence (`redeploy-all-lengths-audit.json`). This is a four-layer
+same-process result, not full48 EP2 or full48 AFD acceptance.
+
 ## Full48/1024 prefix isolation
 
 The complete EP4 output is bitwise identical across 12 runs but misses the
@@ -235,6 +246,16 @@ error is identical to its full-prefix error, as it must be. I checked those
 facts against the raw JSON and the previous capture. This rules out a single
 large local mixer error through layer 34, but it does not establish which
 small arithmetic differences cause the later route flip.
+
+One concrete difference is that the installed HF reference computes GDN with
+64-token chunks while TAPID uses a tokenwise FP32 recurrence. A queued
+one-card experiment reconstructed HF layer-34 GDN on the saved exact HF input:
+the chunk calculation reproduced its saved mixer output **bitwise**, while
+the HF recurrent implementation differed from that output by relative RMS
+1.388e-6 (absolute RMS 4.379e-8; `gdn-chunk-vs-recurrent-34.json`). This
+establishes that the mathematically equivalent update orders have measurably
+different FP32 outputs. It does **not** yet prove how much of TAPID's own
+local error, or the accumulated route flip, comes from that difference.
 
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
