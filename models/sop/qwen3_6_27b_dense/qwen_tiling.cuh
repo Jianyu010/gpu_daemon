@@ -4,6 +4,7 @@
 #include "tapid/tiling.cuh"
 #include "tapid/stage_tiling.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
+#include "models/workerop/common/thin_gemm.cuh"
 
 namespace qwen27b_sopdev {
 
@@ -126,12 +127,30 @@ __host__ __device__ inline uint32_t ThinTimeUs10(
     return t.r16;
 }
 
+// Small-batch H2: at rows <= kThinStagedMaxRows the staged thin body keeps its
+// per-job speed at any column width, so one row tile split into ~n_workers
+// column tiles (multiple of 8, <= 256) puts every worker on the stage. The
+// shape check uses two weights (the largest slot any Qwen GEMM body stages).
+__host__ __device__ inline bool StagedThinGemmTiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    if (q.rows == 0u || q.rows > tapid::kThinStagedMaxRows ||
+        q.n_workers == 0u || q.cols % 8u != 0u) return false;
+    uint32_t c = tapid::CeilDivU32(q.cols, q.n_workers);
+    c = (c + 7u) & ~7u;
+    if (c > 256u) c = 256u;
+    if (!tapid::ThinStagedShapeOk(2u, q.rows, c, q.inner_k)) return false;
+    *out = tapid::TileChoice{q.rows, c};
+    return true;
+}
+
 __host__ __device__ inline bool CostDrivenGemmTiling(
     const tapid::TileQuery& q, const GemmTimesUs10& times,
     tapid::TileChoice* out)
 {
     if (out == nullptr || q.cols == 0u || q.n_workers == 0u ||
         q.shape != StageShape::Uniform) return false;
+    if (StagedThinGemmTiling(q, out)) return true;
     if (q.rows == 0u) {
         *out = tapid::TileChoice{1u, 256u};
         return true;
