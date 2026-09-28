@@ -1,0 +1,11 @@
+{
+  "layer": 34,
+  "row": 147,
+  "eighth": 21,
+  "ninth": 249,
+  "logit_gap": 4.291534423828125e-06,
+  "observed_delta_rms": 0.0038367384113371372,
+  "predicted_delta_rms": 0.003836743999272585,
+  "cosine": 0.9999998807907104,
+  "residual_rms": 3.7956428400320874e-07
+}

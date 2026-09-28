@@ -6,9 +6,9 @@
 #include "core/device_side/daemon/graph_orchestration.cuh"
 
 static_assert(MAX_PIPELINE_STAGES == 16, "Phase 3 D8 fixes MAX_PIPELINE_STAGES at 16");
-static_assert(CMD_PAYLOAD_BYTES == 440, "32+32 PP needs four 108-byte folded sections");
-static_assert(8 + 3 * sizeof(ProgramSection) == 332,
-              "legacy three-section SetProgram wire ABI must remain accepted");
+static_assert(CMD_PAYLOAD_BYTES == 1592, "4 sections x 396-byte folded sections (MAX_SECTION_STEPS=32)");
+static_assert(8 + 3 * sizeof(ProgramSection) == 1196,
+              "three-section framing at the current section width");
 static_assert(CMD_QUEUE_DEPTH > 0, "HostCommandQueue must have at least one slot");
 // N_DAEMON_BLOCKS == 7 (JobIssuer=0, ScoreBoardWatcher=1, CoordRequester=2,
 // CoordRequestTracker=3, CoordProvider=4, CoordGrantTracker=5,

@@ -650,8 +650,9 @@ struct ProgramSection {
     uint32_t count;          // RepeatBlock: number of repeats (FlatTail: 1)
     Step     steps[MAX_SECTION_STEPS];
 };
-// header 1+1+2+2+2+4 = 12 (Step is align-4) + 8·12 = 108 bytes/section.
-static_assert(sizeof(ProgramSection) == 108, "ProgramSection ABI (12 header + 8·12 steps)");
+// header 1+1+2+2+2+4 = 12 (Step is align-4) + MAX_SECTION_STEPS·12 = 396 bytes/section.
+static_assert(sizeof(ProgramSection) == 12 + (int)MAX_SECTION_STEPS * 12,
+              "ProgramSection ABI (12 header + MAX_SECTION_STEPS·12 steps)");
 
 struct SetProgramPayload {
     uint32_t       entry_pc;
@@ -659,8 +660,9 @@ struct SetProgramPayload {
     uint8_t        _pad[3];
     ProgramSection sections[MAX_PROGRAM_SECTIONS];
 };
-static_assert(sizeof(SetProgramPayload) == 8 + (int)MAX_PROGRAM_SECTIONS * 108,
-              "SetProgramPayload = 8 header + MAX_PROGRAM_SECTIONS·108");
+static_assert(sizeof(SetProgramPayload) ==
+                  8 + (int)MAX_PROGRAM_SECTIONS * (int)sizeof(ProgramSection),
+              "SetProgramPayload = 8 header + MAX_PROGRAM_SECTIONS·ProgramSection");
 static_assert(sizeof(SetProgramPayload) <= CMD_PAYLOAD_BYTES,
               "SET_PROGRAM payload must fit in HostCommand payload");
 
@@ -798,6 +800,9 @@ struct DataBlock {
     //   under ONE index. Enumerate sidecars via a substrate-owned registry so a new sidecar auto-participates
     //   with no WorkerOp edit. See IMPLEMENT_step1 §R4.
     uint32_t   n_rows_meta{0};       // valid length for row-parallel dest_route/token_id/contrib_count(/valid) arrays
+    // Block-level routed-carrier header stamped by the router and read by core_ep_dispatch.
+    uint32_t   routed_payload_cols{0};
+    uint32_t   routed_slot_count{0};
 
     // Step 4.5 (issues #30/#31): reception-ring ownership. 0xFFFFFFFF = normal work block.
     // Otherwise: this block is a carved recv-ring slot fed by sender device `recv_src_device`;
@@ -940,6 +945,50 @@ struct ExpertMapLocal {
     DType dtype;
 };
 
+// ====================================================================
+// C-EP1 · ExpertWeightTable (spec §8.5)
+//
+// The MoE-path replacement for ExpertMapLocal. ExpertMapLocal is single-layer
+// (64 slots, no layer dim) and cannot hold a 256-expert + shared placement,
+// nor does its per-op layout match the dense GEMM bodies the MoE path reuses.
+// ExpertWeightTable keys by (layer, expert) and hands back ABSOLUTE device
+// pointers to each expert's two matrices. The +1 slot in local_slot is the
+// shared expert (expert id == MAX_EXPERTS_PER_LAYER == 256). Callers hold the
+// device allocations; TAPID borrows the pointers (same model as DenseWeight).
+// ====================================================================
+
+// Poison value for local_slot[][] on an unbound table. Zero is NOT safe: a
+// zeroed table would alias slot 0 and hand back whichever pointers entry[0] holds.
+static const uint16_t EXPERT_SLOT_UNBOUND = 0xFFFFu;
+
+struct ExpertWeightEntry {
+    uint64_t gate_up;    // absolute device pointer to the packed [gate | up] matrix
+    uint64_t down;       // absolute device pointer to the down matrix
+    DType    dtype;      // storage dtype of both matrices (BF16 in the 122B loader)
+};
+
+struct ExpertWeightTable {
+    uint16_t          local_slot[MAX_LAYERS][MAX_EXPERTS_PER_LAYER + 1];
+    ExpertWeightEntry entry[MAX_LOCAL_EXPERT_SLOTS];
+};
+
+// Bound expert placement, one entry per (layer, expert) the loader wants to
+// place on a device. expert_id in [0, MAX_EXPERTS_PER_LAYER]; the value
+// MAX_EXPERTS_PER_LAYER is the shared expert.
+struct ExpertWeightBinding {
+    uint32_t layer;
+    uint32_t expert_id;
+    uint64_t gate_up;    // absolute device pointer
+    uint64_t down;       // absolute device pointer
+    DType    dtype;
+};
+
+// Host-side bind descriptor: an array of ExpertWeightBinding, one logical id.
+struct ExpertWeightPoolDesc {
+    const ExpertWeightBinding* bindings;
+    uint32_t                   n;
+};
+
 // enum ExpertStatusSwap {
 //     SE_READY;
 //     SE_STALED;
@@ -1068,6 +1117,18 @@ struct ScoreBoard {
     // Local Tier-1 fanout keeps device_id == self; remote entries carry the peer id.
     BlockRef recv_refs[MAX_DEVICES]{};
     uint32_t n_recv{0};
+    // C-EP2: per-destination row counts for BulkByDevice fan-out. A dispatch body
+    // writes the exact row count it emitted to destination d via TileCtx::set_dest_rows;
+    // CleanupTail then stamps that count onto each destination's token_row_n instead of
+    // the uniform final_rows. DEST_ROWS_UNSET marks a destination whose body wrote no
+    // count (a non-EP BulkByDevice SOP) — those fall back to final_rows. A real 0 is a
+    // valid count (a destination that receives no rows still publishes, G2.3).
+    uint32_t dest_rows[MAX_DEVICES]{};
+    static constexpr uint32_t DEST_ROWS_UNSET = 0xFFFFFFFFu;
+    // C-EP4 per-firing histogram/prefix cursors. One row per logical device,
+    // one bucket per routed expert plus shared and SELF. Count/prefix/scatter
+    // stages are separated by full barriers, so each body owns one phase.
+    uint32_t ep_route_counts[MAX_DEVICES][MAX_EXPERTS_PER_LAYER + 2u]{};
     volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
 
@@ -1107,6 +1168,48 @@ struct ExpertRouterMap {
     // no lock design -- only providers would modify the (transposed) array of their corresponding gpu
     uint32_t expert_to_devices[MAX_EXPERT_ID][MAX_DEVICES];
 };
+
+// C-EP1/issue #188: compute one device's ExpertRouterMap column from a bound
+// ExpertWeightTable. Pure and host-side — writes ONLY expert_to_devices[e][logical_id].
+// The map has no layer dimension, so a routed expert is published only when it is
+// resident across EVERY active layer of the table; a heterogeneous placement
+// publishes nothing rather than mis-route. The shared expert (id ==
+// MAX_EXPERTS_PER_LAYER) is deliberately skipped: it has no map slot
+// (MAX_EXPERT_ID == MAX_EXPERTS_PER_LAYER) and resolves via the SHARED_EXPERT_ID
+// self-lane path in ResolveExpertOwner. `active_layers` is the number of leading
+// layers that host ANY expert (incl. the shared slot); trailing unbound layers are
+// ignored. Call only after a successful table bind (a failed bind mutates nothing).
+__host__ inline void ComputeExpertPlacement(ExpertRouterMap& map, uint32_t logical_id,
+                                            const ExpertWeightTable& table)
+{
+    uint32_t active_layers = 0u;
+    for (uint32_t l = 0u; l < (uint32_t)MAX_LAYERS; ++l) {
+        bool bound = false;
+        for (uint32_t e = 0u; e <= (uint32_t)MAX_EXPERTS_PER_LAYER; ++e) {
+            if (table.local_slot[l][e] != EXPERT_SLOT_UNBOUND) {
+                bound = true;
+                break;
+            }
+        }
+        if (bound) active_layers = l + 1u;
+    }
+
+    for (uint32_t e = 0u; e < (uint32_t)MAX_EXPERT_ID; ++e) {
+        map.expert_to_devices[e][logical_id] = 0u;
+    }
+    if (active_layers == 0u) return;
+
+    for (uint32_t e = 0u; e < (uint32_t)MAX_EXPERTS_PER_LAYER; ++e) {
+        bool local_every_layer = true;
+        for (uint32_t l = 0u; l < active_layers; ++l) {
+            if (table.local_slot[l][e] == EXPERT_SLOT_UNBOUND) {
+                local_every_layer = false;
+                break;
+            }
+        }
+        if (local_every_layer) map.expert_to_devices[e][logical_id] = 1u;
+    }
+}
 
 struct BatchContext {
     cuda::atomic<uint32_t, cuda::thread_scope_system> version{0};

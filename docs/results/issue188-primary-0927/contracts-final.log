@@ -1,0 +1,2 @@
+/usr/local/cuda/bin/nvcc -Iinclude -I. -std=c++17 -O2 -arch=sm_89 -rdc=true  tests/ut/core/phase3_contracts.cu -o build/phase3_contracts
+build/phase3_contracts

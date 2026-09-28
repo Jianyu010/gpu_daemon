@@ -1,0 +1,18 @@
+Waiting for GPUs... (queue position: 6)
+Queue position updated: 5
+Queue position updated: 4
+Reserved 1 GPU(s): [0] for command execution (timeout: 0h 5m 0s)
+Released automatically if no GPU usage is detected for 30m
+  rows=16 max_abs=2.23517e-08 max_rel=2.37924e-07
+  [PASS] router_topk vs torch reference (payload+slots)
+  [PASS] routing selected expert set, weights and payload encoding
+  rows=256 max_abs=5.96046e-08 max_rel=3.40653e-07
+  [PASS] router_topk vs torch reference (payload+slots)
+  [PASS] routing selected expert set, weights and payload encoding
+  rows=16 max_abs=4.91738e-07 max_rel=3.89462e-06 (mixed FP32 norm / BF16 projection)
+  [PASS] router_topk mixed-dtype FP32 norm + BF16 projection
+  [PASS] mixed-dtype router exact expert ids and payload slots
+  rows=256 max_abs=6.70552e-07 max_rel=5.23482e-06 (mixed FP32 norm / BF16 projection)
+  [PASS] router_topk mixed-dtype FP32 norm + BF16 projection
+  [PASS] mixed-dtype router exact expert ids and payload slots
+8 passed, 0 failed

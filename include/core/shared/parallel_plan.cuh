@@ -79,6 +79,52 @@ __host__ __device__ inline ParallelPlan NormalizePlan(const ParallelPlan& p)
     return n;
 }
 
+// FeedTargets — which devices MAY receive a host-submitted batch (§4.3/§7.3).
+// TP feeds the whole group (RouteToAllRanks). An active mixer group (EP / DP /
+// AFD) feeds that group, so the host never parks a batch on an F-only expert
+// rank; the real origin is then narrowed to ONE device by SelectMixerOrigin.
+// Anything else is legacy single-hint routing: the returned hint bit names the
+// hinted expert's device, though the host's RouteToDevice resolves actual
+// residency through the shared ExpertRouterMap for the no-mixer-group path.
+__host__ __device__ inline uint8_t FeedTargets(const ParallelPlan& p, uint32_t hint)
+{
+    if (IsTp(p)) return p.tp_group;
+    if (p.mixer_group != 0u) return p.mixer_group;
+    return (uint8_t)(1u << (hint & ((uint32_t)MAX_DEVICES - 1u)));
+}
+
+// SelectMixerOrigin — pick ONE device out of a candidate mask (issue #188).
+// Shortest queue wins; equal depths break toward `cursor` and rotate
+// deterministically (round-robin) instead of always landing on the lowest id.
+// `candidates` is validated against `active_devices`: a bit at or past the active
+// rank count is discarded, so an out-of-range group bit is never selected.
+// Returns the chosen device id, or MAX_DEVICES when no candidate is live.
+__host__ __device__ inline uint32_t SelectMixerOrigin(uint8_t candidates,
+                                                      uint32_t active_devices,
+                                                      const uint32_t* queue_depth,
+                                                      uint32_t cursor)
+{
+    if (active_devices > (uint32_t)MAX_DEVICES) active_devices = (uint32_t)MAX_DEVICES;
+    const uint8_t live = (uint8_t)((1u << active_devices) - 1u);
+    candidates &= live;
+    uint8_t eligible[MAX_DEVICES];
+    uint32_t n = 0u;
+    for (uint32_t d = 0u; d < active_devices; d++) {
+        if (((candidates >> d) & 1u) != 0u) eligible[n++] = (uint8_t)d;
+    }
+    if (n == 0u) return (uint32_t)MAX_DEVICES;
+
+    const uint32_t start = cursor % n;
+    uint32_t best = (uint32_t)eligible[start];
+    uint32_t best_q = queue_depth[best];
+    for (uint32_t k = 1u; k < n; k++) {
+        const uint32_t d = (uint32_t)eligible[(start + k) % n];
+        const uint32_t q = queue_depth[d];
+        if (q < best_q) { best = d; best_q = q; }
+    }
+    return best;
+}
+
 #ifdef __CUDACC__
 extern __device__ ParallelPlan g_plan_mailbox;
 extern __device__ ParallelPlan g_plan_installed;

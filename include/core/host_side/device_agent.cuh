@@ -236,6 +236,14 @@ public:
 
     ExpertMapLocal*   GetDeviceEML()          const { return d_expMapLocal_; }
     float*            GetExpertMatricesBase() const { return d_matrices_; }
+    // C-EP1: MoE expert weight table (per-(layer, expert) pointers). Null until
+    // BindExpertWeightTable. Stable for the daemon lifetime; the borrowed
+    // per-expert pointers come from the caller and are never freed here.
+    ExpertWeightTable* GetDeviceExpertWeights() const { return d_expert_weights_; }
+    // Bind the MoE expert weight table (spec §8.5). The table borrows device
+    // pointers owned by the caller (same model as BindExpertPool/DenseWeight).
+    bool BindExpertWeightTable(const ExpertWeightTable& table);
+    bool IsExpertWeightTableBound() const { return expert_weight_table_bound_; }
     ScoreBoard**      GetDeviceSBArray()      const { return d_sb_; }
     // Scheduling state getters
     DaemonStatus*      GetDeviceDS()        const { return d_ds_; }
@@ -369,12 +377,14 @@ private:
 #endif
 
     ExpertMapLocal* d_expMapLocal_;
+    ExpertWeightTable* d_expert_weights_{nullptr};   // C-EP1 MoE expert weight table
 
     // Currently bound weight-pool base. Freed at teardown ONLY when
     // owns_matrices_ — a client-supplied pool belongs to the client.
     float* d_matrices_{nullptr};
     bool   owns_matrices_{false};
     bool   expert_pool_bound_{false};
+    bool   expert_weight_table_bound_{false};
     // Owned pools displaced by a later bind. Never freed at rebind time (issued
     // jobs may still hold stamped Job.wt[] pointers into them); drained at teardown.
     std::vector<float*> retired_pools_;

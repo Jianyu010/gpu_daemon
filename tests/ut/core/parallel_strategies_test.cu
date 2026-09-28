@@ -192,6 +192,124 @@ void TestPp2()
           FanoutMaskFor(p, kCorePpRouteKind, 2u, kFanoutMaskFromPlan) == 0x2u);
 }
 
+void TestEpLowering()
+{
+    ParallelPlan p = MakeDefaultPlan();
+    p.ep_group = 0xCu;
+    p.mixer_group = 0x3u;
+    p.residual_owner = 0u;
+    Step st[8];
+    const BlockClass kinds[2] = {kA, kB};
+    const uint16_t layers[2] = {7u, 7u};
+    const uint8_t marks[2] = {STEP_FLAG_EP_DISPATCH, STEP_FLAG_EP_RETURN};
+    Build(st, kinds, layers, marks, 2u);
+    uint32_t entry = 0u;
+    const uint32_t n = LowerProgramInPlace(p, st, 2u, 8u, &entry);
+    const BlockClass want[5] = {
+        kA, tapid::ep::kCoreEpDispatchKind, kB,
+        tapid::ep::kCoreEpReturnKind, tapid::ep::kCoreEpCombineKind};
+    bool kinds_ok = n == 5u;
+    for (uint32_t i = 0u; kinds_ok && i < 5u; ++i)
+        kinds_ok = st[i].node_kind == want[i];
+    Check("ep: dispatch follows router and return/combine follow expert", kinds_ok);
+    bool pc_ok = n == 5u && st[4].next_pc == 4u &&
+        (st[4].flags & STEP_FLAG_TERMINAL) != 0u;
+    for (uint32_t i = 0u; pc_ok && i + 1u < n; ++i)
+        pc_ok = st[i].next_pc == i + 1u &&
+            (st[i].flags & (STEP_FLAG_EP_DISPATCH | STEP_FLAG_EP_RETURN |
+                            STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META)) == 0u;
+    Check("ep: fallthrough, marks cleared, and terminal moves to combine", pc_ok);
+    Check("ep: entry remap", entry == 0u);
+    Check("ep mask: dispatch reaches experts and mixers",
+          FanoutMaskFor(p, tapid::ep::kCoreEpDispatchKind, 7u,
+                        kFanoutMaskFromPlan) == 0xFu);
+    Check("ep mask: return reaches mixer group",
+          FanoutMaskFor(p, tapid::ep::kCoreEpReturnKind, 7u,
+                        kFanoutMaskFromPlan) == 0x3u);
+
+    Step mixed[4];
+    const uint8_t mixed_marks[2] = {
+        (uint8_t)(STEP_FLAG_TP_PARTIAL | STEP_FLAG_EP_DISPATCH), 0u};
+    Build(mixed, kinds, layers, mixed_marks, 2u);
+    Check("ep: combined TP and EP mark rejected until placement is specified",
+          LowerProgramInPlace(Tp2(), mixed, 2u, 4u, nullptr) == 0u);
+}
+
+void TestEpMoeCadence()
+{
+    // Full 48-layer MoE cadence (issue #188 program-v2): each 4-layer group lowers
+    // 12 LOGICAL steps (mixer, router[EP_DISPATCH], expert[EP_RETURN] x 4) to
+    // 24 PHYSICAL steps (mixer, router, core_ep_dispatch, expert, core_ep_return,
+    // core_ep_combine x 4). 12 groups -> 288 + final-norm = 289 physical steps,
+    // within MAX_PROGRAM_STEPS (512) and the device graph envelope
+    // (kDeviceGraphNodeCap == MAX_PROGRAM_STEPS; group cap = that x kMaxStagesPerNode).
+    ParallelPlan p = MakeDefaultPlan();
+    p.ep_group = 0xCu;
+    p.mixer_group = 0x3u;
+    p.residual_owner = 0u;
+
+    constexpr uint32_t kGroups = 12u;
+    constexpr uint32_t kStepsPerGroup = 12u;     // 4 layers * 3 logical nodes
+    constexpr uint32_t kPhysicalPerGroup = 24u;  // 12 logical -> 24 physical
+    constexpr uint32_t kLogicalTotal = kGroups * kStepsPerGroup + 1u;    // 144 + final norm
+    constexpr uint32_t kPhysicalTotal = kGroups * kPhysicalPerGroup + 1u; // 288 + final norm
+
+    Step st[512];
+    uint32_t n = 0u;
+    for (uint32_t g = 0u; g < kGroups; g++) {
+        const uint16_t base = (uint16_t)(g * 4u);
+        for (uint32_t l = 0u; l < 4u; l++) {
+            const uint16_t layer = (uint16_t)(base + l);
+            st[n++] = MakeStep(kA, layer, 0, 0u);                       // mixer
+            st[n++] = MakeStep(kB, layer, 0, STEP_FLAG_EP_DISPATCH);    // router
+            st[n++] = MakeStep(kT, layer, 0, STEP_FLAG_EP_RETURN);      // expert
+        }
+    }
+    st[n++] = MakeStep(kA, 48u, 0, STEP_FLAG_TERMINAL);                 // final norm
+    for (uint32_t i = 0u; i < n; i++)
+        st[i].next_pc = (i + 1u < n) ? i + 1u : i;   // straight-line, terminal self-loop
+    Check("ep cadence: 145 logical steps (12 groups * 12 + final norm)", n == kLogicalTotal);
+
+    uint32_t entry = 0u;
+    const uint32_t phys = LowerProgramInPlace(p, st, n, 512u, &entry);
+    Check("ep cadence: 24 physical steps/group -> 289 total (48 layers + final norm)",
+          phys == kPhysicalTotal);
+    Check("ep cadence: entry stays 0", entry == 0u);
+
+    // Per-group layout: 4 layers x [mixer, router, dispatch, expert, return, combine].
+    const BlockClass want_layer[6] = {kA, kB, tapid::ep::kCoreEpDispatchKind, kT,
+                                      tapid::ep::kCoreEpReturnKind, tapid::ep::kCoreEpCombineKind};
+    bool layout_ok = phys == kPhysicalTotal;
+    for (uint32_t g = 0u; layout_ok && g < kGroups; g++) {
+        const uint16_t base = (uint16_t)(g * 4u);
+        for (uint32_t l = 0u; layout_ok && l < 4u; l++) {
+            const uint32_t off = g * kPhysicalPerGroup + l * 6u;
+            for (uint32_t j = 0u; j < 6u; j++) {
+                layout_ok = st[off + j].node_kind == want_layer[j] &&
+                            st[off + j].layer_idx == (uint16_t)(base + l);
+            }
+        }
+    }
+    Check("ep cadence: per-group 4x[mixer,router,dispatch,expert,return,combine] layout",
+          layout_ok);
+
+    // Terminal final-norm ends the straight fallthrough chain.
+    const uint32_t last = kPhysicalTotal - 1u;
+    bool chain_ok = phys == kPhysicalTotal && st[last].node_kind == kA &&
+                    st[last].layer_idx == 48u &&
+                    (st[last].flags & STEP_FLAG_TERMINAL) != 0u;
+    for (uint32_t i = 0u; chain_ok && i + 1u < phys; i++)
+        chain_ok = chain_ok && st[i].next_pc == i + 1u;
+    chain_ok = chain_ok && st[last].next_pc == last;
+    Check("ep cadence: fallthrough chain reaches the terminal final norm", chain_ok);
+
+    // Capacity report: the physical program fits MAX_PROGRAM_STEPS and the device
+    // graph node envelope without raising either bound (this change only widens
+    // the folded-section body, not the unrolled-program caps).
+    Check("ep cadence: 289 physical steps fit MAX_PROGRAM_STEPS (512)",
+          phys <= (uint32_t)MAX_PROGRAM_STEPS);
+}
+
 void TestRejects()
 {
     Step st[4];
@@ -278,6 +396,68 @@ void TestResultCopies()
           ResultCopiesForPlan(p) == 1u);
 }
 
+ParallelPlan Ep2()
+{
+    ParallelPlan p = MakeDefaultPlan();
+    p.ep_group    = 0x3u;   // both devices own routed experts (DP-attn)
+    p.mixer_group = 0x3u;   // both accept host feed (mixers)
+    return p;
+}
+
+ParallelPlan Afd2A2F()
+{
+    ParallelPlan p = MakeDefaultPlan();
+    p.ep_group    = 0xCu;   // dev2/dev3 are F-only expert ranks
+    p.mixer_group = 0x3u;   // dev0/dev1 are the A (mixer) origins
+    return p;
+}
+
+void TestFeedTargets()
+{
+    Check("feed: legacy no-EP returns the hint device",
+          FeedTargets(MakeDefaultPlan(), 0u) == 0x1u &&
+          FeedTargets(MakeDefaultPlan(), 3u) == 0x8u);
+    Check("feed: TP returns the whole group",
+          FeedTargets(Tp2(), 0u) == 0x3u && FeedTargets(Tp2(), 99u) == 0x3u);
+    Check("feed: EP2 (mixers 0/1) returns the mixer group, not hint residency",
+          FeedTargets(Ep2(), 0u) == 0x3u);
+    Check("feed: AFD (mixers 0/1, F 2/3) returns mixers only, never F-only ranks",
+          FeedTargets(Afd2A2F(), 2u) == 0x3u && FeedTargets(Afd2A2F(), 0u) == 0x3u);
+}
+
+static void TestSelectMixerOrigin()
+{
+    // Equal depths round-robin through the group instead of always landing on dev0.
+    const uint32_t flat[4] = {0u, 0u, 0u, 0u};
+    Check("origin: round-robin cursor 0 -> dev0",
+          SelectMixerOrigin(0x3u, 2u, flat, 0u) == 0u);
+    Check("origin: round-robin cursor 1 -> dev1",
+          SelectMixerOrigin(0x3u, 2u, flat, 1u) == 1u);
+    Check("origin: round-robin cursor 2 wraps -> dev0",
+          SelectMixerOrigin(0x3u, 2u, flat, 2u) == 0u);
+
+    // Shortest queue dominates the cursor.
+    const uint32_t skew[4] = {3u, 0u, 0u, 0u};
+    Check("origin: shortest queue beats the round-robin start (any cursor)",
+          SelectMixerOrigin(0x3u, 2u, skew, 0u) == 1u &&
+          SelectMixerOrigin(0x3u, 2u, skew, 1u) == 1u);
+
+    // Single live candidate is deterministic regardless of cursor.
+    Check("origin: single candidate always chosen",
+          SelectMixerOrigin(0x2u, 2u, flat, 0u) == 1u &&
+          SelectMixerOrigin(0x2u, 2u, flat, 3u) == 1u);
+
+    // Mask bits at or past the active rank count are ignored.
+    Check("origin: out-of-range mask bit discarded (dev2/dev3 with active=2)",
+          SelectMixerOrigin(0xCu, 2u, flat, 0u) == (uint32_t)MAX_DEVICES);
+    Check("origin: out-of-range bit is discarded but in-range bit survives",
+          SelectMixerOrigin(0x9u, 2u, flat, 0u) == 0u);
+
+    // No live candidate -> MAX_DEVICES sentinel.
+    Check("origin: empty candidate set -> MAX_DEVICES",
+          SelectMixerOrigin(0x0u, 2u, flat, 0u) == (uint32_t)MAX_DEVICES);
+}
+
 }  // namespace
 
 REGISTER_SOP_VARIANT(ps_test_a2, kA, 2, kA2);
@@ -295,9 +475,13 @@ int main()
     TestTp2MissingVariant();
     TestTp4();
     TestPp2();
+    TestEpLowering();
+    TestEpMoeCadence();
     TestRejects();
     TestValidateAndMasks();
     TestResultCopies();
+    TestFeedTargets();
+    TestSelectMixerOrigin();
     printf("parallel_strategies_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

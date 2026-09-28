@@ -1,5 +1,7 @@
 #include "core/shared/auxiliary.cuh"
 #include "core/shared/device_config.cuh"
+#include "core/shared/data_substrate.cuh"
+#include "core/shared/routed_carrier.cuh"
 #include "core/device_side/worker/workers.cuh"
 #include "core/shared/sop_registry.cuh"   // WorkerDescFor descriptor metadata
 #include "core/device_side/daemon/scheduler_daemons.cuh" // Termination (S4 shadow violation stop)
@@ -211,8 +213,52 @@ __device__ void MarkJobFinished(const Job& job)
     job.sb->n_jobs_finished.fetch_add(1u, cuda::memory_order_release);
 }
 
-// Step 4: semantic expert lookup left the worker — JobIssuer resolves weights
-// via ResolveExpertWeightById (src/core/device_side/daemon/scheduler_daemons.cu) and stamps Job.wt[].
+// Resolve C-EP3 weights for the expert segment decoded by the dynamic graph.
+// The static Job prototype carries only the stride; the expert id varies by job.
+__device__ bool ResolveSegmentJobWeights(Job& job, uint32_t expert_id)
+{
+    if (expert_id == EXPERT_SELF) {
+        job.n_wt = 0u;
+        return true;
+    }
+    if (expert_id > (uint32_t)MAX_EXPERTS_PER_LAYER ||
+        job.sb == nullptr || job.sb->input_blocks[0] == nullptr ||
+        d_config.expert_weights == nullptr || job.weight_stride == 0u) {
+        return false;
+    }
+    const uint32_t layer = job.sb->input_blocks[0]->layer_idx;
+    const ExpertWeightEntry entry =
+        ResolveExpertWeightEntry(layer, expert_id);
+    if (entry.gate_up == 0u || entry.down == 0u ||
+        (entry.dtype != DType::F32 && entry.dtype != DType::BF16)) {
+        return false;
+    }
+    const WorkerDescLookup lookup = WorkerDescFor(job.func_type);
+    if (!lookup.available || lookup.desc == nullptr ||
+        lookup.desc->n_weights != job.n_wt) {
+        return false;
+    }
+
+    const bool down_matrix = lookup.desc->expert_matrix_base >= 2u;
+    uint64_t base = down_matrix ? entry.down : entry.gate_up;
+    uint32_t matrix_index = down_matrix
+        ? (uint32_t)lookup.desc->expert_matrix_base - 2u
+        : (uint32_t)lookup.desc->expert_matrix_base;
+    if (base == 0u || matrix_index + (uint32_t)job.n_wt >
+                           (down_matrix ? 1u : 2u)) {
+        return false;
+    }
+    const uint64_t stride_bytes = (uint64_t)job.weight_stride *
+                                  (uint64_t)DTypeBytes(entry.dtype);
+    for (uint32_t wi = 0u; wi < (uint32_t)job.n_wt; ++wi) {
+        job.wt[wi] = reinterpret_cast<const void*>(
+            base + (uint64_t)(matrix_index + wi) * stride_bytes);
+        job.wt_dtype[wi] = entry.dtype;
+    }
+    return true;
+}
+
+// Step 4: semantic expert lookup is per-job for segmented routed experts.
 __device__ void PersistentCore(uint32_t worker_id)
 {
     (*d_config.wsb)[worker_id].status.store(W_INITIALIZED, cuda::memory_order_release);
@@ -275,10 +321,7 @@ __device__ void PersistentCore(uint32_t worker_id)
                 const tapid::graph::DynamicGroupState& dynamic_group =
                     sb->dynamic_graph->groups[s_dynamic_job.group_idx];
                 s_j = d_config.node_rt[sb_idx].proto[s_dynamic_job.group_idx];
-                s_j.job_id =
-                    (s_dynamic_job.list_idx - dynamic_group.list_base) *
-                        dynamic_group.shape.jobs_per_row_tile +
-                    s_dynamic_job.job_idx;
+                s_j.job_id = s_dynamic_job.rect.job_id;
                 s_j.output_row_beg = s_dynamic_job.rect.row_beg;
                 s_j.output_row_end = s_dynamic_job.rect.row_end;
                 s_j.output_col_beg = s_dynamic_job.rect.col_beg;
@@ -306,11 +349,22 @@ __device__ void PersistentCore(uint32_t worker_id)
                 s_dequeue_ns = CoreWorkerOnDequeue(
                     worker_id, s_j, s_from_promotion);
 #endif
-                // Step 4: operands are pre-stamped by JobIssuer/JobDecoder. The
-                // worker wrapper materializes TileCtx and invokes bodies; it never
-                // performs semantic expert-map lookup.
+                // Ordinary stages use JobIssuer's stage-wide pointers. Segmented
+                // routed-expert stages resolve the table entry selected by this job.
                 s_swap_slot = s_j.weight_swap_slot;
-                if (s_j.n_wt > 0u && s_j.wt[0] == nullptr) {
+                bool segment_weights_ok = true;
+                if (s_j.n_wt > 0u && s_j.wt[0] == nullptr &&
+                    s_dynamic_job.rect.expert_id != UINT32_MAX) {
+                    segment_weights_ok = ResolveSegmentJobWeights(
+                        s_j, s_dynamic_job.rect.expert_id);
+                }
+                if (!segment_weights_ok) {
+                    printf("[gpu%u worker%u] expert weight table miss for expert %u func %u\n",
+                        d_config.self_device_id, worker_id,
+                        s_dynamic_job.rect.expert_id, (uint32_t)s_j.func_type);
+                    Termination(nullptr, D_ERROR, D_SOP_UNSUPPORTED);
+                    s_dequeued = false;
+                } else if (s_j.n_wt > 0u && s_j.wt[0] == nullptr) {
                     printf("[gpu%u worker%u] WorkerOP weight not available for func %u\n",
                         d_config.self_device_id, worker_id, (uint32_t)s_j.func_type);
                     s_dequeued = false;
@@ -339,6 +393,16 @@ __device__ void PersistentCore(uint32_t worker_id)
 #endif
         if (!all_job_done) {
             if (t.linear_id == 0) {
+                printf("[gpu%u worker%u] job body failed: func=%u stage=%u "
+                       "job_id=%u rect=[%u,%u)x[%u,%u) in_stride=%u "
+                       "out_stride=%u active_cols=%u inner=%u\n",
+                       d_config.self_device_id, worker_id,
+                       (uint32_t)s_j.func_type, (uint32_t)s_j.stage_idx,
+                       (uint32_t)s_j.job_id,
+                       (uint32_t)s_j.output_row_beg, (uint32_t)s_j.output_row_end,
+                       (uint32_t)s_j.output_col_beg, (uint32_t)s_j.output_col_end,
+                       (uint32_t)s_j.input_stride, (uint32_t)s_j.output_stride,
+                       (uint32_t)s_j.active_cols, (uint32_t)s_j.inner_dim);
                 (*d_config.wsb)[worker_id].status.store(W_ERROR, cuda::memory_order_release);
                 (*d_config.wsb)[worker_id].return_code.store(W_FAILED_TO_FINISH_A_JOB, cuda::memory_order_release);
                 s_j.sb->active_workers[worker_id] = 0;

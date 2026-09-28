@@ -481,6 +481,8 @@ static bool run_dim_rule_table()
 
     const KernelDescriptor idd{1u, 0u, StageDependency::RowStripe, KernelDimRule::Identity};
     const KernelDescriptor gml{1u, 2u, StageDependency::RowStripe, KernelDimRule::GemmLike};
+    const KernelDescriptor routed{
+        1u, 0u, StageDependency::RowStripe, KernelDimRule::RoutedContribution};
     const KernelDescriptor fused{
         1u, 2u, StageDependency::RowStripe, KernelDimRule::GemmLike,
         tapid::WeightLayoutRule::StagePacked,
@@ -505,6 +507,10 @@ static bool run_dim_rule_table()
     gp.gemm.tile_k = 21u;
     KernelExtent e = ApplyDimRule(gml, gp, 61u, 13u);
     ok = ok && e.rows == 61u && e.cols == 13u && e.inner_K == 21u;
+
+    // Routed contribution strips its final scalar weight from output columns.
+    KernelExtent r = ApplyDimRule(routed, zp, 42u, 3073u);
+    ok = ok && r.rows == 42u && r.cols == 3072u && r.inner_K == 3073u;
 
     return ok;
 }
@@ -703,7 +709,7 @@ int main()
     }
 
     report("descriptor table + body table + runtime dim rules", run_descriptor_probe());
-    report("KernelDimRule table: Identity/GemmLike derive active extents",
+    report("KernelDimRule table: identity, GEMM, and routed contribution extents",
            run_dim_rule_table());
     report("BuildTileCtx wrapper half + TileCtx emission/sidecar ABI", run_wrapper_probe());
     report("dtype guards + independent F32/BF16 FFN weight dispatch",

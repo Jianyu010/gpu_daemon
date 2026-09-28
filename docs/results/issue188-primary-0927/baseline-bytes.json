@@ -1,0 +1,1304 @@
+{
+  "checkpoint": "/data/models/Qwen3.5-122B-A10B",
+  "criterion": "bitwise_stable (tolerance-only repeat check revoked)",
+  "inflight_quota": 1,
+  "passed": false,
+  "provenance": {
+    "checkpoint_index_sha256": "c77116075a29fc3472512618b981645c84752348c350e34a87ca87d7bf6d2ba7",
+    "lib_mtime": 1790525018.8371358,
+    "lib_sha256": "6debfdab321b3769b2cf540518f868c8743ac87147a8dd082fa775b935d50470",
+    "makefile_arch": "sm_80",
+    "makefile_debug": "0",
+    "makefile_model": "qwen3_6_27b_dense",
+    "nvcc": null,
+    "python": "3.12.13",
+    "source_dirty": true,
+    "source_sha": "1a472a4f63d949332af233b0716c60b3078ddb3b"
+  },
+  "reference_dir": "/data/ljy/g2_1/qwen35-122b-4layer-reference-20260925",
+  "repeats": 5,
+  "results": {
+    "1024": {
+      "all_finite": true,
+      "bitwise_stable": false,
+      "first_divergent_flat_index": 1,
+      "layers": {
+        "layer0.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "191dc87b3e67c9b1ae0c12aa4608b2ff9d58943cac8024587015270d74db2179",
+            "191dc87b3e67c9b1ae0c12aa4608b2ff9d58943cac8024587015270d74db2179",
+            "191dc87b3e67c9b1ae0c12aa4608b2ff9d58943cac8024587015270d74db2179",
+            "191dc87b3e67c9b1ae0c12aa4608b2ff9d58943cac8024587015270d74db2179",
+            "191dc87b3e67c9b1ae0c12aa4608b2ff9d58943cac8024587015270d74db2179"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 257,
+            "bitwise_equal_fraction": 8.169809977213542e-05,
+            "elementwise_max_abs": 0.000998854637145996,
+            "elementwise_rms": 8.992905254179937e-06,
+            "finite": true,
+            "max_rel": 15.047844886779785,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 0.0003932908965965736,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 2912256
+          }
+        },
+        "layer0.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 287,
+          "pairwise_first_divergent_flat_index": [
+            287,
+            287,
+            6595,
+            287
+          ],
+          "repeat_sha256": [
+            "8efab1c3f82bad6857d4406900520235ffec16d798223582404a2962cc8e1b82",
+            "6556e35dce21a5023ab29a3bb682d6bab0448b3599573133e25165fc8560cd22",
+            "ef097cba44452f5e66d5211b7c7da433798922822266f119f8883f852906b7de",
+            "943cb7c2440b50da1c1138e9915c7e8d523c80a9ad72a98efa67ee9509cd26eb",
+            "6868b98a6b1f05057c712ad390be55c2614e19f94277f5e1e7a6dba50cb673de"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 181,
+            "bitwise_equal_fraction": 5.7538350423177086e-05,
+            "elementwise_max_abs": 0.0008308887481689453,
+            "elementwise_rms": 1.5320851552414834e-05,
+            "finite": true,
+            "max_rel": 255.71804809570312,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 0.0006621186024426762,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 3111936
+          }
+        },
+        "layer1.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 3,
+          "pairwise_first_divergent_flat_index": [
+            3,
+            3,
+            6145,
+            3
+          ],
+          "repeat_sha256": [
+            "9e9cc07e7495f5d3e009f9b6c2c5160db5dabcf80ceeb2fcff23de185f23cd4c",
+            "bc071b45518b6f92c8cb1782e3556715da7b41724676487d337bbd3ae754457f",
+            "d2d5e909bca120aa94a41627123d547096af6e7363e1cbea35778b460acb83e8",
+            "7c5c497202f26586fa42cb0c7c5170f9839fbc3773e892904c91358971e7da73",
+            "fda52170c2ec91b9d9a3f7c99fb52e1db1338deca0edcdda477db2a7935744f4"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 131,
+            "bitwise_equal_fraction": 4.1643778483072914e-05,
+            "elementwise_max_abs": 0.001001119613647461,
+            "elementwise_rms": 1.767874205346836e-05,
+            "finite": true,
+            "max_rel": 115.82746887207031,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 0.0006601465020331091,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 371712
+          }
+        },
+        "layer1.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 3,
+          "pairwise_first_divergent_flat_index": [
+            3,
+            234,
+            234,
+            3
+          ],
+          "repeat_sha256": [
+            "3b4a8fa1486d3e3e068aaf11f2a640f7c6f2bce0b65fa81ff98f264930fe7679",
+            "e64f8f26d2ee1a3c090abc26d3e442c2f8f3fb8535fa3c824387c0d099c75959",
+            "e9d284dc04d95dc33f787ac25e39a2209efa0efc32cfba25c72c684be4caf426",
+            "dd47856097800f077b5049eecab9c44f595cf3c93d0f9fdc83fc38c817ae227e",
+            "9801a3b2bf4c13efe2cd0a057b287582f944ff79ee4bd657faec967168bd3dc9"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 88,
+            "bitwise_equal_fraction": 2.7974446614583332e-05,
+            "elementwise_max_abs": 0.00349432323127985,
+            "elementwise_rms": 4.9954372921392215e-05,
+            "finite": true,
+            "max_rel": 1220.6473388671875,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 0.0018218848580142484,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 768100
+          }
+        },
+        "layer2.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 1,
+          "pairwise_first_divergent_flat_index": [
+            3,
+            3,
+            1,
+            1
+          ],
+          "repeat_sha256": [
+            "79b1b0c255e0027df5de6ed892723f0a9fbbe2d7f174251b85cc949d1f7c0ef8",
+            "290c656fcd68636b5ad63f9efbb43c2c26909951e795c03c29bd828994cb05b5",
+            "8ca99228737cf575e5d037791a7d32b58b323e7e82fc651765390913d245e37f",
+            "745990183ded7732ec6b5d4b864b7f8aa1345d4304cb09a2a8b93072704a33d0",
+            "3628e41f771b1af78692b64cafa6ff687c43705c02f343b1ad7c99737ab97808"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 73,
+            "bitwise_equal_fraction": 2.3206075032552082e-05,
+            "elementwise_max_abs": 0.0046645402908325195,
+            "elementwise_rms": 5.106488588149009e-05,
+            "finite": true,
+            "max_rel": 432.7669982910156,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 0.0015853766462334542,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 2451456
+          }
+        },
+        "layer2.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 1,
+          "pairwise_first_divergent_flat_index": [
+            1,
+            42,
+            1,
+            1
+          ],
+          "repeat_sha256": [
+            "696514b32d6c886d7d7759e47beccf53d117fc62789bf2c63da4fb618fd7c64e",
+            "b31d432f9d1b3787f56a64b1b62b1f506badbc7612ff039da136ff0e0350e3fe",
+            "df7d1efab5ec4a58f42447624947470c0395a2ba2bc866e5febc393e658cdad1",
+            "5e7c82505e1d6a4b4369e9768a0e72a1a856f4cdee4213b42deb5eec34906e9c",
+            "ca118d4a550763bb29cdc0ed429cc8ee5b16d739e60ad6a37850301e7af9c475"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 87,
+            "bitwise_equal_fraction": 2.765655517578125e-05,
+            "elementwise_max_abs": 0.004524350166320801,
+            "elementwise_rms": 8.613720652554382e-05,
+            "finite": true,
+            "max_rel": 695.924072265625,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 0.002632950855352638,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 2451456
+          }
+        },
+        "layer3.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 0,
+          "pairwise_first_divergent_flat_index": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "repeat_sha256": [
+            "a9ed221717b389c4fb93624356f585c6fc02b47885c8bf7a730eec41a4e9460b",
+            "abfcbb925a3ce73e4fff3d5942338106264f4ae74a886c6e9ba2a52977ba1d41",
+            "773f16bba2a3f79159cdadde0e8ea355a8adf165dd385be92c7088dfe30532ca",
+            "82b8a75f2b5443e1cd4a1aa9640c28d0b42465b06ae389319a1d7e8c14a87ce6",
+            "15cdbb2c12debc3f563d373893968ed661f6605467513b2a59f626de618f78c1"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 41,
+            "bitwise_equal_fraction": 1.3033548990885416e-05,
+            "elementwise_max_abs": 0.010761082172393799,
+            "elementwise_rms": 9.621158880063324e-05,
+            "finite": true,
+            "max_rel": 512.181884765625,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 0.00258994554953399,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 1671168
+          }
+        },
+        "layer3.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 0,
+          "pairwise_first_divergent_flat_index": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "repeat_sha256": [
+            "23a5b6b199ed5bbbe501ce3c6c08758a25b7a87b288d5028e161fa39072b0e5f",
+            "e88a5e38888128465bb66b28a440b0908ed445b5fb6dd916af3447acd5fc31b9",
+            "a239cf461f6d445b700cebd06abbdee469379180096be8de9b41f731b481c8e6",
+            "91fc8daa94c0742b07c010d15b03d8976629892948e0db48c6a4f5d22845f53a",
+            "4e6dbb46f260c1fbb546953ec639286dd385f77f2c9372e61e7032c369c803e4"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 37,
+            "bitwise_equal_fraction": 1.1761983235677084e-05,
+            "elementwise_max_abs": 0.013055920600891113,
+            "elementwise_rms": 0.00016657975040995938,
+            "finite": true,
+            "max_rel": 1880.351318359375,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 0.0043877303662325255,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 1671168
+          }
+        }
+      },
+      "pairwise_first_divergent_flat_index": [
+        1,
+        1,
+        1,
+        3
+      ],
+      "repeat_sha256": [
+        "e03f9d9c7329f9d1673b206ffdef7d92018041499f054fef2cea43f39cd07352",
+        "961e904c483af40e805e716d7665a32fa3323345677222bbad862a54907ed371",
+        "6df65fb7f1c55e76c0ae224c6ceb364bd3a5caf86a60b3f512394ec492952004",
+        "af9ad8e347a19a757b693aa0e712dcbec7e96aca5964ee6f2a95ea0aef9c42b3",
+        "fd893bb9b2cbdfc7a8eb76277078f2cd75da51f69a09fb26eac6dacd1d483122"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 35,
+        "bitwise_equal_fraction": 1.1126200358072916e-05,
+        "elementwise_max_abs": 0.4428539574146271,
+        "elementwise_rms": 0.011559902242917284,
+        "finite": true,
+        "max_rel": 9261.41015625,
+        "mismatched_elements": 89266,
+        "numel": 3145728,
+        "passed": false,
+        "rel_rms": 0.009199064168509541,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 1673348
+      }
+    },
+    "32": {
+      "all_finite": true,
+      "bitwise_stable": true,
+      "first_divergent_flat_index": null,
+      "layers": {
+        "layer0.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "beed59f069db3a5b8d1d0346e81b37ed34cba3dbcc047de173411253b10db7c3",
+            "beed59f069db3a5b8d1d0346e81b37ed34cba3dbcc047de173411253b10db7c3",
+            "beed59f069db3a5b8d1d0346e81b37ed34cba3dbcc047de173411253b10db7c3",
+            "beed59f069db3a5b8d1d0346e81b37ed34cba3dbcc047de173411253b10db7c3",
+            "beed59f069db3a5b8d1d0346e81b37ed34cba3dbcc047de173411253b10db7c3"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 10,
+            "bitwise_equal_fraction": 0.00010172526041666667,
+            "elementwise_max_abs": 0.0008081197738647461,
+            "elementwise_rms": 8.06367805364542e-06,
+            "finite": true,
+            "max_rel": 4.417041301727295,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 0.0003599983327597011,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 3072
+          }
+        },
+        "layer0.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "487b3918bb1e5bb5832b47aa504fd1cba2085bea937c3de5949ea2ab6f6c0d25",
+            "487b3918bb1e5bb5832b47aa504fd1cba2085bea937c3de5949ea2ab6f6c0d25",
+            "487b3918bb1e5bb5832b47aa504fd1cba2085bea937c3de5949ea2ab6f6c0d25",
+            "487b3918bb1e5bb5832b47aa504fd1cba2085bea937c3de5949ea2ab6f6c0d25",
+            "487b3918bb1e5bb5832b47aa504fd1cba2085bea937c3de5949ea2ab6f6c0d25"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 4,
+            "bitwise_equal_fraction": 4.0690104166666664e-05,
+            "elementwise_max_abs": 0.0006337761878967285,
+            "elementwise_rms": 7.552783021144072e-06,
+            "finite": true,
+            "max_rel": 9.278351783752441,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 0.0003329390612918594,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 3072
+          }
+        },
+        "layer1.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "2256db1870dd251443da23ef9f05f3c1426f811d6baae03afe5b51db190dd551",
+            "2256db1870dd251443da23ef9f05f3c1426f811d6baae03afe5b51db190dd551",
+            "2256db1870dd251443da23ef9f05f3c1426f811d6baae03afe5b51db190dd551",
+            "2256db1870dd251443da23ef9f05f3c1426f811d6baae03afe5b51db190dd551",
+            "2256db1870dd251443da23ef9f05f3c1426f811d6baae03afe5b51db190dd551"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 4,
+            "bitwise_equal_fraction": 4.0690104166666664e-05,
+            "elementwise_max_abs": 0.0005525350570678711,
+            "elementwise_rms": 1.1734166409731807e-05,
+            "finite": true,
+            "max_rel": 11.039198875427246,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 0.0004497466351805179,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 61440
+          }
+        },
+        "layer1.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 15361,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            15361,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "c3501b7f9c3044ac27ebdeab361e707801135ff78dbbd725abdf7885534d8049",
+            "c3501b7f9c3044ac27ebdeab361e707801135ff78dbbd725abdf7885534d8049",
+            "2fad55b9f112fc7472bcc7a01b3fe1ade81b8f1901499da09edd252b3688b090",
+            "c3501b7f9c3044ac27ebdeab361e707801135ff78dbbd725abdf7885534d8049",
+            "c3501b7f9c3044ac27ebdeab361e707801135ff78dbbd725abdf7885534d8049"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 2,
+            "bitwise_equal_fraction": 2.0345052083333332e-05,
+            "elementwise_max_abs": 0.0020268582738935947,
+            "elementwise_rms": 9.447825382066694e-05,
+            "finite": true,
+            "max_rel": 1220.6466064453125,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 0.003556267468612419,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 11099
+          }
+        },
+        "layer2.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "beb77d6a0024cad29e8b7b81ea5783671c8798c0476b22603ba7afb1af385dd9",
+            "beb77d6a0024cad29e8b7b81ea5783671c8798c0476b22603ba7afb1af385dd9",
+            "beb77d6a0024cad29e8b7b81ea5783671c8798c0476b22603ba7afb1af385dd9",
+            "beb77d6a0024cad29e8b7b81ea5783671c8798c0476b22603ba7afb1af385dd9",
+            "beb77d6a0024cad29e8b7b81ea5783671c8798c0476b22603ba7afb1af385dd9"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 3,
+            "bitwise_equal_fraction": 3.0517578125e-05,
+            "elementwise_max_abs": 0.0019280929118394852,
+            "elementwise_rms": 9.705682107014224e-05,
+            "finite": true,
+            "max_rel": 430.1231384277344,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 0.003200812968305904,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 11099
+          }
+        },
+        "layer2.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 6147,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            6147,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "73e4967842450ea8d49e78ec86b3c491559e8b1df2f97335a354b547013c1c3c",
+            "73e4967842450ea8d49e78ec86b3c491559e8b1df2f97335a354b547013c1c3c",
+            "e1228e59624c6a4f45dd24fdff0279bca124c80a965acc01fb8a0813540fe2f1",
+            "73e4967842450ea8d49e78ec86b3c491559e8b1df2f97335a354b547013c1c3c",
+            "73e4967842450ea8d49e78ec86b3c491559e8b1df2f97335a354b547013c1c3c"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 3,
+            "bitwise_equal_fraction": 3.0517578125e-05,
+            "elementwise_max_abs": 0.0018488597124814987,
+            "elementwise_rms": 9.833862353246614e-05,
+            "finite": true,
+            "max_rel": 105.3261947631836,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 0.003190174246578621,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 10369
+          }
+        },
+        "layer3.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 18432,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            89088,
+            18432,
+            null
+          ],
+          "repeat_sha256": [
+            "1a387f2095691a2247fe0a1b18db7e3249d65584d1c57464852afecddc96e9dd",
+            "1a387f2095691a2247fe0a1b18db7e3249d65584d1c57464852afecddc96e9dd",
+            "dd0f53819aab6810539d2f04b1c834637089fbb5adeda3e8fc9cf3682ae28da8",
+            "5a42c50244f02655ab8db82bf0cb12bac475b18379e54a98f9b2bccc1af45b60",
+            "1a387f2095691a2247fe0a1b18db7e3249d65584d1c57464852afecddc96e9dd"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 3,
+            "bitwise_equal_fraction": 3.0517578125e-05,
+            "elementwise_max_abs": 0.002145528793334961,
+            "elementwise_rms": 0.00010442864865421005,
+            "finite": true,
+            "max_rel": 427.6330871582031,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 0.0031182583677863375,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 18432
+          }
+        },
+        "layer3.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "94fb94a413b01b80a56b7b2bd954130d0b38457c2b983f6977440e3c66a74188",
+            "94fb94a413b01b80a56b7b2bd954130d0b38457c2b983f6977440e3c66a74188",
+            "94fb94a413b01b80a56b7b2bd954130d0b38457c2b983f6977440e3c66a74188",
+            "94fb94a413b01b80a56b7b2bd954130d0b38457c2b983f6977440e3c66a74188",
+            "94fb94a413b01b80a56b7b2bd954130d0b38457c2b983f6977440e3c66a74188"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1,
+            "bitwise_equal_fraction": 1.0172526041666666e-05,
+            "elementwise_max_abs": 0.002051234245300293,
+            "elementwise_rms": 0.000103983564283761,
+            "finite": true,
+            "max_rel": 67.91490173339844,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 0.0030104526131039503,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 9216
+          }
+        }
+      },
+      "pairwise_first_divergent_flat_index": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "repeat_sha256": [
+        "a476733dfeea2f5fbe8e58062213571dc9608ce72cdc57af99e8afae74264cd1",
+        "a476733dfeea2f5fbe8e58062213571dc9608ce72cdc57af99e8afae74264cd1",
+        "a476733dfeea2f5fbe8e58062213571dc9608ce72cdc57af99e8afae74264cd1",
+        "a476733dfeea2f5fbe8e58062213571dc9608ce72cdc57af99e8afae74264cd1",
+        "a476733dfeea2f5fbe8e58062213571dc9608ce72cdc57af99e8afae74264cd1"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 0,
+        "bitwise_equal_fraction": 0.0,
+        "elementwise_max_abs": 0.16354340314865112,
+        "elementwise_rms": 0.008832379543430864,
+        "finite": true,
+        "max_rel": 2492.9697265625,
+        "mismatched_elements": 2177,
+        "numel": 98304,
+        "passed": false,
+        "rel_rms": 0.006310236019251954,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 11099
+      }
+    },
+    "4": {
+      "all_finite": true,
+      "bitwise_stable": false,
+      "first_divergent_flat_index": 1,
+      "layers": {
+        "layer0.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "3b421a6b34127dfcd722cf08ab59fe7833d7f11427f59f06e135190888c64387",
+            "3b421a6b34127dfcd722cf08ab59fe7833d7f11427f59f06e135190888c64387",
+            "3b421a6b34127dfcd722cf08ab59fe7833d7f11427f59f06e135190888c64387",
+            "3b421a6b34127dfcd722cf08ab59fe7833d7f11427f59f06e135190888c64387",
+            "3b421a6b34127dfcd722cf08ab59fe7833d7f11427f59f06e135190888c64387"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 2,
+            "bitwise_equal_fraction": 0.00016276041666666666,
+            "elementwise_max_abs": 0.0008081197738647461,
+            "elementwise_rms": 1.1299056337970372e-05,
+            "finite": true,
+            "max_rel": 3.114313840866089,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 0.0005016150088042751,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 3072
+          }
+        },
+        "layer0.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "19ccf03ec3ea7d2a4b55167490703f04c87a4883529b48fd6f1f0ebed78beed7",
+            "19ccf03ec3ea7d2a4b55167490703f04c87a4883529b48fd6f1f0ebed78beed7",
+            "19ccf03ec3ea7d2a4b55167490703f04c87a4883529b48fd6f1f0ebed78beed7",
+            "19ccf03ec3ea7d2a4b55167490703f04c87a4883529b48fd6f1f0ebed78beed7",
+            "19ccf03ec3ea7d2a4b55167490703f04c87a4883529b48fd6f1f0ebed78beed7"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1,
+            "bitwise_equal_fraction": 8.138020833333333e-05,
+            "elementwise_max_abs": 0.0006337761878967285,
+            "elementwise_rms": 9.808306987253455e-06,
+            "finite": true,
+            "max_rel": 4.67605447769165,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 0.0004285418968916085,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 3072
+          }
+        },
+        "layer1.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 6145,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            6145,
+            null
+          ],
+          "repeat_sha256": [
+            "a236299f5a948bc45ad4fffb6664418d18ce8ab6533bc4a7b78d606a25b071fc",
+            "a236299f5a948bc45ad4fffb6664418d18ce8ab6533bc4a7b78d606a25b071fc",
+            "a236299f5a948bc45ad4fffb6664418d18ce8ab6533bc4a7b78d606a25b071fc",
+            "04f6fad06c68047499032c4e51609c3f9403c4170d8406e1b158f9dfecc41233",
+            "a236299f5a948bc45ad4fffb6664418d18ce8ab6533bc4a7b78d606a25b071fc"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 0,
+            "bitwise_equal_fraction": 0.0,
+            "elementwise_max_abs": 0.0005204081535339355,
+            "elementwise_rms": 1.368335422142639e-05,
+            "finite": true,
+            "max_rel": 1.5483967065811157,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 0.0005268683940023496,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 9216
+          }
+        },
+        "layer1.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "fbc9d5e09fbc5aa60fc2bc167d1ffab7edb7d6c00cb99a8bc569bba568bd1084",
+            "fbc9d5e09fbc5aa60fc2bc167d1ffab7edb7d6c00cb99a8bc569bba568bd1084",
+            "fbc9d5e09fbc5aa60fc2bc167d1ffab7edb7d6c00cb99a8bc569bba568bd1084",
+            "fbc9d5e09fbc5aa60fc2bc167d1ffab7edb7d6c00cb99a8bc569bba568bd1084",
+            "fbc9d5e09fbc5aa60fc2bc167d1ffab7edb7d6c00cb99a8bc569bba568bd1084"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 0,
+            "bitwise_equal_fraction": 0.0,
+            "elementwise_max_abs": 0.0020268470980226994,
+            "elementwise_rms": 0.0002653150861190653,
+            "finite": true,
+            "max_rel": 1220.6448974609375,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 0.0099351753459282,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 11099
+          }
+        },
+        "layer2.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 3,
+          "pairwise_first_divergent_flat_index": [
+            3,
+            null,
+            null,
+            6144
+          ],
+          "repeat_sha256": [
+            "b1d6ea182335692fd3922007542e8e65e1081f5563f25df128003bb7300f884b",
+            "50de5bba9e7c36414e5e377b24d2ae2cb47c3c17e26b8bd00317bbe56830e37c",
+            "b1d6ea182335692fd3922007542e8e65e1081f5563f25df128003bb7300f884b",
+            "b1d6ea182335692fd3922007542e8e65e1081f5563f25df128003bb7300f884b",
+            "05a296bc907b0202b0a4a5c460602f4a22feae844e4883576e462c8d4035a207"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 0,
+            "bitwise_equal_fraction": 0.0,
+            "elementwise_max_abs": 0.0019280817359685898,
+            "elementwise_rms": 0.00026568685759122184,
+            "finite": true,
+            "max_rel": 430.0258483886719,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 0.008685749015542749,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 11099
+          }
+        },
+        "layer2.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "fbd83eb249b153865e954d2a243e3b0ba61a0e818d48ed01c572e5f0ad1ad2f0",
+            "fbd83eb249b153865e954d2a243e3b0ba61a0e818d48ed01c572e5f0ad1ad2f0",
+            "fbd83eb249b153865e954d2a243e3b0ba61a0e818d48ed01c572e5f0ad1ad2f0",
+            "fbd83eb249b153865e954d2a243e3b0ba61a0e818d48ed01c572e5f0ad1ad2f0",
+            "fbd83eb249b153865e954d2a243e3b0ba61a0e818d48ed01c572e5f0ad1ad2f0"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1,
+            "bitwise_equal_fraction": 8.138020833333333e-05,
+            "elementwise_max_abs": 0.0018488554051145911,
+            "elementwise_rms": 0.0002676893238517997,
+            "finite": true,
+            "max_rel": 105.36410522460938,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 0.008403996671855811,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 10369
+          }
+        },
+        "layer3.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 9217,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            9217,
+            null
+          ],
+          "repeat_sha256": [
+            "5a9d7b53221ef0b16f5a7c7b8839b248df059e3042e70901c13b1a5543812a7a",
+            "5a9d7b53221ef0b16f5a7c7b8839b248df059e3042e70901c13b1a5543812a7a",
+            "5a9d7b53221ef0b16f5a7c7b8839b248df059e3042e70901c13b1a5543812a7a",
+            "f2861d6354823d5210e965884a106fc6dd29d5fc744d420db89a79b307eb6d05",
+            "5a9d7b53221ef0b16f5a7c7b8839b248df059e3042e70901c13b1a5543812a7a"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 0,
+            "bitwise_equal_fraction": 0.0,
+            "elementwise_max_abs": 0.0018439034465700388,
+            "elementwise_rms": 0.00026827514049484964,
+            "finite": true,
+            "max_rel": 425.0606994628906,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 0.007805718457228554,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 10369
+          }
+        },
+        "layer3.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "ce1ab21669932c3e73428df418c4144c3f9e6ff9aa5bae522d5e15b6092235f4",
+            "ce1ab21669932c3e73428df418c4144c3f9e6ff9aa5bae522d5e15b6092235f4",
+            "ce1ab21669932c3e73428df418c4144c3f9e6ff9aa5bae522d5e15b6092235f4",
+            "ce1ab21669932c3e73428df418c4144c3f9e6ff9aa5bae522d5e15b6092235f4",
+            "ce1ab21669932c3e73428df418c4144c3f9e6ff9aa5bae522d5e15b6092235f4"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1,
+            "bitwise_equal_fraction": 8.138020833333333e-05,
+            "elementwise_max_abs": 0.0020514726638793945,
+            "elementwise_rms": 0.0002698590583393679,
+            "finite": true,
+            "max_rel": 36.127105712890625,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 0.007604412778761867,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 9216
+          }
+        }
+      },
+      "pairwise_first_divergent_flat_index": [
+        null,
+        null,
+        1,
+        null
+      ],
+      "repeat_sha256": [
+        "4b412fdb483c3aa567517e2a6e1b270e78b63e230193e417de632dc39f4fc049",
+        "4b412fdb483c3aa567517e2a6e1b270e78b63e230193e417de632dc39f4fc049",
+        "4b412fdb483c3aa567517e2a6e1b270e78b63e230193e417de632dc39f4fc049",
+        "02431d6548b57a7be7946c532b976e1ce33a1e3f38fcbc78fc45a3603608c049",
+        "4b412fdb483c3aa567517e2a6e1b270e78b63e230193e417de632dc39f4fc049"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 0,
+        "bitwise_equal_fraction": 0.0,
+        "elementwise_max_abs": 0.16354233026504517,
+        "elementwise_rms": 0.02301800039047376,
+        "finite": true,
+        "max_rel": 36.0655403137207,
+        "mismatched_elements": 2068,
+        "numel": 12288,
+        "passed": false,
+        "rel_rms": 0.01578694569639941,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 11099
+      }
+    },
+    "64": {
+      "all_finite": true,
+      "bitwise_stable": false,
+      "first_divergent_flat_index": 6145,
+      "layers": {
+        "layer0.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "5a0802e250b27c9374e9259eae5680e5288939191e4b57e62badcc4b4ff713fb",
+            "5a0802e250b27c9374e9259eae5680e5288939191e4b57e62badcc4b4ff713fb",
+            "5a0802e250b27c9374e9259eae5680e5288939191e4b57e62badcc4b4ff713fb",
+            "5a0802e250b27c9374e9259eae5680e5288939191e4b57e62badcc4b4ff713fb",
+            "5a0802e250b27c9374e9259eae5680e5288939191e4b57e62badcc4b4ff713fb"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 20,
+            "bitwise_equal_fraction": 0.00010172526041666667,
+            "elementwise_max_abs": 0.0009744167327880859,
+            "elementwise_rms": 8.888169982281884e-06,
+            "finite": true,
+            "max_rel": 6.963848114013672,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 0.0003922545429773028,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 116736
+          }
+        },
+        "layer0.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 110628,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            110628,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "8fdb6540657ef03ee7f2a3bad908faed62911430b3b38ee23906eb8f67a9297d",
+            "8fdb6540657ef03ee7f2a3bad908faed62911430b3b38ee23906eb8f67a9297d",
+            "94f06daf904c2573299e9b959c26d5fd21f56ee4639d1e0d926823978baa26ab",
+            "8fdb6540657ef03ee7f2a3bad908faed62911430b3b38ee23906eb8f67a9297d",
+            "8fdb6540657ef03ee7f2a3bad908faed62911430b3b38ee23906eb8f67a9297d"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 10,
+            "bitwise_equal_fraction": 5.0862630208333336e-05,
+            "elementwise_max_abs": 0.0007975101470947266,
+            "elementwise_rms": 1.1083213913320524e-05,
+            "finite": true,
+            "max_rel": 65.1848373413086,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 0.0004842547424998948,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 116736
+          }
+        },
+        "layer1.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 125961,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            125961,
+            null
+          ],
+          "repeat_sha256": [
+            "5fa67180b3fbeb66ce00e280f5aeea427ad08b3c2b51a7abe0017d23cb32054a",
+            "5fa67180b3fbeb66ce00e280f5aeea427ad08b3c2b51a7abe0017d23cb32054a",
+            "5fa67180b3fbeb66ce00e280f5aeea427ad08b3c2b51a7abe0017d23cb32054a",
+            "3200a2bfaa167cbf06f858fd943cdb3ba2587c3136fa15d739c59179757842fc",
+            "5fa67180b3fbeb66ce00e280f5aeea427ad08b3c2b51a7abe0017d23cb32054a"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 6,
+            "bitwise_equal_fraction": 3.0517578125e-05,
+            "elementwise_max_abs": 0.0006541013717651367,
+            "elementwise_rms": 1.4112024806259113e-05,
+            "finite": true,
+            "max_rel": 11.03803539276123,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 0.0005380215379915989,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 116736
+          }
+        },
+        "layer1.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 125953,
+          "pairwise_first_divergent_flat_index": [
+            165951,
+            168453,
+            168453,
+            125953
+          ],
+          "repeat_sha256": [
+            "cc9685529464cd619c890449525d4c3da77879dc938de63d20aa3369ac7a23a5",
+            "7bfc9a94c463a86b8fda4e5a41c1d1dbd65a2691c61cb42037c33d59df4129ab",
+            "bdc5f7faa69db2ff957c213c302ec4753c50305d1447397b99e25833d02b0281",
+            "bdc5f7faa69db2ff957c213c302ec4753c50305d1447397b99e25833d02b0281",
+            "37ed80b620137621a053b095ef7e7ef56fafd0b7fdcd74eb6015c478fd64feab"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 8,
+            "bitwise_equal_fraction": 4.0690104166666664e-05,
+            "elementwise_max_abs": 0.002026852685958147,
+            "elementwise_rms": 6.782652359667987e-05,
+            "finite": true,
+            "max_rel": 1220.6478271484375,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 0.002538430544676806,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 11099
+          }
+        },
+        "layer2.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 36867,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            36867,
+            36867,
+            36867
+          ],
+          "repeat_sha256": [
+            "39536d665100ad8f2e52e81b741e7af14ca5a576eb2dfaea7f86da304a9401f9",
+            "39536d665100ad8f2e52e81b741e7af14ca5a576eb2dfaea7f86da304a9401f9",
+            "577c445428595d6d97cb95799743e1847cba2c1d3334844a63750da661518384",
+            "221ae3ddee8ecbd826980b42ba6cdc776381267257ec83283f9f57a00add075e",
+            "3d894d12b55124d72d5bc3a5e591ed10434c1d054c38fa7a2d96d87fa5b20cfd"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 5,
+            "bitwise_equal_fraction": 2.5431315104166668e-05,
+            "elementwise_max_abs": 0.0019280891865491867,
+            "elementwise_rms": 7.001366423711096e-05,
+            "finite": true,
+            "max_rel": 428.837646484375,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 0.0023039497732243695,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 11099
+          }
+        },
+        "layer2.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 165889,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            165889,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "c7ea2601e61de0890b62fa25ee6bb6bd987cdeab2370bd0ecece77bef8227628",
+            "c7ea2601e61de0890b62fa25ee6bb6bd987cdeab2370bd0ecece77bef8227628",
+            "5b88874293805044dffcddda37ae9d2c9eb7d7e784caba0883cc0639831e33e3",
+            "c7ea2601e61de0890b62fa25ee6bb6bd987cdeab2370bd0ecece77bef8227628",
+            "c7ea2601e61de0890b62fa25ee6bb6bd987cdeab2370bd0ecece77bef8227628"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 4,
+            "bitwise_equal_fraction": 2.0345052083333332e-05,
+            "elementwise_max_abs": 0.0025133928284049034,
+            "elementwise_rms": 0.00011655992818015296,
+            "finite": true,
+            "max_rel": 105.29842376708984,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 0.0037818668540230806,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 121913
+          }
+        },
+        "layer3.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 165889,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            165889,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "d55ce4379580ff5723e935344ef7c50dfeb8b4a4041df1a2f0d8dad017f03878",
+            "d55ce4379580ff5723e935344ef7c50dfeb8b4a4041df1a2f0d8dad017f03878",
+            "f933759d5490f272be8b3d29b8c602f364eeb5775273ac0650b9ba4761c38dd4",
+            "d55ce4379580ff5723e935344ef7c50dfeb8b4a4041df1a2f0d8dad017f03878",
+            "d55ce4379580ff5723e935344ef7c50dfeb8b4a4041df1a2f0d8dad017f03878"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 3,
+            "bitwise_equal_fraction": 1.52587890625e-05,
+            "elementwise_max_abs": 0.002927064895629883,
+            "elementwise_rms": 0.0001215506773974307,
+            "finite": true,
+            "max_rel": 425.4994812011719,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 0.0036390755700852085,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 119808
+          }
+        },
+        "layer3.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 125953,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            125953
+          ],
+          "repeat_sha256": [
+            "02945dfc1322895711d5640fde1c74b33fe1362fae77ace1f659a21fa50125dd",
+            "02945dfc1322895711d5640fde1c74b33fe1362fae77ace1f659a21fa50125dd",
+            "02945dfc1322895711d5640fde1c74b33fe1362fae77ace1f659a21fa50125dd",
+            "02945dfc1322895711d5640fde1c74b33fe1362fae77ace1f659a21fa50125dd",
+            "98204db2b9823680a9d8f90867c071e611425eb16dc6b8b0c7244667c3860b03"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 5,
+            "bitwise_equal_fraction": 2.5431315104166668e-05,
+            "elementwise_max_abs": 0.0040642814710736275,
+            "elementwise_rms": 0.0002097995128913414,
+            "finite": true,
+            "max_rel": 161.71145629882812,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 0.006106816476406747,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 165838
+          }
+        }
+      },
+      "pairwise_first_divergent_flat_index": [
+        15364,
+        null,
+        165889,
+        6145
+      ],
+      "repeat_sha256": [
+        "14ae10a1548e5833a4f4cd9a099cad8409a58c0e1a2bec03e8a1a5c792196009",
+        "20c80caa786eff35344e3ff3ed859311310ec567bd7571fdce1b7bc2632e8105",
+        "14ae10a1548e5833a4f4cd9a099cad8409a58c0e1a2bec03e8a1a5c792196009",
+        "6b2e887b1592b16ea936992d2752fdf799c76e281de25e1512f3bd6e1efdde85",
+        "608be7129aca312d64ba5b375b88b2ee932c04447094c4aec9253ccfa0482da2"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 1,
+        "bitwise_equal_fraction": 5.086263020833333e-06,
+        "elementwise_max_abs": 0.23118135333061218,
+        "elementwise_rms": 0.014154946065336417,
+        "finite": true,
+        "max_rel": 2149.22509765625,
+        "mismatched_elements": 8990,
+        "numel": 196608,
+        "passed": false,
+        "rel_rms": 0.010172180145575952,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 165838
+      }
+    }
+  },
+  "runtime": {
+    "cuda": "13.0",
+    "gpu_name": "NVIDIA L20X",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.14.1"
+  },
+  "schema": "tapid.qwen35_122b.ep.bitwise_baseline.v1",
+  "token_lengths": [
+    4,
+    32,
+    64,
+    1024
+  ],
+  "work_slabs": 9
+}

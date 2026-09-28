@@ -268,6 +268,8 @@ __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to)
     to->expert_id      = ti->expert_id;
     to->token_col_n    = ti->token_col_n;
     to->token_row_n    = ti->token_row_n;
+    to->routed_payload_cols = 0u;
+    to->routed_slot_count = 0u;
     to->dtype          = ti->dtype;   // #71: dtype travels the advance, like TokenId
     to->request_id     = ti->request_id;
     to->count.store(0u, cuda::memory_order_release);
@@ -582,6 +584,8 @@ __device__ void InitRemoteOutBuffer(DataBlock* ti, DataBlock* to, uint32_t pc_ou
     to->expert_id      = ti->expert_id;
     to->token_col_n    = ti->token_col_n;
     to->token_row_n    = ti->token_row_n;
+    to->routed_payload_cols = 0u;
+    to->routed_slot_count = 0u;
     to->dtype          = ti->dtype;   // #71: dtype travels the advance, like TokenId
     to->request_id     = ti->request_id;
     to->bound_sb       = nullptr;             // receiver owns it via land-!=-run admission
@@ -631,6 +635,14 @@ struct CombineWindow {
     uint32_t   cursor;                   // rows placed (seq bases allocated from here)
     uint32_t   n_seqs;
     uint32_t   n_emitted;
+    // Slot-ordered deterministic layout (EP WeightedSum combine): the uniform
+    // contribution slot count R (declared expected count). 0 = not yet decided
+    // (first arrival sets it) or a non-slot combine. The sink matrix then stores
+    // R tightly packed vectors per token, independently of the slab row stride.
+    uint32_t   slot_count;
+    // Membership is metadata, not part of the packed payload. JobIssuer is its
+    // sole writer; clear a token only when its sequence enters this window.
+    uint32_t   seen_slots[N_ROWS_BUFFER][(tapid::ep::kExpertBucketCount + 31u) / 32u];
     // in_flight: WIN_CONSUME/WIN_EMIT set by JobIssuer at issue; cleared to WIN_FREE by
     // SBW when the corresponding batch completes (device-scope handshake).
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_flight;
@@ -691,6 +703,7 @@ __device__ CombineWindow* OpenCombineWindow(uint32_t pc)
     free_slot->cursor = 0u;
     free_slot->n_seqs = 0u;
     free_slot->n_emitted = 0u;
+    free_slot->slot_count = 0u;
     free_slot->in_flight.store(WIN_FREE, cuda::memory_order_release);
     return free_slot;
 }
@@ -795,10 +808,22 @@ __device__ void ClosePinnedSource(uint32_t pc)
 // Consume-time placement (JobIssuer thread 0; serialized by in_flight). Stamps the
 // arrival's DestRoute with the window destination (batch_id = seq_base + pos; kv_loc:
 // 0 = first branch STOREs, 1 = later branches ACCUMULATE) and updates the window's
-// per-row ContribCount + per-seq ready counters. Returns false on window overflow.
+// per-row ContribCount + per-seq ready counters. For the deterministic slot-ordered
+// combine (slot_ordered == true), batch_id = dest * R + slot (a stable per-token
+// per-slot sink row) and kv_loc carries the preserved slot ordinal; every other
+// combine keeps the legacy store/accumulate stamp. Returns false on window overflow
+// or malformed/inconsistent input.
 __device__ bool PlaceArrivalRows(
-    CombineWindow* win, DataBlock* arrival, uint32_t output_cols, uint16_t k_static)
+    CombineWindow* win, DataBlock* arrival, uint32_t output_cols, uint16_t k_static,
+    bool slot_ordered)
 {
+    if (arrival == nullptr || arrival->token_id == nullptr ||
+        arrival->dest_route == nullptr || arrival->token_row_n > arrival->n_rows_meta ||
+        win->sink->matrix == nullptr || win->sink->token_id == nullptr ||
+        win->sink->contrib_count == nullptr || output_cols == 0u ||
+        output_cols > win->sink->token_col_cap) return false;
+    if (slot_ordered && (arrival->contrib_count == nullptr ||
+                        win->sink->dtype != DType::F32)) return false;
     if (win->sink->token_col_n == 0u) {
         win->sink->token_col_n = output_cols;
     } else if (win->sink->token_col_n != output_cols) {
@@ -807,6 +832,14 @@ __device__ bool PlaceArrivalRows(
     const uint32_t n = min(arrival->token_row_n, arrival->n_rows_meta);
     for (uint32_t r = 0; r < n; r++) {
         const TokenId tok = arrival->token_id[r];
+        uint32_t R = 0u;
+        if (slot_ordered) {
+            R = k_static ? k_static : arrival->contrib_count[r].expected;
+            if (R == 0u || R > tapid::ep::kExpertBucketCount ||
+                arrival->contrib_count[r].expected != R) return false;
+            if (win->slot_count == 0u) win->slot_count = R;
+            if (win->slot_count != R) return false;
+        }
         int s = -1;
         for (uint32_t i = 0; i < win->n_seqs; i++) {
             if (win->seq_ids[i] == tok.seq_id) { s = (int)i; break; }
@@ -815,7 +848,13 @@ __device__ bool PlaceArrivalRows(
             if (win->n_seqs >= MAX_WINDOW_SEQS) return false;
             if (tok.seq_rows == 0u) return false;
             const uint32_t rows = tok.seq_rows;
-            if (win->cursor + rows > win->sink->n_rows_meta) return false;
+            const uint64_t total_rows = (uint64_t)win->cursor + rows;
+            if (total_rows > win->sink->n_rows_meta || total_rows > N_ROWS_BUFFER)
+                return false;
+            // Reuse the existing slab's flat float storage. R vectors per token
+            // are packed at N-wide strides, not TOKEN_COL_CAP-wide strides.
+            if (slot_ordered && total_rows * R * output_cols >
+                (uint64_t)N_ROWS_BUFFER * win->sink->token_col_cap) return false;
             s = (int)win->n_seqs;
             win->seq_ids[s]     = tok.seq_id;
             win->seq_base[s]    = win->cursor;
@@ -826,11 +865,17 @@ __device__ bool PlaceArrivalRows(
             // (stale ContribCount from a previous life would corrupt the arrival math).
             for (uint32_t z = win->cursor; z < win->cursor + rows; z++) {
                 win->sink->contrib_count[z] = ContribCount{0u, 0u};
+                if (slot_ordered)
+                    for (uint32_t w = 0u; w < (R + 31u) / 32u; ++w)
+                        win->seen_slots[z][w] = 0u;
             }
             win->cursor += rows;
             win->n_seqs++;
         }
+        if (tok.seq_rows != win->seq_rows[s] || tok.pos >= win->seq_rows[s]) return false;   // malformed position
         const uint32_t dest = win->seq_base[s] + tok.pos;
+        // The slot ordinal travels from dispatch/return in kv_loc (EP path only).
+        const uint32_t slot = slot_ordered ? arrival->dest_route[r].kv_loc : 0u;
         ContribCount cc = win->sink->contrib_count[dest];
         if (cc.expected == 0u) {
             // First contribution for this row. The combine's DECLARED static k is the
@@ -844,11 +889,28 @@ __device__ bool PlaceArrivalRows(
                                             : 1u);
             cc.expected = (exp != 0u) ? exp : 1u;
             cc.arrived  = 0u;
+            if (!slot_ordered) {
+                const uint32_t elem_bytes = DTypeBytes(win->sink->dtype);
+                char* row_bytes = reinterpret_cast<char*>(win->sink->matrix) +
+                    (uint64_t)dest * win->sink->token_col_cap * elem_bytes;
+                for (uint64_t b = 0u; b < (uint64_t)output_cols * elem_bytes; ++b)
+                    row_bytes[b] = 0;
+            }
             win->sink->token_id[dest] = tok;
         }
         DestRoute route{};
-        route.batch_id = dest;
-        route.kv_loc   = (cc.arrived == 0u) ? 0u : 1u;   // store vs accumulate
+        if (slot_ordered) {
+            if (cc.expected != R || cc.arrived >= R || slot >= R) return false;
+            const uint64_t slot_row = (uint64_t)dest * R + slot;
+            const uint32_t mask = 1u << (slot % 32u);
+            if (win->seen_slots[dest][slot / 32u] & mask) return false;
+            win->seen_slots[dest][slot / 32u] |= mask;
+            route.batch_id = slot_row;
+            route.kv_loc   = slot;   // preserved slot ordinal
+        } else {
+            route.batch_id = dest;
+            route.kv_loc   = (cc.arrived == 0u) ? 0u : 1u;   // store vs accumulate
+        }
         arrival->dest_route[r] = route;
         cc.arrived++;
         win->sink->contrib_count[dest] = cc;
@@ -1989,6 +2051,7 @@ __device__ void InitScoreboard(
         for (uint32_t i = 0; i < MAX_DEVICES; i++) {
             sb->recv_blocks[i] = nullptr;
             sb->recv_refs[i] = BlockRef{};
+            sb->dest_rows[i] = ScoreBoard::DEST_ROWS_UNSET;   // C-EP2
         }
         sb->n_recv = 0u;
         sb->n_stages = n_stages;
@@ -2065,6 +2128,7 @@ __device__ void JobIssuer()
     __shared__ uint32_t stage_cols_logical[MAX_PIPELINE_STAGES];
     __shared__ uint32_t stage_inner_dim[MAX_PIPELINE_STAGES];
     __shared__ tapid::TileChoice stage_tile_choice[MAX_PIPELINE_STAGES];
+    __shared__ tapid::RowSegmentView stage_row_segments[MAX_PIPELINE_STAGES];
     __shared__ tapid::RuntimeStageShape stage_runtime_shape[MAX_PIPELINE_STAGES];
     __shared__ uint32_t input_buf_cursor;
     __shared__ PipelineSnapshot pipeline_snapshot;
@@ -2251,6 +2315,16 @@ __device__ void JobIssuer()
                 got_source = ClaimPipelineSource(frontier, &input_buf_cursor);
             }
             this_buffer_in = frontier.block;
+            // C-EP2 can publish a declared destination whose routed row count is
+            // zero. It has no runnable tiles: release the landed ring block here
+            // so the sender regains credit without trying to build a 0-row stage.
+            if (got_source && frontier.program_path && this_buffer_in != nullptr &&
+                this_buffer_in->recv_src_device != 0xFFFFFFFFu &&
+                this_buffer_in->token_row_n == 0u) {
+                RecvReleaseSlab(this_buffer_in);
+                this_buffer_in = nullptr;
+                got_source = false;
+            }
 #ifdef TAPID_TEST_CORE_PROFILE
             if (CoreProfileEnabled(core_profile)) {
                 const uint64_t now = TapidGlobalClockNs();
@@ -2634,12 +2708,15 @@ __device__ void JobIssuer()
                         stage_cols_logical[s] = 0u;
                         stage_inner_dim[s] = 0u;
                         stage_tile_choice[s] = tapid::TileChoice{};
+                        stage_row_segments[s] = tapid::RowSegmentView{};
                         stage_runtime_shape[s] = tapid::RuntimeStageShape{};
                     }
                     // #34 consume: the job grid covers the ARRIVAL's rows (the window sink
                     // holds every sequence; only the landed rows are being accumulated).
                     const uint32_t grid_rows = (win_recipe && !win_emit_phase)
                                                    ? this_buffer_in->token_row_n
+                                               : (win_recipe && win_emit_phase && win_ptr != nullptr)
+                                                   ? win_ptr->cursor
                                                    : this_buffer_out->token_row_n;
                     graph_rows = grid_rows;
                     // The node's input width. A stage that inherits its width
@@ -2654,6 +2731,16 @@ __device__ void JobIssuer()
                                    ? (frontier.program_path ? this_buffer_in->pc : 0u)
                                    : INVALID_PC;
                     bool tile_plan_ok = true;
+                    tapid::RowSegmentView row_segments{};
+                    tapid::graph::NodeRuntime* segment_runtime = nullptr;
+                    if (frontier.program_path && d_config.node_rt != nullptr &&
+                        this_sb != nullptr) {
+                        const uint32_t sb_idx = ScoreBoardIndexOf(this_sb);
+                        if (sb_idx < (uint32_t)d_config.sb_size) {
+                            segment_runtime = &d_config.node_rt[sb_idx];
+                            segment_runtime->n_row_segments = 0u;
+                        }
+                    }
                     for (uint32_t s = 0; s < n_pipeline_stages; s++) {
                         const uint32_t stage_input_rows =
                             (s == 0u) ? grid_rows : stage_rows_logical[s - 1u];
@@ -2680,13 +2767,34 @@ __device__ void JobIssuer()
                             frontier.program_path
                                 ? sop_tiling_lookup.tiling.stage[tiling_stage]
                                 : tapid::DefaultStageTiling;
-                        const tapid::TileQuery tile_query{
+                        tapid::TileQuery tile_query{
                             StageDirectiveShape(pipeline_snapshot.stages[s]),
                             pipeline_snapshot.stages[s].dep,
                             ext.rows, ext.cols, ext.inner_K,
-                            (uint32_t)N_WORKERS_PER_DEVICE};
-                        const bool choice_ok = tiling_fn != nullptr &&
+                            (uint32_t)N_WORKERS_PER_DEVICE, row_segments};
+                        bool choice_ok = tiling_fn != nullptr &&
                             tiling_fn(tile_query, &tile_choice);
+                        if (choice_ok && tile_choice.segment_rows &&
+                            row_segments.count == 0u) {
+                            uint32_t n_segments = 0u;
+                            const bool segments_ok =
+                                segment_runtime != nullptr &&
+                                this_buffer_in != nullptr &&
+                                tapid::BuildRowSegments(
+                                    this_buffer_in->dest_route, ext.rows,
+                                    segment_runtime->row_segments,
+                                    tapid::kMaxExpertSegments, &n_segments);
+                            if (!segments_ok) {
+                                choice_ok = false;
+                            } else {
+                                segment_runtime->n_row_segments = n_segments;
+                                row_segments = tapid::RowSegmentView{
+                                    segment_runtime->row_segments, n_segments};
+                                tile_query.row_segments = row_segments;
+                                choice_ok = tiling_fn(tile_query, &tile_choice) &&
+                                            tile_choice.segment_rows;
+                            }
+                        }
 
                         const tapid::RuntimeStageShape runtime_shape =
                             tapid::ResolveStageShape(
@@ -2694,7 +2802,8 @@ __device__ void JobIssuer()
                                 pipeline_snapshot.stages[s].dep,
                                 ext.rows, ext.cols, tile_choice,
                                 worker_lookup.available
-                                    ? worker_lookup.desc->reduction_width : 0u);
+                                    ? worker_lookup.desc->reduction_width : 0u,
+                                row_segments);
                         if (!worker_lookup.available ||
                             !choice_ok ||
                             !tapid::StageExtentFits(
@@ -2721,6 +2830,7 @@ __device__ void JobIssuer()
                             break;
                         }
                         stage_tile_choice[s] = tile_choice;
+                        stage_row_segments[s] = row_segments;
                         stage_runtime_shape[s] = runtime_shape;
                         stage_n_tiles[s] = runtime_shape.total_jobs;
                         n_jobs_total += stage_n_tiles[s];
@@ -2847,9 +2957,10 @@ __device__ void JobIssuer()
                             } else {
                                 if (!PlaceArrivalRows(win_ptr, this_buffer_in,
                                                       stage_cols_logical[n_pipeline_stages - 1u],
-                                                      sop->combine_rule.expected_static)) {
-                                    printf("[gpu%u] combine window overflow (pc %u): "
-                                           "MAX_WINDOW_SEQS/rows exceeded\n",
+                                                      sop->combine_rule.expected_static,
+                                                      frontier.step.node_kind == tapid::ep::kCoreEpCombineKind)) {
+                                    printf("[gpu%u] combine window overflow/malformed "
+                                           "(pc %u): MAX_WINDOW_SEQS/rows/slot bounds exceeded\n",
                                            d_config.self_device_id, win_ptr->pc);
                                     this_buffer_in->status.store(B_ERROR,
                                                                  cuda::memory_order_release);
@@ -3029,6 +3140,7 @@ __device__ void JobIssuer()
             if (sb_idx < (uint32_t)d_config.sb_size) {
                 tapid::graph::NodeRuntime& rt = d_config.node_rt[sb_idx];
                 rt.n_stages = n_pipeline_stages;
+                rt.n_row_segments = stage_row_segments[n_pipeline_stages == 0u ? 0u : n_pipeline_stages - 1u].count;
                 for (uint32_t sgi = 0u; sgi < n_pipeline_stages &&
                                         sgi < (uint32_t)MAX_PIPELINE_STAGES; sgi++) {
                     tapid::graph::StageRuntime& sr = rt.stage[sgi];
@@ -3036,6 +3148,7 @@ __device__ void JobIssuer()
                     sr.rows = stage_rows_logical[sgi];
                     sr.cols = stage_cols_logical[sgi];
                     sr.choice = stage_tile_choice[sgi];
+                    sr.row_segments = stage_row_segments[sgi];
                     WorkerDescLookup sr_lookup = WorkerDescFor(
                         pipeline_snapshot.stages[sgi].func);
                     sr.reduction_width = sr_lookup.available
@@ -3372,6 +3485,26 @@ __device__ void JobIssuer()
 	                            }
 	                            if (!failed) {
 	                                j.weight_stride = primary_weight_stride;
+	                            }
+	                        }
+	                    } else if (needed_weights > 0u &&
+	                               sop_weight_src == WeightSource::RoutedExpert &&
+	                               stage_runtime_shape[stage].segment_rows &&
+	                               d_config.expert_weights != nullptr) {
+	                        // C-EP3: the worker binds the decoded segment's local table
+	                        // entry for each job. Keep only the matrix stride in the
+	                        // prototype; a stage-wide expert pointer is incorrect when
+	                        // one issuer batch contains many experts.
+	                        const uint64_t stride_elems = WorkerWeightStrideElements(
+	                            wdesc, pipeline_snapshot.stages[stage],
+	                            this_buffer_out->token_row_n);
+	                        if (stride_elems == 0u || stride_elems > UINT32_MAX) {
+	                            failed = 1;
+	                        } else {
+	                            j.weight_stride = (uint32_t)stride_elems;
+	                            for (uint32_t wi = 0u; wi < needed_weights; ++wi) {
+	                                j.wt[wi] = nullptr;
+	                                j.wt_dtype[wi] = DType::F32;
 	                            }
 	                        }
 	                    } else if (needed_weights > 0u &&
@@ -3760,6 +3893,19 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         cleaning_output->bound_sb = sb;
                         ready_blocks[ready_n++] = cleaning_output;
                     }
+                    // C-EP2: a dispatch body that wrote per-destination row counts
+                    // (TileCtx::set_dest_rows) overrides the uniform final_rows the
+                    // issuer pre-stamped. Destinations without a written count — every
+                    // non-EP BulkByDevice SOP — keep final_rows. 0 is a real count
+                    // (zero-row destinations still publish, G2.3).
+                    for (uint32_t rd = 0; rd < sb->n_recv && rd < (uint32_t)MAX_DEVICES; rd++) {
+                        const uint32_t dev = sb->recv_refs[rd].device_id;
+                        if (dev < (uint32_t)MAX_DEVICES &&
+                            sb->dest_rows[dev] != ScoreBoard::DEST_ROWS_UNSET &&
+                            sb->recv_blocks[rd] != nullptr) {
+                            sb->recv_blocks[rd]->token_row_n = sb->dest_rows[dev];
+                        }
+                    }
                 }
                 if (cleaning_program_path) {
                     // Producer completion finalizes the §5.6.6 drop handshake: every
@@ -3791,6 +3937,26 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         cleaning_output->status.store(B_READY, cuda::memory_order_release);
                     }
                 } else if (cleaning_terminal_output) {
+                    // #34: a retained window-sink input — the combine EMIT as the
+                    // TERMINAL program step — is handed back to the window exactly like
+                    // the non-terminal branch does (below). Without this the window's
+                    // in-flight flag never returns to WIN_FREE and the next request's
+                    // arrivals gate on the stuck WIN_EMIT window forever (issue #188).
+                    for (uint32_t ii = 0;
+                         ii < sb->n_input_blocks && ii < (uint32_t)MAX_GATHER_INPUTS;
+                         ii++) {
+                        DataBlock* in = sb->input_blocks[ii];
+                        if (in == nullptr) continue;
+                        bool seen = false;
+                        for (uint32_t jj = 0; jj < ii; jj++) {
+                            if (sb->input_blocks[jj] == in) seen = true;
+                        }
+                        if (seen) continue;
+                        if (in->retained_sink != 0u) {
+                            window_sink = in;
+                            in->status.store(B_FILLING, cuda::memory_order_release);
+                        }
+                    }
                     if (sb->input != nullptr && sb->input->pool_id == POOL_TERMINAL) {
                         SubstrateReleaseToCleaned(sb->input);
                     } else if (sb->input != nullptr &&

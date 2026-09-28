@@ -102,3 +102,38 @@ def test_tapid_fetch_consumes_the_shaped_result_payload():
     assert "r.payload.data()" in fetch
     assert "*out_rows = r.rows" in fetch
     assert "*out_cols = r.cols" in fetch
+
+
+def test_expert_weight_binding_abi_is_append_only_and_validates_before_scheduler_call():
+    source = _shim_source()
+    assert 'struct TapidExpertWeightSpec' in source
+    assert 'static_assert(sizeof(TapidExpertWeightSpec) == 32u' in source
+    assert 'int tapid_bind_expert_weights(' in source
+    bind = source.split('int tapid_bind_expert_weights(', 1)[1].split(
+        'int tapid_expert_pool_bound(', 1)[0]
+    for validation in (
+        'MAX_LAYERS', 'MAX_EXPERTS_PER_LAYER', 'MAX_LOCAL_EXPERT_SLOTS',
+        'EXPERT_SLOT_UNBOUND', 'DType::F32', 'DType::BF16',
+        'in.gate_up == nullptr', 'in.down == nullptr', 'logical_id >= (int)s->n_devices',
+    ):
+        assert validation in bind, f'expert bind must validate {validation}'
+    assert 's->sched.BindExpertWeights(' in bind
+    assert 'logical_id, table' in bind
+    assert bind.index('MAX_LOCAL_EXPERT_SLOTS') < bind.index('BindExpertWeights(')
+
+
+def test_expert_weight_abi_size_is_appended_to_the_existing_size_table():
+    source = _shim_source()
+    table = source.split('static const uint32_t kValues[] = {', 1)[1].split('};', 1)[0]
+    assert '(uint32_t)sizeof(TapidExpertWeightSpec)' in table
+
+
+def test_clear_expert_weights_delegates_to_the_scheduler_clear():
+    source = _shim_source()
+    assert 'int tapid_clear_expert_weights(' in source
+    clear = source.split('int tapid_clear_expert_weights(', 1)[1].split(
+        'int tapid_expert_pool_bound(', 1)[0]
+    assert 'logical_id >= (int)s->n_devices' in clear
+    assert 's->sched.ClearExpertWeights(' in clear
+    assert 'TAPID_ERR_REFUSED' in clear
+    assert 'tapid_clear_expert_weights' in clear

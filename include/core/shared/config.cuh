@@ -95,7 +95,7 @@ static constexpr uint32_t WAITLIST_DIRECT_PROBE_LIMIT = 8u;
 // Qwen3.6-27B is dense with a 17408-wide MLP intermediate, so an activation row did
 // not fit a block at all (models/model_assembly/qwen3_6_27b_dense/model_spec.cuh tripped a static_assert on it).
 // Now it is stated independently, and the row budget below pays for the extra width.
-static const size_t TOKEN_COL_CAP     = 17408;   // >= the selected model's MLP intermediate width
+static const size_t TOKEN_COL_CAP     = 20736;   // holds Qwen3.5-122B GDN scratch incl. BA + dim tags (issue #188)
 // Rows per buffer. Lowered from 8192 in the same change that widened TOKEN_COL_CAP:
 // a block is rows x cols x 4B, and 8192 x 17408 x 4 would be 544 MiB per block --
 // ~37 blocks of that is 20 GiB of pools before a single weight is loaded.
@@ -115,9 +115,14 @@ static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
 // --- Phase 3 runtime pipeline control ---
 static const size_t MAX_PIPELINE_STAGES  = 16;
 static const size_t CMD_QUEUE_DEPTH      = 8;
-// The 32+32 PP program needs four folded sections: GPU0 repeat, route, GPU1
-// repeat, and terminal final-norm. 8 + 4*108 = 440 bytes exactly.
-static const size_t CMD_PAYLOAD_BYTES    = 440;
+// The host-command payload ceiling is the largest command struct that travels
+// through HostCommand.payload[] — SetProgramPayload. Pinned to its sizeof so a
+// program that outgrows the section caps fails at compile time instead of by a
+// truncated memcpy. sizeof(SetProgramPayload) = 8 (header) + MAX_PROGRAM_SECTIONS
+// · sizeof(ProgramSection); ProgramSection = 12 (padded header) + MAX_SECTION_STEPS
+// · 12 (Step). With MAX_PROGRAM_SECTIONS=4, MAX_SECTION_STEPS=32:
+// 8 + 4·(12 + 32·12) = 8 + 4·396 = 1592 bytes exactly.
+static const size_t CMD_PAYLOAD_BYTES    = 1592;
 // Maximum contiguous run of non-FullBarrier stages in one pipeline definition.
 // Host validates SET_PIPELINE and rejects longer runs.
 // Pool size = MAX_BARRIER_FREE_DEPTH + 1 intermediate buffers per device.
@@ -178,6 +183,11 @@ static const size_t MAX_WORK_POOL_TOTAL     = MAX_WORK_SLABS_CAP + MAX_RECV_SLAB
 // ExpertLocationMap capacity caps (ABI reservation; Step 7/8 wire readers/writers).
 static const size_t MAX_LAYERS            = 64;
 static const size_t MAX_EXPERTS_PER_LAYER = 256;  // Qwen3.6: 256 routed experts per layer
+// C-EP1: per-(layer, expert) expert weight slots. local_slot[layer][expert] indexes
+// entry[]; the +1 slot (expert id == MAX_EXPERTS_PER_LAYER) is the shared expert.
+// 4096 slots covers a full single-device MoE placement (256 routed + shared) with
+// margin; a 4-way EP shard only ever needs ~64+1 slots per card.
+static const size_t MAX_LOCAL_EXPERT_SLOTS = 4096;
 // Direct-indexed DenseWeight descriptor table: one slot per (layer, role).
 // Step.layer_idx==0xFFFF already means "n/a", so V1 deliberately has no
 // model-global alias row. A real global consumer needs a distinct key type.
@@ -212,10 +222,12 @@ static const size_t MAX_COMPLETION_COL_GROUPS = 256;
 // (Σ nodes over all layers), not distinct kinds. DESIGN_step2 §4.
 static const size_t   MAX_PROGRAM_STEPS    = 512;          // unrolled steps[] cap (MAX_LAYERS · nodes/layer)
 static const uint32_t INVALID_PC           = 0xFFFFFFFFu;  // unstamped DataBlock.pc sentinel (traps a bad fetch)
-// SetProgramPayload folded section-list caps. Pinned so sizeof fits CMD_PAYLOAD_BYTES (440):
-// 8 (header) + MAX_PROGRAM_SECTIONS · 108 (each ProgramSection: 12B padded header + 8·12B Steps).
-// MAX_SECTION_STEPS=8 holds one Qwen 3 GDN : 1 FA cadence group as a single REPEAT body (#111).
-static const size_t   MAX_SECTION_STEPS    = 8;            // steps in one section body
+// SetProgramPayload folded section-list caps. Pinned so sizeof fits CMD_PAYLOAD_BYTES:
+// 8 (header) + MAX_PROGRAM_SECTIONS · 396 (each ProgramSection: 12B padded header + 32·12B Steps).
+// MAX_SECTION_STEPS=32 holds the full 48-layer Qwen3.5-122B MoE cadence group as one REPEAT body
+// (issue #188: 4 layers × mixer/router/expert = 12 logical steps). The Qwen 3 GDN : 1 FA cadence
+// group (#111) is 8 steps and still fits.
+static const size_t   MAX_SECTION_STEPS    = 32;           // steps in one section body
 static const size_t   MAX_PROGRAM_SECTIONS = 4;            // sections per SetProgramPayload
 // Linear single-device reserved-set cap: source + sink + scratch + reversal spare.
 // Cross-device and Reduction SOP budgets use their own ledgers.

@@ -17,7 +17,11 @@ def _numpy(value):
 
 
 class _FakeAbi:
-    """Minimal abi double shaped like the recompiled binary (MAX_SECTION_STEPS=8)."""
+    """Minimal abi double for the dense 27B case (8-step GDN:FA cadence group).
+
+    Uses MAX_SECTION_STEPS=8 because this case's cadence is 8 steps, not because
+    the compiled binary is capped at 8 (issue #188 raises it to 32 for the MoE).
+    """
 
     def __init__(self):
         self.values = [0] * 31

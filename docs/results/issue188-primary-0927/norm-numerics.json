@@ -1,0 +1,2567 @@
+{
+  "captures": [
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000001.f32",
+      "request_id": 1526726657,
+      "requested_tag": 1510998272,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000002.f32",
+      "request_id": 1526726658,
+      "requested_tag": 1510998273,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000003.f32",
+      "request_id": 1526726659,
+      "requested_tag": 1510998274,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000004.f32",
+      "request_id": 1526726660,
+      "requested_tag": 1510998275,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000005.f32",
+      "request_id": 1526726661,
+      "requested_tag": 1510998276,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000006.f32",
+      "request_id": 1526726662,
+      "requested_tag": 1511000064,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000007.f32",
+      "request_id": 1526726663,
+      "requested_tag": 1511000065,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000008.f32",
+      "request_id": 1526726664,
+      "requested_tag": 1511000066,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000009.f32",
+      "request_id": 1526726665,
+      "requested_tag": 1511000067,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00000a.f32",
+      "request_id": 1526726666,
+      "requested_tag": 1511000068,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00000b.f32",
+      "request_id": 1526726667,
+      "requested_tag": 1511002112,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00000c.f32",
+      "request_id": 1526726668,
+      "requested_tag": 1511002113,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00000d.f32",
+      "request_id": 1526726669,
+      "requested_tag": 1511002114,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00000e.f32",
+      "request_id": 1526726670,
+      "requested_tag": 1511002115,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00000f.f32",
+      "request_id": 1526726671,
+      "requested_tag": 1511002116,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000010.f32",
+      "request_id": 1526726672,
+      "requested_tag": 1511063552,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000011.f32",
+      "request_id": 1526726673,
+      "requested_tag": 1511063553,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000012.f32",
+      "request_id": 1526726674,
+      "requested_tag": 1511063554,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000013.f32",
+      "request_id": 1526726675,
+      "requested_tag": 1511063555,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000014.f32",
+      "request_id": 1526726676,
+      "requested_tag": 1511063556,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000015.f32",
+      "request_id": 1526726677,
+      "requested_tag": 1511063616,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000016.f32",
+      "request_id": 1526726678,
+      "requested_tag": 1511063617,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000017.f32",
+      "request_id": 1526726679,
+      "requested_tag": 1511063618,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000018.f32",
+      "request_id": 1526726680,
+      "requested_tag": 1511063619,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000019.f32",
+      "request_id": 1526726681,
+      "requested_tag": 1511063620,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00001a.f32",
+      "request_id": 1526726682,
+      "requested_tag": 1511064064,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00001b.f32",
+      "request_id": 1526726683,
+      "requested_tag": 1511064065,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00001c.f32",
+      "request_id": 1526726684,
+      "requested_tag": 1511064066,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00001d.f32",
+      "request_id": 1526726685,
+      "requested_tag": 1511064067,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00001e.f32",
+      "request_id": 1526726686,
+      "requested_tag": 1511064068,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00001f.f32",
+      "request_id": 1526726687,
+      "requested_tag": 1511064576,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000020.f32",
+      "request_id": 1526726688,
+      "requested_tag": 1511064577,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000021.f32",
+      "request_id": 1526726689,
+      "requested_tag": 1511064578,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000022.f32",
+      "request_id": 1526726690,
+      "requested_tag": 1511064579,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000023.f32",
+      "request_id": 1526726691,
+      "requested_tag": 1511064580,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000024.f32",
+      "request_id": 1526726692,
+      "requested_tag": 1511079936,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000025.f32",
+      "request_id": 1526726693,
+      "requested_tag": 1511079937,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000026.f32",
+      "request_id": 1526726694,
+      "requested_tag": 1511079938,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000027.f32",
+      "request_id": 1526726695,
+      "requested_tag": 1511079939,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000028.f32",
+      "request_id": 1526726696,
+      "requested_tag": 1511079940,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000029.f32",
+      "request_id": 1526726697,
+      "requested_tag": 1511067712,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00002a.f32",
+      "request_id": 1526726698,
+      "requested_tag": 1511067713,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00002b.f32",
+      "request_id": 1526726699,
+      "requested_tag": 1511067714,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00002c.f32",
+      "request_id": 1526726700,
+      "requested_tag": 1511067715,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00002d.f32",
+      "request_id": 1526726701,
+      "requested_tag": 1511067716,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00002e.f32",
+      "request_id": 1526726702,
+      "requested_tag": 1511068160,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00002f.f32",
+      "request_id": 1526726703,
+      "requested_tag": 1511068161,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000030.f32",
+      "request_id": 1526726704,
+      "requested_tag": 1511068162,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000031.f32",
+      "request_id": 1526726705,
+      "requested_tag": 1511068163,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000032.f32",
+      "request_id": 1526726706,
+      "requested_tag": 1511068164,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000033.f32",
+      "request_id": 1526726707,
+      "requested_tag": 1511068672,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000034.f32",
+      "request_id": 1526726708,
+      "requested_tag": 1511068673,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000035.f32",
+      "request_id": 1526726709,
+      "requested_tag": 1511068674,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000036.f32",
+      "request_id": 1526726710,
+      "requested_tag": 1511068675,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000037.f32",
+      "request_id": 1526726711,
+      "requested_tag": 1511068676,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000038.f32",
+      "request_id": 1526726712,
+      "requested_tag": 1511084032,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000039.f32",
+      "request_id": 1526726713,
+      "requested_tag": 1511084033,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00003a.f32",
+      "request_id": 1526726714,
+      "requested_tag": 1511084034,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00003b.f32",
+      "request_id": 1526726715,
+      "requested_tag": 1511084035,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00003c.f32",
+      "request_id": 1526726716,
+      "requested_tag": 1511084036,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00003d.f32",
+      "request_id": 1526726717,
+      "requested_tag": 1511129152,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00003e.f32",
+      "request_id": 1526726718,
+      "requested_tag": 1511129153,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00003f.f32",
+      "request_id": 1526726719,
+      "requested_tag": 1511129154,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000040.f32",
+      "request_id": 1526726720,
+      "requested_tag": 1511129155,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000041.f32",
+      "request_id": 1526726721,
+      "requested_tag": 1511129156,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000042.f32",
+      "request_id": 1526726722,
+      "requested_tag": 1511129600,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000043.f32",
+      "request_id": 1526726723,
+      "requested_tag": 1511129601,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000044.f32",
+      "request_id": 1526726724,
+      "requested_tag": 1511129602,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000045.f32",
+      "request_id": 1526726725,
+      "requested_tag": 1511129603,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000046.f32",
+      "request_id": 1526726726,
+      "requested_tag": 1511129604,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000047.f32",
+      "request_id": 1526726727,
+      "requested_tag": 1511130112,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000048.f32",
+      "request_id": 1526726728,
+      "requested_tag": 1511130113,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000049.f32",
+      "request_id": 1526726729,
+      "requested_tag": 1511130114,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00004a.f32",
+      "request_id": 1526726730,
+      "requested_tag": 1511130115,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00004b.f32",
+      "request_id": 1526726731,
+      "requested_tag": 1511130116,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00004c.f32",
+      "request_id": 1526726732,
+      "requested_tag": 1511145472,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00004d.f32",
+      "request_id": 1526726733,
+      "requested_tag": 1511145473,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00004e.f32",
+      "request_id": 1526726734,
+      "requested_tag": 1511145474,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00004f.f32",
+      "request_id": 1526726735,
+      "requested_tag": 1511145475,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000050.f32",
+      "request_id": 1526726736,
+      "requested_tag": 1511145476,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000051.f32",
+      "request_id": 1526726737,
+      "requested_tag": 1511133248,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000052.f32",
+      "request_id": 1526726738,
+      "requested_tag": 1511133249,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000053.f32",
+      "request_id": 1526726739,
+      "requested_tag": 1511133250,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000054.f32",
+      "request_id": 1526726740,
+      "requested_tag": 1511133251,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000055.f32",
+      "request_id": 1526726741,
+      "requested_tag": 1511133252,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000056.f32",
+      "request_id": 1526726742,
+      "requested_tag": 1511133696,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000057.f32",
+      "request_id": 1526726743,
+      "requested_tag": 1511133697,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000058.f32",
+      "request_id": 1526726744,
+      "requested_tag": 1511133698,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000059.f32",
+      "request_id": 1526726745,
+      "requested_tag": 1511133699,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00005a.f32",
+      "request_id": 1526726746,
+      "requested_tag": 1511133700,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00005b.f32",
+      "request_id": 1526726747,
+      "requested_tag": 1511134208,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00005c.f32",
+      "request_id": 1526726748,
+      "requested_tag": 1511134209,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00005d.f32",
+      "request_id": 1526726749,
+      "requested_tag": 1511134210,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00005e.f32",
+      "request_id": 1526726750,
+      "requested_tag": 1511134211,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00005f.f32",
+      "request_id": 1526726751,
+      "requested_tag": 1511134212,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000060.f32",
+      "request_id": 1526726752,
+      "requested_tag": 1511149568,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000061.f32",
+      "request_id": 1526726753,
+      "requested_tag": 1511149569,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000062.f32",
+      "request_id": 1526726754,
+      "requested_tag": 1511149570,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000063.f32",
+      "request_id": 1526726755,
+      "requested_tag": 1511149571,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000064.f32",
+      "request_id": 1526726756,
+      "requested_tag": 1511149572,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000065.f32",
+      "request_id": 1526726757,
+      "requested_tag": 1511194688,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000066.f32",
+      "request_id": 1526726758,
+      "requested_tag": 1511194689,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000067.f32",
+      "request_id": 1526726759,
+      "requested_tag": 1511194690,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000068.f32",
+      "request_id": 1526726760,
+      "requested_tag": 1511194691,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000069.f32",
+      "request_id": 1526726761,
+      "requested_tag": 1511194692,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00006a.f32",
+      "request_id": 1526726762,
+      "requested_tag": 1511195136,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00006b.f32",
+      "request_id": 1526726763,
+      "requested_tag": 1511195137,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00006c.f32",
+      "request_id": 1526726764,
+      "requested_tag": 1511195138,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00006d.f32",
+      "request_id": 1526726765,
+      "requested_tag": 1511195139,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00006e.f32",
+      "request_id": 1526726766,
+      "requested_tag": 1511195140,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00006f.f32",
+      "request_id": 1526726767,
+      "requested_tag": 1511195648,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000070.f32",
+      "request_id": 1526726768,
+      "requested_tag": 1511195649,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000071.f32",
+      "request_id": 1526726769,
+      "requested_tag": 1511195650,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000072.f32",
+      "request_id": 1526726770,
+      "requested_tag": 1511195651,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000073.f32",
+      "request_id": 1526726771,
+      "requested_tag": 1511195652,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000074.f32",
+      "request_id": 1526726772,
+      "requested_tag": 1511211008,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000075.f32",
+      "request_id": 1526726773,
+      "requested_tag": 1511211009,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000076.f32",
+      "request_id": 1526726774,
+      "requested_tag": 1511211010,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000077.f32",
+      "request_id": 1526726775,
+      "requested_tag": 1511211011,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000078.f32",
+      "request_id": 1526726776,
+      "requested_tag": 1511211012,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000079.f32",
+      "request_id": 1526726777,
+      "requested_tag": 1511198784,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00007a.f32",
+      "request_id": 1526726778,
+      "requested_tag": 1511198785,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00007b.f32",
+      "request_id": 1526726779,
+      "requested_tag": 1511198786,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00007c.f32",
+      "request_id": 1526726780,
+      "requested_tag": 1511198787,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00007d.f32",
+      "request_id": 1526726781,
+      "requested_tag": 1511198788,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00007e.f32",
+      "request_id": 1526726782,
+      "requested_tag": 1511199232,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00007f.f32",
+      "request_id": 1526726783,
+      "requested_tag": 1511199233,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000080.f32",
+      "request_id": 1526726784,
+      "requested_tag": 1511199234,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000081.f32",
+      "request_id": 1526726785,
+      "requested_tag": 1511199235,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000082.f32",
+      "request_id": 1526726786,
+      "requested_tag": 1511199236,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000083.f32",
+      "request_id": 1526726787,
+      "requested_tag": 1511199744,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000084.f32",
+      "request_id": 1526726788,
+      "requested_tag": 1511199745,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000085.f32",
+      "request_id": 1526726789,
+      "requested_tag": 1511199746,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000086.f32",
+      "request_id": 1526726790,
+      "requested_tag": 1511199747,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000087.f32",
+      "request_id": 1526726791,
+      "requested_tag": 1511199748,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000088.f32",
+      "request_id": 1526726792,
+      "requested_tag": 1511215104,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000089.f32",
+      "request_id": 1526726793,
+      "requested_tag": 1511215105,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00008a.f32",
+      "request_id": 1526726794,
+      "requested_tag": 1511215106,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00008b.f32",
+      "request_id": 1526726795,
+      "requested_tag": 1511215107,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00008c.f32",
+      "request_id": 1526726796,
+      "requested_tag": 1511215108,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00008d.f32",
+      "request_id": 1526726797,
+      "requested_tag": 1511260224,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00008e.f32",
+      "request_id": 1526726798,
+      "requested_tag": 1511260225,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00008f.f32",
+      "request_id": 1526726799,
+      "requested_tag": 1511260226,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000090.f32",
+      "request_id": 1526726800,
+      "requested_tag": 1511260227,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000091.f32",
+      "request_id": 1526726801,
+      "requested_tag": 1511260228,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000092.f32",
+      "request_id": 1526726802,
+      "requested_tag": 1511260672,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000093.f32",
+      "request_id": 1526726803,
+      "requested_tag": 1511260673,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000094.f32",
+      "request_id": 1526726804,
+      "requested_tag": 1511260674,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000095.f32",
+      "request_id": 1526726805,
+      "requested_tag": 1511260675,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000096.f32",
+      "request_id": 1526726806,
+      "requested_tag": 1511260676,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000097.f32",
+      "request_id": 1526726807,
+      "requested_tag": 1511261184,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000098.f32",
+      "request_id": 1526726808,
+      "requested_tag": 1511261185,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b000099.f32",
+      "request_id": 1526726809,
+      "requested_tag": 1511261186,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00009a.f32",
+      "request_id": 1526726810,
+      "requested_tag": 1511261187,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00009b.f32",
+      "request_id": 1526726811,
+      "requested_tag": 1511261188,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00009c.f32",
+      "request_id": 1526726812,
+      "requested_tag": 1511276544,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00009d.f32",
+      "request_id": 1526726813,
+      "requested_tag": 1511276545,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00009e.f32",
+      "request_id": 1526726814,
+      "requested_tag": 1511276546,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b00009f.f32",
+      "request_id": 1526726815,
+      "requested_tag": 1511276547,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000a0.f32",
+      "request_id": 1526726816,
+      "requested_tag": 1511276548,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000a1.f32",
+      "request_id": 1526726817,
+      "requested_tag": 1511264320,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000a2.f32",
+      "request_id": 1526726818,
+      "requested_tag": 1511264321,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000a3.f32",
+      "request_id": 1526726819,
+      "requested_tag": 1511264322,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000a4.f32",
+      "request_id": 1526726820,
+      "requested_tag": 1511264323,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000a5.f32",
+      "request_id": 1526726821,
+      "requested_tag": 1511264324,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000a6.f32",
+      "request_id": 1526726822,
+      "requested_tag": 1511264768,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000a7.f32",
+      "request_id": 1526726823,
+      "requested_tag": 1511264769,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000a8.f32",
+      "request_id": 1526726824,
+      "requested_tag": 1511264770,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000a9.f32",
+      "request_id": 1526726825,
+      "requested_tag": 1511264771,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000aa.f32",
+      "request_id": 1526726826,
+      "requested_tag": 1511264772,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000ab.f32",
+      "request_id": 1526726827,
+      "requested_tag": 1511265280,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000ac.f32",
+      "request_id": 1526726828,
+      "requested_tag": 1511265281,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000ad.f32",
+      "request_id": 1526726829,
+      "requested_tag": 1511265282,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000ae.f32",
+      "request_id": 1526726830,
+      "requested_tag": 1511265283,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000af.f32",
+      "request_id": 1526726831,
+      "requested_tag": 1511265284,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000b0.f32",
+      "request_id": 1526726832,
+      "requested_tag": 1511280640,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000b1.f32",
+      "request_id": 1526726833,
+      "requested_tag": 1511280641,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000b2.f32",
+      "request_id": 1526726834,
+      "requested_tag": 1511280642,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000b3.f32",
+      "request_id": 1526726835,
+      "requested_tag": 1511280643,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/norm-numerics.raw/000000005b0000b4.f32",
+      "request_id": 1526726836,
+      "requested_tag": 1511280644,
+      "rows": 1024
+    }
+  ],
+  "checkpoint": "/data/models/Qwen3.5-122B-A10B",
+  "criterion": "bitwise_stable (tolerance-only repeat check revoked)",
+  "inflight_quota": 1,
+  "layer_checks_requested": true,
+  "passed": false,
+  "provenance": {
+    "checkpoint_index_sha256": "c77116075a29fc3472512618b981645c84752348c350e34a87ca87d7bf6d2ba7",
+    "lib_mtime": 1790525773.3590295,
+    "lib_sha256": "35c555a11c89f543468d33e7ec5fa1d4b9ce90b16e4c6496032ea7d7fb6e2828",
+    "makefile_default_arch": "sm_80",
+    "makefile_default_debug": "0",
+    "makefile_default_model": "qwen3_6_27b_dense",
+    "nvcc": null,
+    "python": "3.12.13",
+    "source_dirty": true,
+    "source_sha": "1a472a4f63d949332af233b0716c60b3078ddb3b"
+  },
+  "reference_dir": "/data/ljy/g2_1/qwen35-122b-4layer-reference-20260925",
+  "repeats": 5,
+  "results": {
+    "1024": {
+      "all_finite": true,
+      "bitwise_stable": false,
+      "first_divergent_flat_index": 1,
+      "layers": {
+        "layer0.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "a39fdf2f436f84d05c1ccaeac184fb306bd2fe692c97f0d099db235ec4569af8",
+            "a39fdf2f436f84d05c1ccaeac184fb306bd2fe692c97f0d099db235ec4569af8",
+            "a39fdf2f436f84d05c1ccaeac184fb306bd2fe692c97f0d099db235ec4569af8",
+            "a39fdf2f436f84d05c1ccaeac184fb306bd2fe692c97f0d099db235ec4569af8",
+            "a39fdf2f436f84d05c1ccaeac184fb306bd2fe692c97f0d099db235ec4569af8"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 156009,
+            "bitwise_equal_fraction": 0.04959392547607422,
+            "elementwise_max_abs": 5.0067901611328125e-06,
+            "elementwise_rms": 2.625119143518417e-08,
+            "finite": true,
+            "max_rel": 0.03411130979657173,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 1.1480555309390227e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 1290240
+          }
+        },
+        "layer0.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 227,
+          "pairwise_first_divergent_flat_index": [
+            227,
+            227,
+            3082,
+            6588
+          ],
+          "repeat_sha256": [
+            "dfd0495bd88cef659823dfd52e5e4b47ae18d2cac24ec64768b50e64b6ca3d61",
+            "1b9c7997f7d1cbd515d9c9d53ae485f0a3ed777ddec5ea81573c9d8402a7f295",
+            "689388cf8fcc5fba92a8d14aa5a1535f6d2e22047cb35f9866786fc643dc3400",
+            "47ea0a65026aca98a022c0570b49c2c50041b3687e8be47bf16261ce3d973c50",
+            "2590c58f561c5be59f2c67c894f6201120953adc8417e5206e0f554811b2e740"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 117193,
+            "bitwise_equal_fraction": 0.037254651387532554,
+            "elementwise_max_abs": 4.887580871582031e-06,
+            "elementwise_rms": 2.6243959805394343e-08,
+            "finite": true,
+            "max_rel": 0.03087916411459446,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 1.1341806902482917e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 1290240
+          }
+        },
+        "layer1.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 4,
+          "pairwise_first_divergent_flat_index": [
+            4,
+            3077,
+            3077,
+            3077
+          ],
+          "repeat_sha256": [
+            "34e2f9699a789aced1a94b4f1a04386eaa170837a8502b2b95a243e27c2c21c4",
+            "89082eb020361df239c97953ba5b77cd74742dfff8d1cc1312708cecef60c23a",
+            "c65e02a0d8745b5bd97d05841d3d042bcca542e95c2469e8af2b52fe92fdfd6c",
+            "7a8712161caf3d7cffaf6f5209d97eb1f6a9ee9e33428b30a8d6e0303e3806ef",
+            "dbebca7bed2ec07ff01a3076a31803503b89cb47716ee6ebcb580862f152b444"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 79275,
+            "bitwise_equal_fraction": 0.025200843811035156,
+            "elementwise_max_abs": 5.364418029785156e-06,
+            "elementwise_rms": 2.9676797747585753e-08,
+            "finite": true,
+            "max_rel": 0.07718335837125778,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 1.1081690182118617e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 1290240
+          }
+        },
+        "layer1.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 1,
+          "pairwise_first_divergent_flat_index": [
+            2,
+            77,
+            2,
+            1
+          ],
+          "repeat_sha256": [
+            "b79fc5c9e7fda88829d6c28399661b645d7f40cef7b9469aee7942db6b7bc677",
+            "583137f42fb1f2a9ed5c76a01f5d7cfd16630a38f65e08f109c0cc630adae3d5",
+            "354fb53675046b7fe89942debf8e3976e5557c18aaafd461e98a839162fad7bb",
+            "2b9251122865661097f6558b9d99d43973ebfef0beedbb1e1565f3bc7b708a81",
+            "b087e489a2fae711984b5c2042b1f3ce2bce631a80fdcbec7b76023388f47178"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 60945,
+            "bitwise_equal_fraction": 0.01937389373779297,
+            "elementwise_max_abs": 5.364418029785156e-06,
+            "elementwise_rms": 3.1975236928640194e-08,
+            "finite": true,
+            "max_rel": 0.06334841996431351,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 1.1661681767755846e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 1290240
+          }
+        },
+        "layer2.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 0,
+          "pairwise_first_divergent_flat_index": [
+            0,
+            0,
+            0,
+            6145
+          ],
+          "repeat_sha256": [
+            "0475096d4021da7ca1f3a2be2f249c0e94fdd091ef5b1d802a89e820b1510b40",
+            "e00b19d92241709b31a5fdacb7f849c5f0d567b5adede7a81e66f25a673af11f",
+            "3b282b732374db703b14c7ec1663af98cee3d98ed45dc77924b0dca9a017c0c4",
+            "03a99bd7c385d15e0449ecf484921e2ec03500fb574cf400a0cf89f2727bf1d8",
+            "1ee414e16da4e299c485af19882d0810d6f9acc5a6b07c9dffc2c929fcccabf6"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 57922,
+            "bitwise_equal_fraction": 0.01841290791829427,
+            "elementwise_max_abs": 5.602836608886719e-06,
+            "elementwise_rms": 3.460286958321846e-08,
+            "finite": true,
+            "max_rel": 0.10720086842775345,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 1.074291666042507e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 3078144
+          }
+        },
+        "layer2.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 0,
+          "pairwise_first_divergent_flat_index": [
+            0,
+            0,
+            27,
+            1
+          ],
+          "repeat_sha256": [
+            "64016376deab4f1616a906b3716af3e445bc723632623c1f4d2f89cdd7e93125",
+            "12a3d8284a3c7d5233fde2103d570e7b5b5950ff18cd3b35e3b62320c7827de5",
+            "4bbd51d90137a71ee0a35abd5caf9adbb32e992d8fdf6bd3212e5e258d47cbcc",
+            "7a3cda670cb5c9fabff50c13581178fe7b08e31d2289d5418b7454181c638522",
+            "47436c207694c1b6e60b0c5090f7a631722bc3be48b70a3938da6f893a1ed8ae"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 47957,
+            "bitwise_equal_fraction": 0.01524511973063151,
+            "elementwise_max_abs": 0.002018311992287636,
+            "elementwise_rms": 1.661475864259926e-05,
+            "finite": true,
+            "max_rel": 42.915687561035156,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 0.0005078623366609481,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 1422295
+          }
+        },
+        "layer3.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 0,
+          "pairwise_first_divergent_flat_index": [
+            0,
+            1,
+            0,
+            1
+          ],
+          "repeat_sha256": [
+            "83e5a1dc90af0b3e61457cbd1671a70ee0cbc7a38458432faa6c5c75dd92aaac",
+            "d9e30c22dfade80104e1e01d499cc4f9b7955d1217eaff9c22fa5b05b9691f13",
+            "be2202694ccf6779fe422c11f0c2e3835f5e819477007c05d72e3f3d19f66d8a",
+            "f29edb2c32f85883de0959915f061e62d02c7021b09ed4c3e831b63fc629622e",
+            "f29fb84b7915ca60caed610e110ec143a993b53185cf4acf684a4d8980bb6f9d"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 24772,
+            "bitwise_equal_fraction": 0.007874806722005209,
+            "elementwise_max_abs": 0.0044144392013549805,
+            "elementwise_rms": 1.72372057651558e-05,
+            "finite": true,
+            "max_rel": 72.43785858154297,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 0.00046401296262112103,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 1419264
+          }
+        },
+        "layer3.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 0,
+          "pairwise_first_divergent_flat_index": [
+            1,
+            0,
+            1,
+            0
+          ],
+          "repeat_sha256": [
+            "bea8f7614727a64d7bd4735a718b37bd1e8549632baebbefe786592c4651e6be",
+            "71454c78be0d363ed3b991d406ffd113a85f3bfdbce79e5a0e3074d2cb5c0ed7",
+            "20ced324cc48c0dd5937e6e0622ddc1d09779dc64ae5c4189d5e4290ac44bd58",
+            "7487628cdd276ce3852de9d7aba9e6138b4e343b13229364215c95c1fb250f03",
+            "dfee56d3b32773e460ac79962acdd4bd1bbe9163765b29dd6abcff55406069b7"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 22995,
+            "bitwise_equal_fraction": 0.007309913635253906,
+            "elementwise_max_abs": 0.003615140914916992,
+            "elementwise_rms": 1.7114114409913722e-05,
+            "finite": true,
+            "max_rel": 218.49493408203125,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 0.0004507878016550714,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 1419264
+          }
+        }
+      },
+      "pairwise_first_divergent_flat_index": [
+        3,
+        1,
+        3,
+        1
+      ],
+      "repeat_sha256": [
+        "504a1bc325ab59feda4a0da1fc782d7899d791781735828b7a8fa2cb36bd4a77",
+        "950722d9e43f1569f734c2a2495997ea05f55cf9de350fa259feba1f6d4da9a2",
+        "4335f8ba3a71811adda38259545c3b966f97e17dfeea56c8321535d87bd94c70",
+        "a8adf0751bd9b0a00455a9d2c647b90f3e9d66e69875952aff3c4ba028baa32e",
+        "0676bb76e39a8383f21f62e1da3fbd057866e69a12647404c22a854f0244dba4"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 24121,
+        "bitwise_equal_fraction": 0.007667859395345052,
+        "elementwise_max_abs": 0.1665533185005188,
+        "elementwise_rms": 0.0014414669191396433,
+        "finite": true,
+        "max_rel": 217.8362274169922,
+        "mismatched_elements": 2266,
+        "numel": 3145728,
+        "passed": false,
+        "rel_rms": 0.0011470812129119677,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 1421463
+      }
+    },
+    "32": {
+      "all_finite": true,
+      "bitwise_stable": false,
+      "first_divergent_flat_index": 39936,
+      "layers": {
+        "layer0.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "987fe266e45855da5d16656a087033562a2793c093ecc5f1536d1edcec5015d3",
+            "987fe266e45855da5d16656a087033562a2793c093ecc5f1536d1edcec5015d3",
+            "987fe266e45855da5d16656a087033562a2793c093ecc5f1536d1edcec5015d3",
+            "987fe266e45855da5d16656a087033562a2793c093ecc5f1536d1edcec5015d3",
+            "987fe266e45855da5d16656a087033562a2793c093ecc5f1536d1edcec5015d3"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 3794,
+            "bitwise_equal_fraction": 0.038594563802083336,
+            "elementwise_max_abs": 3.933906555175781e-06,
+            "elementwise_rms": 2.7617375719253678e-08,
+            "finite": true,
+            "max_rel": 0.007444440387189388,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.2329620736327523e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 67584
+          }
+        },
+        "layer0.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "8a7f4703ed13143dcebe17767697208b12a9671079f5240dc775f7bc0026cc12",
+            "8a7f4703ed13143dcebe17767697208b12a9671079f5240dc775f7bc0026cc12",
+            "8a7f4703ed13143dcebe17767697208b12a9671079f5240dc775f7bc0026cc12",
+            "8a7f4703ed13143dcebe17767697208b12a9671079f5240dc775f7bc0026cc12",
+            "8a7f4703ed13143dcebe17767697208b12a9671079f5240dc775f7bc0026cc12"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 2943,
+            "bitwise_equal_fraction": 0.029937744140625,
+            "elementwise_max_abs": 3.814697265625e-06,
+            "elementwise_rms": 2.775976549310564e-08,
+            "finite": true,
+            "max_rel": 0.017113052308559418,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.22369598584824e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 67584
+          }
+        },
+        "layer1.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "54ed0f3c04466d9fe8356cd4c8298f14e41555e98e7fbab49ed7951904b9f4e3",
+            "54ed0f3c04466d9fe8356cd4c8298f14e41555e98e7fbab49ed7951904b9f4e3",
+            "54ed0f3c04466d9fe8356cd4c8298f14e41555e98e7fbab49ed7951904b9f4e3",
+            "54ed0f3c04466d9fe8356cd4c8298f14e41555e98e7fbab49ed7951904b9f4e3",
+            "54ed0f3c04466d9fe8356cd4c8298f14e41555e98e7fbab49ed7951904b9f4e3"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 2342,
+            "bitwise_equal_fraction": 0.023824055989583332,
+            "elementwise_max_abs": 3.4570693969726562e-06,
+            "elementwise_rms": 3.027412415676258e-08,
+            "finite": true,
+            "max_rel": 0.0183936208486557,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.1603453536545166e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 67584
+          }
+        },
+        "layer1.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "a145ea5447fd02dd5da16036eac6752dc4b49b1ee2f15640719a3e87783fd16a",
+            "a145ea5447fd02dd5da16036eac6752dc4b49b1ee2f15640719a3e87783fd16a",
+            "a145ea5447fd02dd5da16036eac6752dc4b49b1ee2f15640719a3e87783fd16a",
+            "a145ea5447fd02dd5da16036eac6752dc4b49b1ee2f15640719a3e87783fd16a",
+            "a145ea5447fd02dd5da16036eac6752dc4b49b1ee2f15640719a3e87783fd16a"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1770,
+            "bitwise_equal_fraction": 0.01800537109375,
+            "elementwise_max_abs": 3.337860107421875e-06,
+            "elementwise_rms": 3.30733842966069e-08,
+            "finite": true,
+            "max_rel": 0.03795139491558075,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.2449192898314477e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 67584
+          }
+        },
+        "layer2.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "db7da8a4d8162c9e86e228db20898bf4c698ffbb1966632c12a6b4b68f1554fa",
+            "db7da8a4d8162c9e86e228db20898bf4c698ffbb1966632c12a6b4b68f1554fa",
+            "db7da8a4d8162c9e86e228db20898bf4c698ffbb1966632c12a6b4b68f1554fa",
+            "db7da8a4d8162c9e86e228db20898bf4c698ffbb1966632c12a6b4b68f1554fa",
+            "db7da8a4d8162c9e86e228db20898bf4c698ffbb1966632c12a6b4b68f1554fa"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1571,
+            "bitwise_equal_fraction": 0.015981038411458332,
+            "elementwise_max_abs": 2.7418136596679688e-06,
+            "elementwise_rms": 3.390496266619815e-08,
+            "finite": true,
+            "max_rel": 0.03073364496231079,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.1181434029604727e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        },
+        "layer2.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "286db3c1ddddfd3c35b78db275b090364f4d750f85a8f17f14ce96530316c1ea",
+            "286db3c1ddddfd3c35b78db275b090364f4d750f85a8f17f14ce96530316c1ea",
+            "286db3c1ddddfd3c35b78db275b090364f4d750f85a8f17f14ce96530316c1ea",
+            "286db3c1ddddfd3c35b78db275b090364f4d750f85a8f17f14ce96530316c1ea",
+            "286db3c1ddddfd3c35b78db275b090364f4d750f85a8f17f14ce96530316c1ea"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1360,
+            "bitwise_equal_fraction": 0.013834635416666666,
+            "elementwise_max_abs": 3.2186508178710938e-06,
+            "elementwise_rms": 4.19972008448774e-08,
+            "finite": true,
+            "max_rel": 0.07533203065395355,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.362418790817072e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        },
+        "layer3.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "dcd0636fd9a8c299bdb80a04dba02405d8eced8b5c6bb64c1a87a55aaa73178b",
+            "dcd0636fd9a8c299bdb80a04dba02405d8eced8b5c6bb64c1a87a55aaa73178b",
+            "dcd0636fd9a8c299bdb80a04dba02405d8eced8b5c6bb64c1a87a55aaa73178b",
+            "dcd0636fd9a8c299bdb80a04dba02405d8eced8b5c6bb64c1a87a55aaa73178b",
+            "dcd0636fd9a8c299bdb80a04dba02405d8eced8b5c6bb64c1a87a55aaa73178b"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1049,
+            "bitwise_equal_fraction": 0.010670979817708334,
+            "elementwise_max_abs": 4.0531158447265625e-06,
+            "elementwise_rms": 5.4544004444142874e-08,
+            "finite": true,
+            "max_rel": 0.09313225746154785,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.628693854247886e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        },
+        "layer3.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "039a5fe97c33a5de4805ca05d03d2f3d593db2c6038bf3f08e8b65c63a8b2a20",
+            "039a5fe97c33a5de4805ca05d03d2f3d593db2c6038bf3f08e8b65c63a8b2a20",
+            "039a5fe97c33a5de4805ca05d03d2f3d593db2c6038bf3f08e8b65c63a8b2a20",
+            "039a5fe97c33a5de4805ca05d03d2f3d593db2c6038bf3f08e8b65c63a8b2a20",
+            "039a5fe97c33a5de4805ca05d03d2f3d593db2c6038bf3f08e8b65c63a8b2a20"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1028,
+            "bitwise_equal_fraction": 0.010457356770833334,
+            "elementwise_max_abs": 3.933906555175781e-06,
+            "elementwise_rms": 5.571318483594902e-08,
+            "finite": true,
+            "max_rel": 0.08195638656616211,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.612965510741961e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        }
+      },
+      "pairwise_first_divergent_flat_index": [
+        null,
+        39936,
+        null,
+        null
+      ],
+      "repeat_sha256": [
+        "8e8602df084fdd90f2bce23a5365f109dc96ec8b102239e9bdb2e2d0490e48ce",
+        "8e8602df084fdd90f2bce23a5365f109dc96ec8b102239e9bdb2e2d0490e48ce",
+        "50457004ebe80ef5e49ef323ff3a765560cc3888eb8cd2cf63ed12514d437a10",
+        "8e8602df084fdd90f2bce23a5365f109dc96ec8b102239e9bdb2e2d0490e48ce",
+        "8e8602df084fdd90f2bce23a5365f109dc96ec8b102239e9bdb2e2d0490e48ce"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 1002,
+        "bitwise_equal_fraction": 0.01019287109375,
+        "elementwise_max_abs": 5.91278076171875e-05,
+        "elementwise_rms": 3.41743847310345e-06,
+        "finite": true,
+        "max_rel": 6.0929951667785645,
+        "mismatched_elements": 0,
+        "numel": 98304,
+        "passed": true,
+        "rel_rms": 2.441566651491304e-06,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 67586
+      }
+    },
+    "4": {
+      "all_finite": true,
+      "bitwise_stable": false,
+      "first_divergent_flat_index": 1,
+      "layers": {
+        "layer0.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "4f23c7836c8eba3d2380fa0abb299b7c5c3db7650a4d987834b3186edd3a372f",
+            "4f23c7836c8eba3d2380fa0abb299b7c5c3db7650a4d987834b3186edd3a372f",
+            "4f23c7836c8eba3d2380fa0abb299b7c5c3db7650a4d987834b3186edd3a372f",
+            "4f23c7836c8eba3d2380fa0abb299b7c5c3db7650a4d987834b3186edd3a372f",
+            "4f23c7836c8eba3d2380fa0abb299b7c5c3db7650a4d987834b3186edd3a372f"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 342,
+            "bitwise_equal_fraction": 0.02783203125,
+            "elementwise_max_abs": 1.5497207641601562e-06,
+            "elementwise_rms": 2.824600815208065e-08,
+            "finite": true,
+            "max_rel": 0.006320327520370483,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.253965039565122e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 6144
+          }
+        },
+        "layer0.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 9754,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            9754
+          ],
+          "repeat_sha256": [
+            "1caa6d9f17ac9931efbac699b8c9fc282d28e5c0e4fe837ad32f8374e880adb0",
+            "1caa6d9f17ac9931efbac699b8c9fc282d28e5c0e4fe837ad32f8374e880adb0",
+            "1caa6d9f17ac9931efbac699b8c9fc282d28e5c0e4fe837ad32f8374e880adb0",
+            "1caa6d9f17ac9931efbac699b8c9fc282d28e5c0e4fe837ad32f8374e880adb0",
+            "0065b901652fe97d235d17b1270dd94e05e9e0aa2f0a16754424fc38b2f721f9"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 279,
+            "bitwise_equal_fraction": 0.022705078125,
+            "elementwise_max_abs": 1.5497207641601562e-06,
+            "elementwise_rms": 2.8174971788559794e-08,
+            "finite": true,
+            "max_rel": 0.009837094694375992,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.2310132493638439e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 6144
+          }
+        },
+        "layer1.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 9226,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            9226
+          ],
+          "repeat_sha256": [
+            "06324c1e45c0b26941f71be844e89000d490cff428e7bf42d5b1912c9f1cf562",
+            "06324c1e45c0b26941f71be844e89000d490cff428e7bf42d5b1912c9f1cf562",
+            "06324c1e45c0b26941f71be844e89000d490cff428e7bf42d5b1912c9f1cf562",
+            "06324c1e45c0b26941f71be844e89000d490cff428e7bf42d5b1912c9f1cf562",
+            "74dd07eb43f790eaa81e24c6493d04cb0bae0ea0550ea3d11e5d758393a05f64"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 222,
+            "bitwise_equal_fraction": 0.01806640625,
+            "elementwise_max_abs": 1.7881393432617188e-06,
+            "elementwise_rms": 3.3938862541807476e-08,
+            "finite": true,
+            "max_rel": 0.0020416888874024153,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.3067931818697454e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 6144
+          }
+        },
+        "layer1.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 3102,
+          "pairwise_first_divergent_flat_index": [
+            3102,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "aec4fbf4da9f548f8012aacd0cd93f0fd9b4439f420d1598938e0a299e3f0929",
+            "59461f0cea6a9cd60e31cdb6e6dfd3bfe96429784add7a2c0c0e501f1f57a639",
+            "aec4fbf4da9f548f8012aacd0cd93f0fd9b4439f420d1598938e0a299e3f0929",
+            "aec4fbf4da9f548f8012aacd0cd93f0fd9b4439f420d1598938e0a299e3f0929",
+            "aec4fbf4da9f548f8012aacd0cd93f0fd9b4439f420d1598938e0a299e3f0929"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 221,
+            "bitwise_equal_fraction": 0.017985026041666668,
+            "elementwise_max_abs": 1.7881393432617188e-06,
+            "elementwise_rms": 3.551317219465557e-08,
+            "finite": true,
+            "max_rel": 0.022992026060819626,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.329851227101748e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 6144
+          }
+        },
+        "layer2.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "ee8aff8099d91852d4ed7263f92565f66d3bf9655b64f4401015cc4df5644f9f",
+            "ee8aff8099d91852d4ed7263f92565f66d3bf9655b64f4401015cc4df5644f9f",
+            "ee8aff8099d91852d4ed7263f92565f66d3bf9655b64f4401015cc4df5644f9f",
+            "ee8aff8099d91852d4ed7263f92565f66d3bf9655b64f4401015cc4df5644f9f",
+            "ee8aff8099d91852d4ed7263f92565f66d3bf9655b64f4401015cc4df5644f9f"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 178,
+            "bitwise_equal_fraction": 0.014485677083333334,
+            "elementwise_max_abs": 1.6689300537109375e-06,
+            "elementwise_rms": 3.7299224053538736e-08,
+            "finite": true,
+            "max_rel": 0.008462145924568176,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.2193741969050877e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 6144
+          }
+        },
+        "layer2.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 3165,
+          "pairwise_first_divergent_flat_index": [
+            3165,
+            6145,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "a9f4a12cec68b33d5fe3a804a0a85945523fea43c6c8d2fcd5090f87e21fd8ae",
+            "e65d0f0c9d6cb1c6274c87e7d345e86678734af83ae90778665e05459c91c476",
+            "72bd85138cc40fa8ecb228a3851dfeb310af23241df9665a034b9ec0bce24bf7",
+            "a9f4a12cec68b33d5fe3a804a0a85945523fea43c6c8d2fcd5090f87e21fd8ae",
+            "a9f4a12cec68b33d5fe3a804a0a85945523fea43c6c8d2fcd5090f87e21fd8ae"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 125,
+            "bitwise_equal_fraction": 0.010172526041666666,
+            "elementwise_max_abs": 1.430511474609375e-06,
+            "elementwise_rms": 4.988263813121981e-08,
+            "finite": true,
+            "max_rel": 0.05727633833885193,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.5660449912834303e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 6144
+          }
+        },
+        "layer3.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "15af9c043f7745b61ca5fc8e5e764c791770d1e3f675faf5b21840517e527c3b",
+            "15af9c043f7745b61ca5fc8e5e764c791770d1e3f675faf5b21840517e527c3b",
+            "15af9c043f7745b61ca5fc8e5e764c791770d1e3f675faf5b21840517e527c3b",
+            "15af9c043f7745b61ca5fc8e5e764c791770d1e3f675faf5b21840517e527c3b",
+            "15af9c043f7745b61ca5fc8e5e764c791770d1e3f675faf5b21840517e527c3b"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 113,
+            "bitwise_equal_fraction": 0.009195963541666666,
+            "elementwise_max_abs": 1.5497207641601562e-06,
+            "elementwise_rms": 5.933924106739308e-08,
+            "finite": true,
+            "max_rel": 0.05624142661690712,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.7265312335064344e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 9216
+          }
+        },
+        "layer3.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 6145,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            9331,
+            null,
+            6145
+          ],
+          "repeat_sha256": [
+            "ce7bf7c95d17b4809c1b1c0446a3e75c01b9dd8ace19ab48c496d6c5120c2bb7",
+            "ce7bf7c95d17b4809c1b1c0446a3e75c01b9dd8ace19ab48c496d6c5120c2bb7",
+            "bd3c617dfdd1f69c46111d4e3b54704ebc92b33196a725318b85ada1a227920e",
+            "ce7bf7c95d17b4809c1b1c0446a3e75c01b9dd8ace19ab48c496d6c5120c2bb7",
+            "3c7a8df3cdccf2478c8dcce574620da2ac1aca850d7cffb69134cd4a8a21035e"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 133,
+            "bitwise_equal_fraction": 0.010823567708333334,
+            "elementwise_max_abs": 1.3113021850585938e-06,
+            "elementwise_rms": 5.8583228009744885e-08,
+            "finite": true,
+            "max_rel": 0.02425539493560791,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.6508285860027938e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 9216
+          }
+        }
+      },
+      "pairwise_first_divergent_flat_index": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "repeat_sha256": [
+        "e0a12a60d51498a7a4ed5f205254df32f4fde03fee6016d4fb4c12ee31fc899c",
+        "4deec1bf1292daa60fe2a87e42d3a8abc211aae791cb2676527f6d9388c55ba9",
+        "4deec1bf1292daa60fe2a87e42d3a8abc211aae791cb2676527f6d9388c55ba9",
+        "4deec1bf1292daa60fe2a87e42d3a8abc211aae791cb2676527f6d9388c55ba9",
+        "4deec1bf1292daa60fe2a87e42d3a8abc211aae791cb2676527f6d9388c55ba9"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 121,
+        "bitwise_equal_fraction": 0.009847005208333334,
+        "elementwise_max_abs": 2.8133392333984375e-05,
+        "elementwise_rms": 3.8007802996052977e-06,
+        "finite": true,
+        "max_rel": 0.027109086513519287,
+        "mismatched_elements": 0,
+        "numel": 12288,
+        "passed": true,
+        "rel_rms": 2.6067734458222647e-06,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 9229
+      }
+    },
+    "64": {
+      "all_finite": true,
+      "bitwise_stable": false,
+      "first_divergent_flat_index": 0,
+      "layers": {
+        "layer0.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "74e85db70cc8b6ff2beaafa8b1f0272c852205e4448b71bd399e5831ea3c5bfd",
+            "74e85db70cc8b6ff2beaafa8b1f0272c852205e4448b71bd399e5831ea3c5bfd",
+            "74e85db70cc8b6ff2beaafa8b1f0272c852205e4448b71bd399e5831ea3c5bfd",
+            "74e85db70cc8b6ff2beaafa8b1f0272c852205e4448b71bd399e5831ea3c5bfd",
+            "74e85db70cc8b6ff2beaafa8b1f0272c852205e4448b71bd399e5831ea3c5bfd"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 7569,
+            "bitwise_equal_fraction": 0.0384979248046875,
+            "elementwise_max_abs": 4.0531158447265625e-06,
+            "elementwise_rms": 2.6562411708755975e-08,
+            "finite": true,
+            "max_rel": 0.02293381839990616,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.1722578085211277e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 107520
+          }
+        },
+        "layer0.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "bc09df3dae5acda1306d0e4e385726de1ad40e457d71d0f3264f2c790c4f3c9b",
+            "bc09df3dae5acda1306d0e4e385726de1ad40e457d71d0f3264f2c790c4f3c9b",
+            "bc09df3dae5acda1306d0e4e385726de1ad40e457d71d0f3264f2c790c4f3c9b",
+            "bc09df3dae5acda1306d0e4e385726de1ad40e457d71d0f3264f2c790c4f3c9b",
+            "bc09df3dae5acda1306d0e4e385726de1ad40e457d71d0f3264f2c790c4f3c9b"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 5944,
+            "bitwise_equal_fraction": 0.030232747395833332,
+            "elementwise_max_abs": 3.933906555175781e-06,
+            "elementwise_rms": 2.654091704637553e-08,
+            "finite": true,
+            "max_rel": 0.01885928213596344,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.1596424151442757e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 107520
+          }
+        },
+        "layer1.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 116739,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            116739
+          ],
+          "repeat_sha256": [
+            "0a4476c48bfd8b7846ae5f9bb6bcfef5aa14ab3f01fb73e23e580fcd953cc60b",
+            "0a4476c48bfd8b7846ae5f9bb6bcfef5aa14ab3f01fb73e23e580fcd953cc60b",
+            "0a4476c48bfd8b7846ae5f9bb6bcfef5aa14ab3f01fb73e23e580fcd953cc60b",
+            "0a4476c48bfd8b7846ae5f9bb6bcfef5aa14ab3f01fb73e23e580fcd953cc60b",
+            "68751149fb12859f52d4160cb666f8e4b09d87b29a0c7bb3d51f542ac163bd1e"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 4604,
+            "bitwise_equal_fraction": 0.023417154947916668,
+            "elementwise_max_abs": 4.172325134277344e-06,
+            "elementwise_rms": 2.9399041478016748e-08,
+            "finite": true,
+            "max_rel": 0.02574002556502819,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.1208396901673471e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 107520
+          }
+        },
+        "layer1.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 39941,
+          "pairwise_first_divergent_flat_index": [
+            39941,
+            39941,
+            39941,
+            39941
+          ],
+          "repeat_sha256": [
+            "1a56235c2f606adcb84f83f70c00a2bf90ff1e6410f2e6bbe3cac7cca7da9413",
+            "c11a6f0f5c8798b18544d970cd3120655e4b2fcb7b57f2c774bc03c41606d384",
+            "c11a6f0f5c8798b18544d970cd3120655e4b2fcb7b57f2c774bc03c41606d384",
+            "c11a6f0f5c8798b18544d970cd3120655e4b2fcb7b57f2c774bc03c41606d384",
+            "c11a6f0f5c8798b18544d970cd3120655e4b2fcb7b57f2c774bc03c41606d384"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 3665,
+            "bitwise_equal_fraction": 0.018641153971354168,
+            "elementwise_max_abs": 3.814697265625e-06,
+            "elementwise_rms": 3.151979670928668e-08,
+            "finite": true,
+            "max_rel": 0.04560570418834686,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.1796390333172455e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 107520
+          }
+        },
+        "layer2.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 165889,
+          "pairwise_first_divergent_flat_index": [
+            187393,
+            187393,
+            165889,
+            187393
+          ],
+          "repeat_sha256": [
+            "ec2cdfb8106b7215994912fac158bc6677167cef0e776a2d532772be6623a01e",
+            "ad32a7b013d8d3dbd70e70b48f1b6cf52e900a1d7897c713c114cd7071879d25",
+            "ad32a7b013d8d3dbd70e70b48f1b6cf52e900a1d7897c713c114cd7071879d25",
+            "b1f10104f4754f9001e8161c4d4bb8f5882bd0b433fedc38b7d4b0bcb3c8cda8",
+            "ad32a7b013d8d3dbd70e70b48f1b6cf52e900a1d7897c713c114cd7071879d25"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 3526,
+            "bitwise_equal_fraction": 0.017934163411458332,
+            "elementwise_max_abs": 3.2186508178710938e-06,
+            "elementwise_rms": 3.248723339940714e-08,
+            "finite": true,
+            "max_rel": 0.03050081431865692,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.0690620872200732e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 107520
+          }
+        },
+        "layer2.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 36865,
+          "pairwise_first_divergent_flat_index": [
+            36865,
+            36865,
+            36865,
+            36865
+          ],
+          "repeat_sha256": [
+            "2244f096ec904cb89b5fedb93ff6e227bc44d2d2049a73a96474cb0e249c112a",
+            "4bf56fab2aee5bbba2ff0b8acfa719799e664dc704ccce6e274eab2f1ddfcabb",
+            "0723af3b7fff78dbce01fbe3eaf9d3ba34fb88fcfcb66401613513a7ed2ed3f0",
+            "4bf56fab2aee5bbba2ff0b8acfa719799e664dc704ccce6e274eab2f1ddfcabb",
+            "65f5ab28a0e1e95b791fc1f3bde3dcedaad58e15758f60b5cba73be4e0bc7994"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 2942,
+            "bitwise_equal_fraction": 0.014963785807291666,
+            "elementwise_max_abs": 3.2186508178710938e-06,
+            "elementwise_rms": 3.9405905951432354e-08,
+            "finite": true,
+            "max_rel": 0.07497820258140564,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.2785516591957574e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        },
+        "layer3.mixer": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 125953,
+          "pairwise_first_divergent_flat_index": [
+            125953,
+            125953,
+            125953,
+            125953
+          ],
+          "repeat_sha256": [
+            "fd2fe464e0cacbdedbbd783da83bbd4688af3a919147d4f94d4284a4a602a7df",
+            "e627a3d6904e4fd8d120b8701ed94b18f0c646da8f5054692d469c129aa6da39",
+            "e627a3d6904e4fd8d120b8701ed94b18f0c646da8f5054692d469c129aa6da39",
+            "ed52cc0cbe28d4f4dbf2f2596686232498cfb37c087b1c3d2230f03b80aaa988",
+            "e627a3d6904e4fd8d120b8701ed94b18f0c646da8f5054692d469c129aa6da39"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 2222,
+            "bitwise_equal_fraction": 0.011301676432291666,
+            "elementwise_max_abs": 4.0531158447265625e-06,
+            "elementwise_rms": 5.0066978662809773e-08,
+            "finite": true,
+            "max_rel": 0.08847564458847046,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.4989428510059433e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        },
+        "layer3.moe": {
+          "all_finite": true,
+          "bitwise_stable": false,
+          "first_divergent_flat_index": 15375,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            15375,
+            null
+          ],
+          "repeat_sha256": [
+            "408552b66d5ec9f60ace48c2cfc311b624eafad0d75a0c4a7831c08c21b656c7",
+            "408552b66d5ec9f60ace48c2cfc311b624eafad0d75a0c4a7831c08c21b656c7",
+            "408552b66d5ec9f60ace48c2cfc311b624eafad0d75a0c4a7831c08c21b656c7",
+            "216a77ca700073b32726326747e54bbfc7182e933cba4eb4f44b408dcbd0c9bb",
+            "408552b66d5ec9f60ace48c2cfc311b624eafad0d75a0c4a7831c08c21b656c7"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 2165,
+            "bitwise_equal_fraction": 0.011011759440104166,
+            "elementwise_max_abs": 3.933906555175781e-06,
+            "elementwise_rms": 5.1942746750876896e-08,
+            "finite": true,
+            "max_rel": 0.08754432201385498,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.5119426032812746e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        }
+      },
+      "pairwise_first_divergent_flat_index": [
+        36865,
+        36865,
+        0,
+        36865
+      ],
+      "repeat_sha256": [
+        "102ff925b6689b57539f734d09b00f055a6c2bc68a2192378998cdf3e9ce6bf8",
+        "74775a2f5a30ffa7376d1255603a9b5a6fbd776b6ccf801730fdc51004567875",
+        "cc8e6752a58828b2ac989962c963767a0d7d9e018d98ae3f094646930aae5d18",
+        "6e785c3ccef383529a809c710e3dfb6d0c383d349e50ef58923c2ca35727e6e7",
+        "f5330e8bcc0c7c67bfb971b3d8c19575bd0fb5ad775bf1383d35c746e91f3b74"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 2253,
+        "bitwise_equal_fraction": 0.0114593505859375,
+        "elementwise_max_abs": 8.0108642578125e-05,
+        "elementwise_rms": 3.187696365227527e-06,
+        "finite": true,
+        "max_rel": 5.61194372177124,
+        "mismatched_elements": 0,
+        "numel": 196608,
+        "passed": true,
+        "rel_rms": 2.2907767734911127e-06,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 135170
+      }
+    }
+  },
+  "runtime": {
+    "cuda": "13.0",
+    "gpu_name": "NVIDIA L20X",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.14.1"
+  },
+  "schema": "tapid.qwen35_122b.ep.bitwise_baseline.v1",
+  "token_lengths": [
+    4,
+    32,
+    64,
+    1024
+  ],
+  "work_slabs": 9
+}

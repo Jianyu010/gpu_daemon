@@ -1,0 +1,2567 @@
+{
+  "captures": [
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000001.f32",
+      "request_id": 1526726657,
+      "requested_tag": 1510998272,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000002.f32",
+      "request_id": 1526726658,
+      "requested_tag": 1510998273,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000003.f32",
+      "request_id": 1526726659,
+      "requested_tag": 1510998274,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000004.f32",
+      "request_id": 1526726660,
+      "requested_tag": 1510998275,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000005.f32",
+      "request_id": 1526726661,
+      "requested_tag": 1510998276,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000006.f32",
+      "request_id": 1526726662,
+      "requested_tag": 1511000064,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000007.f32",
+      "request_id": 1526726663,
+      "requested_tag": 1511000065,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000008.f32",
+      "request_id": 1526726664,
+      "requested_tag": 1511000066,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000009.f32",
+      "request_id": 1526726665,
+      "requested_tag": 1511000067,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00000a.f32",
+      "request_id": 1526726666,
+      "requested_tag": 1511000068,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00000b.f32",
+      "request_id": 1526726667,
+      "requested_tag": 1511002112,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00000c.f32",
+      "request_id": 1526726668,
+      "requested_tag": 1511002113,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00000d.f32",
+      "request_id": 1526726669,
+      "requested_tag": 1511002114,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00000e.f32",
+      "request_id": 1526726670,
+      "requested_tag": 1511002115,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00000f.f32",
+      "request_id": 1526726671,
+      "requested_tag": 1511002116,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000010.f32",
+      "request_id": 1526726672,
+      "requested_tag": 1511063552,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000011.f32",
+      "request_id": 1526726673,
+      "requested_tag": 1511063553,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000012.f32",
+      "request_id": 1526726674,
+      "requested_tag": 1511063554,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000013.f32",
+      "request_id": 1526726675,
+      "requested_tag": 1511063555,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000014.f32",
+      "request_id": 1526726676,
+      "requested_tag": 1511063556,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000015.f32",
+      "request_id": 1526726677,
+      "requested_tag": 1511063616,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000016.f32",
+      "request_id": 1526726678,
+      "requested_tag": 1511063617,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000017.f32",
+      "request_id": 1526726679,
+      "requested_tag": 1511063618,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000018.f32",
+      "request_id": 1526726680,
+      "requested_tag": 1511063619,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000019.f32",
+      "request_id": 1526726681,
+      "requested_tag": 1511063620,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00001a.f32",
+      "request_id": 1526726682,
+      "requested_tag": 1511064064,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00001b.f32",
+      "request_id": 1526726683,
+      "requested_tag": 1511064065,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00001c.f32",
+      "request_id": 1526726684,
+      "requested_tag": 1511064066,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00001d.f32",
+      "request_id": 1526726685,
+      "requested_tag": 1511064067,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00001e.f32",
+      "request_id": 1526726686,
+      "requested_tag": 1511064068,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00001f.f32",
+      "request_id": 1526726687,
+      "requested_tag": 1511064576,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000020.f32",
+      "request_id": 1526726688,
+      "requested_tag": 1511064577,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000021.f32",
+      "request_id": 1526726689,
+      "requested_tag": 1511064578,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000022.f32",
+      "request_id": 1526726690,
+      "requested_tag": 1511064579,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000023.f32",
+      "request_id": 1526726691,
+      "requested_tag": 1511064580,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000024.f32",
+      "request_id": 1526726692,
+      "requested_tag": 1511079936,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000025.f32",
+      "request_id": 1526726693,
+      "requested_tag": 1511079937,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000026.f32",
+      "request_id": 1526726694,
+      "requested_tag": 1511079938,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000027.f32",
+      "request_id": 1526726695,
+      "requested_tag": 1511079939,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000028.f32",
+      "request_id": 1526726696,
+      "requested_tag": 1511079940,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000029.f32",
+      "request_id": 1526726697,
+      "requested_tag": 1511067712,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00002a.f32",
+      "request_id": 1526726698,
+      "requested_tag": 1511067713,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00002b.f32",
+      "request_id": 1526726699,
+      "requested_tag": 1511067714,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00002c.f32",
+      "request_id": 1526726700,
+      "requested_tag": 1511067715,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00002d.f32",
+      "request_id": 1526726701,
+      "requested_tag": 1511067716,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00002e.f32",
+      "request_id": 1526726702,
+      "requested_tag": 1511068160,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00002f.f32",
+      "request_id": 1526726703,
+      "requested_tag": 1511068161,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000030.f32",
+      "request_id": 1526726704,
+      "requested_tag": 1511068162,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000031.f32",
+      "request_id": 1526726705,
+      "requested_tag": 1511068163,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000032.f32",
+      "request_id": 1526726706,
+      "requested_tag": 1511068164,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000033.f32",
+      "request_id": 1526726707,
+      "requested_tag": 1511068672,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000034.f32",
+      "request_id": 1526726708,
+      "requested_tag": 1511068673,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000035.f32",
+      "request_id": 1526726709,
+      "requested_tag": 1511068674,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000036.f32",
+      "request_id": 1526726710,
+      "requested_tag": 1511068675,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000037.f32",
+      "request_id": 1526726711,
+      "requested_tag": 1511068676,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000038.f32",
+      "request_id": 1526726712,
+      "requested_tag": 1511084032,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000039.f32",
+      "request_id": 1526726713,
+      "requested_tag": 1511084033,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00003a.f32",
+      "request_id": 1526726714,
+      "requested_tag": 1511084034,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00003b.f32",
+      "request_id": 1526726715,
+      "requested_tag": 1511084035,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00003c.f32",
+      "request_id": 1526726716,
+      "requested_tag": 1511084036,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00003d.f32",
+      "request_id": 1526726717,
+      "requested_tag": 1511129152,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00003e.f32",
+      "request_id": 1526726718,
+      "requested_tag": 1511129153,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00003f.f32",
+      "request_id": 1526726719,
+      "requested_tag": 1511129154,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000040.f32",
+      "request_id": 1526726720,
+      "requested_tag": 1511129155,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000041.f32",
+      "request_id": 1526726721,
+      "requested_tag": 1511129156,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000042.f32",
+      "request_id": 1526726722,
+      "requested_tag": 1511129600,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000043.f32",
+      "request_id": 1526726723,
+      "requested_tag": 1511129601,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000044.f32",
+      "request_id": 1526726724,
+      "requested_tag": 1511129602,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000045.f32",
+      "request_id": 1526726725,
+      "requested_tag": 1511129603,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000046.f32",
+      "request_id": 1526726726,
+      "requested_tag": 1511129604,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000047.f32",
+      "request_id": 1526726727,
+      "requested_tag": 1511130112,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000048.f32",
+      "request_id": 1526726728,
+      "requested_tag": 1511130113,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000049.f32",
+      "request_id": 1526726729,
+      "requested_tag": 1511130114,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00004a.f32",
+      "request_id": 1526726730,
+      "requested_tag": 1511130115,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00004b.f32",
+      "request_id": 1526726731,
+      "requested_tag": 1511130116,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00004c.f32",
+      "request_id": 1526726732,
+      "requested_tag": 1511145472,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00004d.f32",
+      "request_id": 1526726733,
+      "requested_tag": 1511145473,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00004e.f32",
+      "request_id": 1526726734,
+      "requested_tag": 1511145474,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00004f.f32",
+      "request_id": 1526726735,
+      "requested_tag": 1511145475,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000050.f32",
+      "request_id": 1526726736,
+      "requested_tag": 1511145476,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000051.f32",
+      "request_id": 1526726737,
+      "requested_tag": 1511133248,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000052.f32",
+      "request_id": 1526726738,
+      "requested_tag": 1511133249,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000053.f32",
+      "request_id": 1526726739,
+      "requested_tag": 1511133250,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000054.f32",
+      "request_id": 1526726740,
+      "requested_tag": 1511133251,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000055.f32",
+      "request_id": 1526726741,
+      "requested_tag": 1511133252,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000056.f32",
+      "request_id": 1526726742,
+      "requested_tag": 1511133696,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000057.f32",
+      "request_id": 1526726743,
+      "requested_tag": 1511133697,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000058.f32",
+      "request_id": 1526726744,
+      "requested_tag": 1511133698,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000059.f32",
+      "request_id": 1526726745,
+      "requested_tag": 1511133699,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00005a.f32",
+      "request_id": 1526726746,
+      "requested_tag": 1511133700,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00005b.f32",
+      "request_id": 1526726747,
+      "requested_tag": 1511134208,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00005c.f32",
+      "request_id": 1526726748,
+      "requested_tag": 1511134209,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00005d.f32",
+      "request_id": 1526726749,
+      "requested_tag": 1511134210,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00005e.f32",
+      "request_id": 1526726750,
+      "requested_tag": 1511134211,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00005f.f32",
+      "request_id": 1526726751,
+      "requested_tag": 1511134212,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000060.f32",
+      "request_id": 1526726752,
+      "requested_tag": 1511149568,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000061.f32",
+      "request_id": 1526726753,
+      "requested_tag": 1511149569,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000062.f32",
+      "request_id": 1526726754,
+      "requested_tag": 1511149570,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000063.f32",
+      "request_id": 1526726755,
+      "requested_tag": 1511149571,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000064.f32",
+      "request_id": 1526726756,
+      "requested_tag": 1511149572,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000065.f32",
+      "request_id": 1526726757,
+      "requested_tag": 1511194688,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000066.f32",
+      "request_id": 1526726758,
+      "requested_tag": 1511194689,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000067.f32",
+      "request_id": 1526726759,
+      "requested_tag": 1511194690,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000068.f32",
+      "request_id": 1526726760,
+      "requested_tag": 1511194691,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000069.f32",
+      "request_id": 1526726761,
+      "requested_tag": 1511194692,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00006a.f32",
+      "request_id": 1526726762,
+      "requested_tag": 1511195136,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00006b.f32",
+      "request_id": 1526726763,
+      "requested_tag": 1511195137,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00006c.f32",
+      "request_id": 1526726764,
+      "requested_tag": 1511195138,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00006d.f32",
+      "request_id": 1526726765,
+      "requested_tag": 1511195139,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00006e.f32",
+      "request_id": 1526726766,
+      "requested_tag": 1511195140,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00006f.f32",
+      "request_id": 1526726767,
+      "requested_tag": 1511195648,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000070.f32",
+      "request_id": 1526726768,
+      "requested_tag": 1511195649,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000071.f32",
+      "request_id": 1526726769,
+      "requested_tag": 1511195650,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000072.f32",
+      "request_id": 1526726770,
+      "requested_tag": 1511195651,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000073.f32",
+      "request_id": 1526726771,
+      "requested_tag": 1511195652,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000074.f32",
+      "request_id": 1526726772,
+      "requested_tag": 1511211008,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000075.f32",
+      "request_id": 1526726773,
+      "requested_tag": 1511211009,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000076.f32",
+      "request_id": 1526726774,
+      "requested_tag": 1511211010,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000077.f32",
+      "request_id": 1526726775,
+      "requested_tag": 1511211011,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000078.f32",
+      "request_id": 1526726776,
+      "requested_tag": 1511211012,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000079.f32",
+      "request_id": 1526726777,
+      "requested_tag": 1511198784,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00007a.f32",
+      "request_id": 1526726778,
+      "requested_tag": 1511198785,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00007b.f32",
+      "request_id": 1526726779,
+      "requested_tag": 1511198786,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00007c.f32",
+      "request_id": 1526726780,
+      "requested_tag": 1511198787,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00007d.f32",
+      "request_id": 1526726781,
+      "requested_tag": 1511198788,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00007e.f32",
+      "request_id": 1526726782,
+      "requested_tag": 1511199232,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00007f.f32",
+      "request_id": 1526726783,
+      "requested_tag": 1511199233,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000080.f32",
+      "request_id": 1526726784,
+      "requested_tag": 1511199234,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000081.f32",
+      "request_id": 1526726785,
+      "requested_tag": 1511199235,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000082.f32",
+      "request_id": 1526726786,
+      "requested_tag": 1511199236,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000083.f32",
+      "request_id": 1526726787,
+      "requested_tag": 1511199744,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000084.f32",
+      "request_id": 1526726788,
+      "requested_tag": 1511199745,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000085.f32",
+      "request_id": 1526726789,
+      "requested_tag": 1511199746,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000086.f32",
+      "request_id": 1526726790,
+      "requested_tag": 1511199747,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000087.f32",
+      "request_id": 1526726791,
+      "requested_tag": 1511199748,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000088.f32",
+      "request_id": 1526726792,
+      "requested_tag": 1511215104,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000089.f32",
+      "request_id": 1526726793,
+      "requested_tag": 1511215105,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00008a.f32",
+      "request_id": 1526726794,
+      "requested_tag": 1511215106,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00008b.f32",
+      "request_id": 1526726795,
+      "requested_tag": 1511215107,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00008c.f32",
+      "request_id": 1526726796,
+      "requested_tag": 1511215108,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00008d.f32",
+      "request_id": 1526726797,
+      "requested_tag": 1511260224,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00008e.f32",
+      "request_id": 1526726798,
+      "requested_tag": 1511260225,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00008f.f32",
+      "request_id": 1526726799,
+      "requested_tag": 1511260226,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000090.f32",
+      "request_id": 1526726800,
+      "requested_tag": 1511260227,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000091.f32",
+      "request_id": 1526726801,
+      "requested_tag": 1511260228,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000092.f32",
+      "request_id": 1526726802,
+      "requested_tag": 1511260672,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000093.f32",
+      "request_id": 1526726803,
+      "requested_tag": 1511260673,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000094.f32",
+      "request_id": 1526726804,
+      "requested_tag": 1511260674,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000095.f32",
+      "request_id": 1526726805,
+      "requested_tag": 1511260675,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000096.f32",
+      "request_id": 1526726806,
+      "requested_tag": 1511260676,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000097.f32",
+      "request_id": 1526726807,
+      "requested_tag": 1511261184,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000098.f32",
+      "request_id": 1526726808,
+      "requested_tag": 1511261185,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b000099.f32",
+      "request_id": 1526726809,
+      "requested_tag": 1511261186,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00009a.f32",
+      "request_id": 1526726810,
+      "requested_tag": 1511261187,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00009b.f32",
+      "request_id": 1526726811,
+      "requested_tag": 1511261188,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00009c.f32",
+      "request_id": 1526726812,
+      "requested_tag": 1511276544,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00009d.f32",
+      "request_id": 1526726813,
+      "requested_tag": 1511276545,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00009e.f32",
+      "request_id": 1526726814,
+      "requested_tag": 1511276546,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b00009f.f32",
+      "request_id": 1526726815,
+      "requested_tag": 1511276547,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000a0.f32",
+      "request_id": 1526726816,
+      "requested_tag": 1511276548,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000a1.f32",
+      "request_id": 1526726817,
+      "requested_tag": 1511264320,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000a2.f32",
+      "request_id": 1526726818,
+      "requested_tag": 1511264321,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000a3.f32",
+      "request_id": 1526726819,
+      "requested_tag": 1511264322,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000a4.f32",
+      "request_id": 1526726820,
+      "requested_tag": 1511264323,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000a5.f32",
+      "request_id": 1526726821,
+      "requested_tag": 1511264324,
+      "rows": 4
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000a6.f32",
+      "request_id": 1526726822,
+      "requested_tag": 1511264768,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000a7.f32",
+      "request_id": 1526726823,
+      "requested_tag": 1511264769,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000a8.f32",
+      "request_id": 1526726824,
+      "requested_tag": 1511264770,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000a9.f32",
+      "request_id": 1526726825,
+      "requested_tag": 1511264771,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000aa.f32",
+      "request_id": 1526726826,
+      "requested_tag": 1511264772,
+      "rows": 32
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000ab.f32",
+      "request_id": 1526726827,
+      "requested_tag": 1511265280,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000ac.f32",
+      "request_id": 1526726828,
+      "requested_tag": 1511265281,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000ad.f32",
+      "request_id": 1526726829,
+      "requested_tag": 1511265282,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000ae.f32",
+      "request_id": 1526726830,
+      "requested_tag": 1511265283,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000af.f32",
+      "request_id": 1526726831,
+      "requested_tag": 1511265284,
+      "rows": 64
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000b0.f32",
+      "request_id": 1526726832,
+      "requested_tag": 1511280640,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000b1.f32",
+      "request_id": 1526726833,
+      "requested_tag": 1511280641,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000b2.f32",
+      "request_id": 1526726834,
+      "requested_tag": 1511280642,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000b3.f32",
+      "request_id": 1526726835,
+      "requested_tag": 1511280643,
+      "rows": 1024
+    },
+    {
+      "cols": 3072,
+      "path": "/data/ljy/issue188/primary-0927/final-single.raw/000000005b0000b4.f32",
+      "request_id": 1526726836,
+      "requested_tag": 1511280644,
+      "rows": 1024
+    }
+  ],
+  "checkpoint": "/data/models/Qwen3.5-122B-A10B",
+  "criterion": "bitwise_stable (tolerance-only repeat check revoked)",
+  "inflight_quota": 1,
+  "layer_checks_requested": true,
+  "passed": true,
+  "provenance": {
+    "checkpoint_index_sha256": "c77116075a29fc3472512618b981645c84752348c350e34a87ca87d7bf6d2ba7",
+    "lib_mtime": 1790528416.466623,
+    "lib_sha256": "67c53ba259bee5306d2528d41803f37ea618c1577f210650ac2bb4d2be4655eb",
+    "makefile_default_arch": "sm_80",
+    "makefile_default_debug": "0",
+    "makefile_default_model": "qwen3_6_27b_dense",
+    "nvcc": null,
+    "python": "3.12.13",
+    "source_dirty": true,
+    "source_sha": "1a472a4f63d949332af233b0716c60b3078ddb3b"
+  },
+  "reference_dir": "/data/ljy/g2_1/qwen35-122b-4layer-reference-20260925",
+  "repeats": 5,
+  "results": {
+    "1024": {
+      "all_finite": true,
+      "bitwise_stable": true,
+      "first_divergent_flat_index": null,
+      "layers": {
+        "layer0.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "a39fdf2f436f84d05c1ccaeac184fb306bd2fe692c97f0d099db235ec4569af8",
+            "a39fdf2f436f84d05c1ccaeac184fb306bd2fe692c97f0d099db235ec4569af8",
+            "a39fdf2f436f84d05c1ccaeac184fb306bd2fe692c97f0d099db235ec4569af8",
+            "a39fdf2f436f84d05c1ccaeac184fb306bd2fe692c97f0d099db235ec4569af8",
+            "a39fdf2f436f84d05c1ccaeac184fb306bd2fe692c97f0d099db235ec4569af8"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 156009,
+            "bitwise_equal_fraction": 0.04959392547607422,
+            "elementwise_max_abs": 5.0067901611328125e-06,
+            "elementwise_rms": 2.625119143518417e-08,
+            "finite": true,
+            "max_rel": 0.03411130979657173,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 1.1480555309390227e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 1290240
+          }
+        },
+        "layer0.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "f99ac2a50241e09e531fb74850593305bf08fcd2f361dd601a86903664bb8cdd",
+            "f99ac2a50241e09e531fb74850593305bf08fcd2f361dd601a86903664bb8cdd",
+            "f99ac2a50241e09e531fb74850593305bf08fcd2f361dd601a86903664bb8cdd",
+            "f99ac2a50241e09e531fb74850593305bf08fcd2f361dd601a86903664bb8cdd",
+            "f99ac2a50241e09e531fb74850593305bf08fcd2f361dd601a86903664bb8cdd"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 119929,
+            "bitwise_equal_fraction": 0.038124402364095054,
+            "elementwise_max_abs": 4.887580871582031e-06,
+            "elementwise_rms": 2.6208747970077796e-08,
+            "finite": true,
+            "max_rel": 0.030151568353176117,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 1.1326589464268423e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 1290240
+          }
+        },
+        "layer1.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "6a65251b005bb153cd0573b31246849d3d0be5086d833885fa858ed4e0afcf10",
+            "6a65251b005bb153cd0573b31246849d3d0be5086d833885fa858ed4e0afcf10",
+            "6a65251b005bb153cd0573b31246849d3d0be5086d833885fa858ed4e0afcf10",
+            "6a65251b005bb153cd0573b31246849d3d0be5086d833885fa858ed4e0afcf10",
+            "6a65251b005bb153cd0573b31246849d3d0be5086d833885fa858ed4e0afcf10"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 80314,
+            "bitwise_equal_fraction": 0.02553113301595052,
+            "elementwise_max_abs": 5.364418029785156e-06,
+            "elementwise_rms": 2.957595137471675e-08,
+            "finite": true,
+            "max_rel": 0.07351627945899963,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 1.1044032875908226e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 1290240
+          }
+        },
+        "layer1.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "ba0e8fb260255451813df7b832e07b9b311c34fc2a87f513c7e08fdd9981d220",
+            "ba0e8fb260255451813df7b832e07b9b311c34fc2a87f513c7e08fdd9981d220",
+            "ba0e8fb260255451813df7b832e07b9b311c34fc2a87f513c7e08fdd9981d220",
+            "ba0e8fb260255451813df7b832e07b9b311c34fc2a87f513c7e08fdd9981d220",
+            "ba0e8fb260255451813df7b832e07b9b311c34fc2a87f513c7e08fdd9981d220"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 67281,
+            "bitwise_equal_fraction": 0.02138805389404297,
+            "elementwise_max_abs": 5.364418029785156e-06,
+            "elementwise_rms": 3.085888655268989e-08,
+            "finite": true,
+            "max_rel": 0.04787580296397209,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 1.125453786278023e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 1290240
+          }
+        },
+        "layer2.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "ea4ed913d9e8b9edd2ac94b1b655f1a444a4d2351de4e65342df09a26890341b",
+            "ea4ed913d9e8b9edd2ac94b1b655f1a444a4d2351de4e65342df09a26890341b",
+            "ea4ed913d9e8b9edd2ac94b1b655f1a444a4d2351de4e65342df09a26890341b",
+            "ea4ed913d9e8b9edd2ac94b1b655f1a444a4d2351de4e65342df09a26890341b",
+            "ea4ed913d9e8b9edd2ac94b1b655f1a444a4d2351de4e65342df09a26890341b"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 61186,
+            "bitwise_equal_fraction": 0.01945050557454427,
+            "elementwise_max_abs": 5.364418029785156e-06,
+            "elementwise_rms": 3.361130728898356e-08,
+            "finite": true,
+            "max_rel": 0.07796426862478256,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 1.043507308505433e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 3078144
+          }
+        },
+        "layer2.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "5ef69eb7189af240231151646fe754736859f496603807ad8fdc8e396a08fc9e",
+            "5ef69eb7189af240231151646fe754736859f496603807ad8fdc8e396a08fc9e",
+            "5ef69eb7189af240231151646fe754736859f496603807ad8fdc8e396a08fc9e",
+            "5ef69eb7189af240231151646fe754736859f496603807ad8fdc8e396a08fc9e",
+            "5ef69eb7189af240231151646fe754736859f496603807ad8fdc8e396a08fc9e"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 55010,
+            "bitwise_equal_fraction": 0.017487208048502605,
+            "elementwise_max_abs": 5.245208740234375e-06,
+            "elementwise_rms": 3.6989610648082594e-08,
+            "finite": true,
+            "max_rel": 0.06291244924068451,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 1.1306592229241698e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 3078144
+          }
+        },
+        "layer3.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "a429b07ab078f7544aa7b36e3e1cb3b45cd1dc13ba9166eeef652f3258d06d6a",
+            "a429b07ab078f7544aa7b36e3e1cb3b45cd1dc13ba9166eeef652f3258d06d6a",
+            "a429b07ab078f7544aa7b36e3e1cb3b45cd1dc13ba9166eeef652f3258d06d6a",
+            "a429b07ab078f7544aa7b36e3e1cb3b45cd1dc13ba9166eeef652f3258d06d6a",
+            "a429b07ab078f7544aa7b36e3e1cb3b45cd1dc13ba9166eeef652f3258d06d6a"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 41322,
+            "bitwise_equal_fraction": 0.013135910034179688,
+            "elementwise_max_abs": 6.4373016357421875e-06,
+            "elementwise_rms": 5.128285565492953e-08,
+            "finite": true,
+            "max_rel": 0.130385160446167,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 1.3804969383272938e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 3078144
+          }
+        },
+        "layer3.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "164a714775bc502dfe956ab8ddf600823ed9ab17e4dbb459c8f5b2138251317d",
+            "164a714775bc502dfe956ab8ddf600823ed9ab17e4dbb459c8f5b2138251317d",
+            "164a714775bc502dfe956ab8ddf600823ed9ab17e4dbb459c8f5b2138251317d",
+            "164a714775bc502dfe956ab8ddf600823ed9ab17e4dbb459c8f5b2138251317d",
+            "164a714775bc502dfe956ab8ddf600823ed9ab17e4dbb459c8f5b2138251317d"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 38709,
+            "bitwise_equal_fraction": 0.012305259704589844,
+            "elementwise_max_abs": 6.4373016357421875e-06,
+            "elementwise_rms": 5.2433682677500126e-08,
+            "finite": true,
+            "max_rel": 0.12200325727462769,
+            "mismatched_elements": 0,
+            "numel": 3145728,
+            "passed": true,
+            "rel_rms": 1.3811094153477171e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 3078144
+          }
+        }
+      },
+      "pairwise_first_divergent_flat_index": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "repeat_sha256": [
+        "b6410aba6fb602325057a9ada032c2337adc27a75fed672e5718ed5955c8bfe4",
+        "b6410aba6fb602325057a9ada032c2337adc27a75fed672e5718ed5955c8bfe4",
+        "b6410aba6fb602325057a9ada032c2337adc27a75fed672e5718ed5955c8bfe4",
+        "b6410aba6fb602325057a9ada032c2337adc27a75fed672e5718ed5955c8bfe4",
+        "b6410aba6fb602325057a9ada032c2337adc27a75fed672e5718ed5955c8bfe4"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 39130,
+        "bitwise_equal_fraction": 0.012439092000325521,
+        "elementwise_max_abs": 9.72747802734375e-05,
+        "elementwise_rms": 2.6141639560993515e-06,
+        "finite": true,
+        "max_rel": 3.6962051391601562,
+        "mismatched_elements": 0,
+        "numel": 3145728,
+        "passed": true,
+        "rel_rms": 2.080282468988589e-06,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 445442
+      }
+    },
+    "32": {
+      "all_finite": true,
+      "bitwise_stable": true,
+      "first_divergent_flat_index": null,
+      "layers": {
+        "layer0.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "987fe266e45855da5d16656a087033562a2793c093ecc5f1536d1edcec5015d3",
+            "987fe266e45855da5d16656a087033562a2793c093ecc5f1536d1edcec5015d3",
+            "987fe266e45855da5d16656a087033562a2793c093ecc5f1536d1edcec5015d3",
+            "987fe266e45855da5d16656a087033562a2793c093ecc5f1536d1edcec5015d3",
+            "987fe266e45855da5d16656a087033562a2793c093ecc5f1536d1edcec5015d3"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 3794,
+            "bitwise_equal_fraction": 0.038594563802083336,
+            "elementwise_max_abs": 3.933906555175781e-06,
+            "elementwise_rms": 2.7617375719253678e-08,
+            "finite": true,
+            "max_rel": 0.007444440387189388,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.2329620736327523e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 67584
+          }
+        },
+        "layer0.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "aa8ac9989d563d6dda042b996d0fcffa19c687e695f678a4cc3d42b4fe1c341e",
+            "aa8ac9989d563d6dda042b996d0fcffa19c687e695f678a4cc3d42b4fe1c341e",
+            "aa8ac9989d563d6dda042b996d0fcffa19c687e695f678a4cc3d42b4fe1c341e",
+            "aa8ac9989d563d6dda042b996d0fcffa19c687e695f678a4cc3d42b4fe1c341e",
+            "aa8ac9989d563d6dda042b996d0fcffa19c687e695f678a4cc3d42b4fe1c341e"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 2998,
+            "bitwise_equal_fraction": 0.030497233072916668,
+            "elementwise_max_abs": 3.814697265625e-06,
+            "elementwise_rms": 2.7680445081660365e-08,
+            "finite": true,
+            "max_rel": 0.013213139027357101,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.2201994120351245e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 67584
+          }
+        },
+        "layer1.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "d5f05f2fed552f18bd24cf853f35692cbb6e028df6e438b004b775f75f19f132",
+            "d5f05f2fed552f18bd24cf853f35692cbb6e028df6e438b004b775f75f19f132",
+            "d5f05f2fed552f18bd24cf853f35692cbb6e028df6e438b004b775f75f19f132",
+            "d5f05f2fed552f18bd24cf853f35692cbb6e028df6e438b004b775f75f19f132",
+            "d5f05f2fed552f18bd24cf853f35692cbb6e028df6e438b004b775f75f19f132"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 2254,
+            "bitwise_equal_fraction": 0.022928873697916668,
+            "elementwise_max_abs": 3.4570693969726562e-06,
+            "elementwise_rms": 3.0380953225384245e-08,
+            "finite": true,
+            "max_rel": 0.01932494342327118,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.1644398936903742e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 67584
+          }
+        },
+        "layer1.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "45b5cd6a3d05ee6d2a05f57d0d87ff9d48d07f95998a4d30018c368e5e6f3058",
+            "45b5cd6a3d05ee6d2a05f57d0d87ff9d48d07f95998a4d30018c368e5e6f3058",
+            "45b5cd6a3d05ee6d2a05f57d0d87ff9d48d07f95998a4d30018c368e5e6f3058",
+            "45b5cd6a3d05ee6d2a05f57d0d87ff9d48d07f95998a4d30018c368e5e6f3058",
+            "45b5cd6a3d05ee6d2a05f57d0d87ff9d48d07f95998a4d30018c368e5e6f3058"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1999,
+            "bitwise_equal_fraction": 0.020334879557291668,
+            "elementwise_max_abs": 3.337860107421875e-06,
+            "elementwise_rms": 3.154621126609808e-08,
+            "finite": true,
+            "max_rel": 0.03055902197957039,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.1874347836333375e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        },
+        "layer2.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "fb220bb4ff5aa785f309ebcfd3c57745b5c44edfc7d6447196844f355ba01395",
+            "fb220bb4ff5aa785f309ebcfd3c57745b5c44edfc7d6447196844f355ba01395",
+            "fb220bb4ff5aa785f309ebcfd3c57745b5c44edfc7d6447196844f355ba01395",
+            "fb220bb4ff5aa785f309ebcfd3c57745b5c44edfc7d6447196844f355ba01395",
+            "fb220bb4ff5aa785f309ebcfd3c57745b5c44edfc7d6447196844f355ba01395"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1783,
+            "bitwise_equal_fraction": 0.018137613932291668,
+            "elementwise_max_abs": 2.86102294921875e-06,
+            "elementwise_rms": 3.2386008586455515e-08,
+            "finite": true,
+            "max_rel": 0.02468004822731018,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.0680501909317404e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        },
+        "layer2.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "e9e8b4b31d576173fef006842e64b5d1a8cfda5789382644885d8f319e36fd81",
+            "e9e8b4b31d576173fef006842e64b5d1a8cfda5789382644885d8f319e36fd81",
+            "e9e8b4b31d576173fef006842e64b5d1a8cfda5789382644885d8f319e36fd81",
+            "e9e8b4b31d576173fef006842e64b5d1a8cfda5789382644885d8f319e36fd81",
+            "e9e8b4b31d576173fef006842e64b5d1a8cfda5789382644885d8f319e36fd81"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1652,
+            "bitwise_equal_fraction": 0.016805013020833332,
+            "elementwise_max_abs": 3.337860107421875e-06,
+            "elementwise_rms": 3.8758967259139e-08,
+            "finite": true,
+            "max_rel": 0.07250162959098816,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.2573682113139128e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        },
+        "layer3.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "5b5cd96fccf6e44096fcd81e19e8cab3daecc01dc5d10d78eca13ee900c9c054",
+            "5b5cd96fccf6e44096fcd81e19e8cab3daecc01dc5d10d78eca13ee900c9c054",
+            "5b5cd96fccf6e44096fcd81e19e8cab3daecc01dc5d10d78eca13ee900c9c054",
+            "5b5cd96fccf6e44096fcd81e19e8cab3daecc01dc5d10d78eca13ee900c9c054",
+            "5b5cd96fccf6e44096fcd81e19e8cab3daecc01dc5d10d78eca13ee900c9c054"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1193,
+            "bitwise_equal_fraction": 0.012135823567708334,
+            "elementwise_max_abs": 4.172325134277344e-06,
+            "elementwise_rms": 5.2002851949963876e-08,
+            "finite": true,
+            "max_rel": 0.0782310962677002,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.5528145804000259e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        },
+        "layer3.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "b4a2141ddeca71c3eab6ff75a5cd2cee60280eac21e940b918647a6014748c87",
+            "b4a2141ddeca71c3eab6ff75a5cd2cee60280eac21e940b918647a6014748c87",
+            "b4a2141ddeca71c3eab6ff75a5cd2cee60280eac21e940b918647a6014748c87",
+            "b4a2141ddeca71c3eab6ff75a5cd2cee60280eac21e940b918647a6014748c87",
+            "b4a2141ddeca71c3eab6ff75a5cd2cee60280eac21e940b918647a6014748c87"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 1184,
+            "bitwise_equal_fraction": 0.012044270833333334,
+            "elementwise_max_abs": 4.0531158447265625e-06,
+            "elementwise_rms": 5.177391640606296e-08,
+            "finite": true,
+            "max_rel": 0.059604644775390625,
+            "mismatched_elements": 0,
+            "numel": 98304,
+            "passed": true,
+            "rel_rms": 1.4989188244203958e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        }
+      },
+      "pairwise_first_divergent_flat_index": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "repeat_sha256": [
+        "327677beedd3dc0cb3a84d74d00abf28ffdbaee16d8da94fedd7b5442d88a1ba",
+        "327677beedd3dc0cb3a84d74d00abf28ffdbaee16d8da94fedd7b5442d88a1ba",
+        "327677beedd3dc0cb3a84d74d00abf28ffdbaee16d8da94fedd7b5442d88a1ba",
+        "327677beedd3dc0cb3a84d74d00abf28ffdbaee16d8da94fedd7b5442d88a1ba",
+        "327677beedd3dc0cb3a84d74d00abf28ffdbaee16d8da94fedd7b5442d88a1ba"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 1211,
+        "bitwise_equal_fraction": 0.012318929036458334,
+        "elementwise_max_abs": 5.91278076171875e-05,
+        "elementwise_rms": 3.1500942379715657e-06,
+        "finite": true,
+        "max_rel": 4.431269645690918,
+        "mismatched_elements": 0,
+        "numel": 98304,
+        "passed": true,
+        "rel_rms": 2.2505643045277047e-06,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 67586
+      }
+    },
+    "4": {
+      "all_finite": true,
+      "bitwise_stable": true,
+      "first_divergent_flat_index": null,
+      "layers": {
+        "layer0.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "4f23c7836c8eba3d2380fa0abb299b7c5c3db7650a4d987834b3186edd3a372f",
+            "4f23c7836c8eba3d2380fa0abb299b7c5c3db7650a4d987834b3186edd3a372f",
+            "4f23c7836c8eba3d2380fa0abb299b7c5c3db7650a4d987834b3186edd3a372f",
+            "4f23c7836c8eba3d2380fa0abb299b7c5c3db7650a4d987834b3186edd3a372f",
+            "4f23c7836c8eba3d2380fa0abb299b7c5c3db7650a4d987834b3186edd3a372f"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 342,
+            "bitwise_equal_fraction": 0.02783203125,
+            "elementwise_max_abs": 1.5497207641601562e-06,
+            "elementwise_rms": 2.824600815208065e-08,
+            "finite": true,
+            "max_rel": 0.006320327520370483,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.253965039565122e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 6144
+          }
+        },
+        "layer0.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "258cffb01b7e6c499706ac28e40ac3384351e49c958432a5bcb62d02a736d973",
+            "258cffb01b7e6c499706ac28e40ac3384351e49c958432a5bcb62d02a736d973",
+            "258cffb01b7e6c499706ac28e40ac3384351e49c958432a5bcb62d02a736d973",
+            "258cffb01b7e6c499706ac28e40ac3384351e49c958432a5bcb62d02a736d973",
+            "258cffb01b7e6c499706ac28e40ac3384351e49c958432a5bcb62d02a736d973"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 288,
+            "bitwise_equal_fraction": 0.0234375,
+            "elementwise_max_abs": 1.5497207641601562e-06,
+            "elementwise_rms": 2.8139283963353996e-08,
+            "finite": true,
+            "max_rel": 0.009487848728895187,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.229453986554319e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 6144
+          }
+        },
+        "layer1.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "65b951d4a4f863052b3e47fa5fa9641e6f2721af3f8b4701f33c34d0368cf6f7",
+            "65b951d4a4f863052b3e47fa5fa9641e6f2721af3f8b4701f33c34d0368cf6f7",
+            "65b951d4a4f863052b3e47fa5fa9641e6f2721af3f8b4701f33c34d0368cf6f7",
+            "65b951d4a4f863052b3e47fa5fa9641e6f2721af3f8b4701f33c34d0368cf6f7",
+            "65b951d4a4f863052b3e47fa5fa9641e6f2721af3f8b4701f33c34d0368cf6f7"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 210,
+            "bitwise_equal_fraction": 0.01708984375,
+            "elementwise_max_abs": 1.7881393432617188e-06,
+            "elementwise_rms": 3.4088173212597844e-08,
+            "finite": true,
+            "max_rel": 0.003228120505809784,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.3125422892928035e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 6144
+          }
+        },
+        "layer1.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "946e28a36855840a334ddf7f6cc2ccebe286cd3bf6287740e4937b09426fd604",
+            "946e28a36855840a334ddf7f6cc2ccebe286cd3bf6287740e4937b09426fd604",
+            "946e28a36855840a334ddf7f6cc2ccebe286cd3bf6287740e4937b09426fd604",
+            "946e28a36855840a334ddf7f6cc2ccebe286cd3bf6287740e4937b09426fd604",
+            "946e28a36855840a334ddf7f6cc2ccebe286cd3bf6287740e4937b09426fd604"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 201,
+            "bitwise_equal_fraction": 0.016357421875,
+            "elementwise_max_abs": 1.7881393432617188e-06,
+            "elementwise_rms": 3.623005048571201e-08,
+            "finite": true,
+            "max_rel": 0.03323657438158989,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.3566959558637558e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 6144
+          }
+        },
+        "layer2.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "9279722a2ed4f8a969a2820aeb3d69d693576f65a27229130f4f520fe9de930a",
+            "9279722a2ed4f8a969a2820aeb3d69d693576f65a27229130f4f520fe9de930a",
+            "9279722a2ed4f8a969a2820aeb3d69d693576f65a27229130f4f520fe9de930a",
+            "9279722a2ed4f8a969a2820aeb3d69d693576f65a27229130f4f520fe9de930a",
+            "9279722a2ed4f8a969a2820aeb3d69d693576f65a27229130f4f520fe9de930a"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 190,
+            "bitwise_equal_fraction": 0.015462239583333334,
+            "elementwise_max_abs": 1.5497207641601562e-06,
+            "elementwise_rms": 3.7681563586231856e-08,
+            "finite": true,
+            "max_rel": 0.008180074393749237,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.2318735175331399e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 6144
+          }
+        },
+        "layer2.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "15093266b9be8fc1810e340f318d7cb16a9fd27cbe629a4b04b04ffe17259af6",
+            "15093266b9be8fc1810e340f318d7cb16a9fd27cbe629a4b04b04ffe17259af6",
+            "15093266b9be8fc1810e340f318d7cb16a9fd27cbe629a4b04b04ffe17259af6",
+            "15093266b9be8fc1810e340f318d7cb16a9fd27cbe629a4b04b04ffe17259af6",
+            "15093266b9be8fc1810e340f318d7cb16a9fd27cbe629a4b04b04ffe17259af6"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 145,
+            "bitwise_equal_fraction": 0.011800130208333334,
+            "elementwise_max_abs": 1.3113021850585938e-06,
+            "elementwise_rms": 5.0120131399989723e-08,
+            "finite": true,
+            "max_rel": 0.07217749953269958,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.57350099517485e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 6144
+          }
+        },
+        "layer3.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "0626444ee8514a31bb10f90de7c6fef7e5319ce3eeeb59dc9a5dbf64a921f5ca",
+            "0626444ee8514a31bb10f90de7c6fef7e5319ce3eeeb59dc9a5dbf64a921f5ca",
+            "0626444ee8514a31bb10f90de7c6fef7e5319ce3eeeb59dc9a5dbf64a921f5ca",
+            "0626444ee8514a31bb10f90de7c6fef7e5319ce3eeeb59dc9a5dbf64a921f5ca",
+            "0626444ee8514a31bb10f90de7c6fef7e5319ce3eeeb59dc9a5dbf64a921f5ca"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 108,
+            "bitwise_equal_fraction": 0.0087890625,
+            "elementwise_max_abs": 1.5497207641601562e-06,
+            "elementwise_rms": 6.200205356329338e-08,
+            "finite": true,
+            "max_rel": 0.054355282336473465,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.804008276698168e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 9216
+          }
+        },
+        "layer3.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "08f417dc8940a2a84a46cac8ddc01f1f20a7e5a981b1940d73efc8c3a3244dac",
+            "08f417dc8940a2a84a46cac8ddc01f1f20a7e5a981b1940d73efc8c3a3244dac",
+            "08f417dc8940a2a84a46cac8ddc01f1f20a7e5a981b1940d73efc8c3a3244dac",
+            "08f417dc8940a2a84a46cac8ddc01f1f20a7e5a981b1940d73efc8c3a3244dac",
+            "08f417dc8940a2a84a46cac8ddc01f1f20a7e5a981b1940d73efc8c3a3244dac"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 132,
+            "bitwise_equal_fraction": 0.0107421875,
+            "elementwise_max_abs": 1.3113021850585938e-06,
+            "elementwise_rms": 5.931103078813012e-08,
+            "finite": true,
+            "max_rel": 0.029736358672380447,
+            "mismatched_elements": 0,
+            "numel": 12288,
+            "passed": true,
+            "rel_rms": 1.6713374871396644e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 9216
+          }
+        }
+      },
+      "pairwise_first_divergent_flat_index": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "repeat_sha256": [
+        "48898bdf53904b75c88b2730aa2e22c5016ff2c515349fef2fd093abd6f4908e",
+        "48898bdf53904b75c88b2730aa2e22c5016ff2c515349fef2fd093abd6f4908e",
+        "48898bdf53904b75c88b2730aa2e22c5016ff2c515349fef2fd093abd6f4908e",
+        "48898bdf53904b75c88b2730aa2e22c5016ff2c515349fef2fd093abd6f4908e",
+        "48898bdf53904b75c88b2730aa2e22c5016ff2c515349fef2fd093abd6f4908e"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 168,
+        "bitwise_equal_fraction": 0.013671875,
+        "elementwise_max_abs": 2.8371810913085938e-05,
+        "elementwise_rms": 4.001025234047892e-06,
+        "finite": true,
+        "max_rel": 0.029735619202256203,
+        "mismatched_elements": 0,
+        "numel": 12288,
+        "passed": true,
+        "rel_rms": 2.7441118702030645e-06,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 9239
+      }
+    },
+    "64": {
+      "all_finite": true,
+      "bitwise_stable": true,
+      "first_divergent_flat_index": null,
+      "layers": {
+        "layer0.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "74e85db70cc8b6ff2beaafa8b1f0272c852205e4448b71bd399e5831ea3c5bfd",
+            "74e85db70cc8b6ff2beaafa8b1f0272c852205e4448b71bd399e5831ea3c5bfd",
+            "74e85db70cc8b6ff2beaafa8b1f0272c852205e4448b71bd399e5831ea3c5bfd",
+            "74e85db70cc8b6ff2beaafa8b1f0272c852205e4448b71bd399e5831ea3c5bfd",
+            "74e85db70cc8b6ff2beaafa8b1f0272c852205e4448b71bd399e5831ea3c5bfd"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 7569,
+            "bitwise_equal_fraction": 0.0384979248046875,
+            "elementwise_max_abs": 4.0531158447265625e-06,
+            "elementwise_rms": 2.6562411708755975e-08,
+            "finite": true,
+            "max_rel": 0.02293381839990616,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.1722578085211277e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 107520
+          }
+        },
+        "layer0.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "d1cf0c065805f2be9b6ed229a77d6040bd80e2f1bb3345766c59daecb1795b90",
+            "d1cf0c065805f2be9b6ed229a77d6040bd80e2f1bb3345766c59daecb1795b90",
+            "d1cf0c065805f2be9b6ed229a77d6040bd80e2f1bb3345766c59daecb1795b90",
+            "d1cf0c065805f2be9b6ed229a77d6040bd80e2f1bb3345766c59daecb1795b90",
+            "d1cf0c065805f2be9b6ed229a77d6040bd80e2f1bb3345766c59daecb1795b90"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 6023,
+            "bitwise_equal_fraction": 0.030634562174479168,
+            "elementwise_max_abs": 3.933906555175781e-06,
+            "elementwise_rms": 2.6477234553816036e-08,
+            "finite": true,
+            "max_rel": 0.019907020032405853,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.1568599596871013e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 107520
+          }
+        },
+        "layer1.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "5068f6f967fc4845199fb44fc45c55e717a68d9045201e572ddcf2f05a5db631",
+            "5068f6f967fc4845199fb44fc45c55e717a68d9045201e572ddcf2f05a5db631",
+            "5068f6f967fc4845199fb44fc45c55e717a68d9045201e572ddcf2f05a5db631",
+            "5068f6f967fc4845199fb44fc45c55e717a68d9045201e572ddcf2f05a5db631",
+            "5068f6f967fc4845199fb44fc45c55e717a68d9045201e572ddcf2f05a5db631"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 4711,
+            "bitwise_equal_fraction": 0.023961385091145832,
+            "elementwise_max_abs": 4.172325134277344e-06,
+            "elementwise_rms": 2.951897689260416e-08,
+            "finite": true,
+            "max_rel": 0.02629159763455391,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.1254122328819377e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 107520
+          }
+        },
+        "layer1.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "d90833718c3166d1d2144e454dc5f5ba160b1b685eb242a09a647738c9403217",
+            "d90833718c3166d1d2144e454dc5f5ba160b1b685eb242a09a647738c9403217",
+            "d90833718c3166d1d2144e454dc5f5ba160b1b685eb242a09a647738c9403217",
+            "d90833718c3166d1d2144e454dc5f5ba160b1b685eb242a09a647738c9403217",
+            "d90833718c3166d1d2144e454dc5f5ba160b1b685eb242a09a647738c9403217"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 4026,
+            "bitwise_equal_fraction": 0.020477294921875,
+            "elementwise_max_abs": 3.814697265625e-06,
+            "elementwise_rms": 3.07217262000264e-08,
+            "finite": true,
+            "max_rel": 0.04586763679981232,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.1497709750697308e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 107520
+          }
+        },
+        "layer2.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "2bb298728c4b372301730a73b2acd6aeb9a52b6441c1d61b8915b54c4bdf81f3",
+            "2bb298728c4b372301730a73b2acd6aeb9a52b6441c1d61b8915b54c4bdf81f3",
+            "2bb298728c4b372301730a73b2acd6aeb9a52b6441c1d61b8915b54c4bdf81f3",
+            "2bb298728c4b372301730a73b2acd6aeb9a52b6441c1d61b8915b54c4bdf81f3",
+            "2bb298728c4b372301730a73b2acd6aeb9a52b6441c1d61b8915b54c4bdf81f3"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 3726,
+            "bitwise_equal_fraction": 0.018951416015625,
+            "elementwise_max_abs": 3.337860107421875e-06,
+            "elementwise_rms": 3.16465515501239e-08,
+            "finite": true,
+            "max_rel": 0.025305232033133507,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.0413976480407379e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 107520
+          }
+        },
+        "layer2.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "cfacee0578fd445068c233c7e47a15c4e53910e9d7e2b7ac5c70c9e9c687b3c7",
+            "cfacee0578fd445068c233c7e47a15c4e53910e9d7e2b7ac5c70c9e9c687b3c7",
+            "cfacee0578fd445068c233c7e47a15c4e53910e9d7e2b7ac5c70c9e9c687b3c7",
+            "cfacee0578fd445068c233c7e47a15c4e53910e9d7e2b7ac5c70c9e9c687b3c7",
+            "cfacee0578fd445068c233c7e47a15c4e53910e9d7e2b7ac5c70c9e9c687b3c7"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 3279,
+            "bitwise_equal_fraction": 0.0166778564453125,
+            "elementwise_max_abs": 3.337860107421875e-06,
+            "elementwise_rms": 3.7054060657561214e-08,
+            "finite": true,
+            "max_rel": 0.07149084657430649,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.2022444247838207e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        },
+        "layer3.mixer": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "2b013358fb2e5ef63d08b731babc8a8d14400178760da0bed5d95e9f516f7b45",
+            "2b013358fb2e5ef63d08b731babc8a8d14400178760da0bed5d95e9f516f7b45",
+            "2b013358fb2e5ef63d08b731babc8a8d14400178760da0bed5d95e9f516f7b45",
+            "2b013358fb2e5ef63d08b731babc8a8d14400178760da0bed5d95e9f516f7b45",
+            "2b013358fb2e5ef63d08b731babc8a8d14400178760da0bed5d95e9f516f7b45"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 2345,
+            "bitwise_equal_fraction": 0.011927286783854166,
+            "elementwise_max_abs": 4.172325134277344e-06,
+            "elementwise_rms": 4.877032052375534e-08,
+            "finite": true,
+            "max_rel": 0.08009374141693115,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.4601225247221436e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        },
+        "layer3.moe": {
+          "all_finite": true,
+          "bitwise_stable": true,
+          "first_divergent_flat_index": null,
+          "pairwise_first_divergent_flat_index": [
+            null,
+            null,
+            null,
+            null
+          ],
+          "repeat_sha256": [
+            "d6b684aab0d08942f9deb4acdcfcd1743026b3ed25a145098f1b1eb549c469d4",
+            "d6b684aab0d08942f9deb4acdcfcd1743026b3ed25a145098f1b1eb549c469d4",
+            "d6b684aab0d08942f9deb4acdcfcd1743026b3ed25a145098f1b1eb549c469d4",
+            "d6b684aab0d08942f9deb4acdcfcd1743026b3ed25a145098f1b1eb549c469d4",
+            "d6b684aab0d08942f9deb4acdcfcd1743026b3ed25a145098f1b1eb549c469d4"
+          ],
+          "strict_error_vs_golden": {
+            "bitwise_equal_elements": 2319,
+            "bitwise_equal_fraction": 0.0117950439453125,
+            "elementwise_max_abs": 4.0531158447265625e-06,
+            "elementwise_rms": 4.895272123615452e-08,
+            "finite": true,
+            "max_rel": 0.0651925802230835,
+            "mismatched_elements": 0,
+            "numel": 196608,
+            "passed": true,
+            "rel_rms": 1.4249093360132039e-06,
+            "tolerance": {
+              "atol": 0.01,
+              "rtol": 0.01
+            },
+            "worst_flat_index": 24576
+          }
+        }
+      },
+      "pairwise_first_divergent_flat_index": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "repeat_sha256": [
+        "929280ba472a007aa34d06674648d20a986de4f9c030df2cbadbe91f46784b5e",
+        "929280ba472a007aa34d06674648d20a986de4f9c030df2cbadbe91f46784b5e",
+        "929280ba472a007aa34d06674648d20a986de4f9c030df2cbadbe91f46784b5e",
+        "929280ba472a007aa34d06674648d20a986de4f9c030df2cbadbe91f46784b5e",
+        "929280ba472a007aa34d06674648d20a986de4f9c030df2cbadbe91f46784b5e"
+      ],
+      "strict_error_vs_golden": {
+        "bitwise_equal_elements": 2383,
+        "bitwise_equal_fraction": 0.012120564778645834,
+        "elementwise_max_abs": 8.0108642578125e-05,
+        "elementwise_rms": 3.011104963303608e-06,
+        "finite": true,
+        "max_rel": 4.179107189178467,
+        "mismatched_elements": 0,
+        "numel": 196608,
+        "passed": true,
+        "rel_rms": 2.163872753918134e-06,
+        "tolerance": {
+          "atol": 0.01,
+          "rtol": 0.01
+        },
+        "worst_flat_index": 135170
+      }
+    }
+  },
+  "runtime": {
+    "cuda": "13.0",
+    "gpu_name": "NVIDIA L20X",
+    "torch": "2.13.0+cu130",
+    "transformers": "5.14.1"
+  },
+  "schema": "tapid.qwen35_122b.ep.bitwise_baseline.v1",
+  "token_lengths": [
+    4,
+    32,
+    64,
+    1024
+  ],
+  "work_slabs": 9
+}

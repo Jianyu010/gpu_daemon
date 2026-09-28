@@ -258,6 +258,60 @@ bool HostScheduler::BindExpertPool(int logical_id, void* base, const uint32_t* i
     return ok;
 }
 
+bool HostScheduler::BindExpertWeights(int logical_id, const ExpertWeightTable& table,
+                                      std::chrono::milliseconds timeout)
+{
+    if (logical_id < 0 || logical_id >= (int)active_device_count_ || !agents_[logical_id]) {
+        fprintf(stderr, "[Scheduler] BindExpertWeights: logical id %d outside active pool [0,%u)\n",
+                logical_id, active_device_count_);
+        return false;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    BlockInputAdmission();
+    if (!WaitAcceptedInputDrained(deadline)) {
+        UnblockInputAdmission();
+        fprintf(stderr, "[Scheduler] BindExpertWeights: input did not drain within timeout; "
+                        "nothing was bound\n");
+        return false;
+    }
+    const bool ok = agents_[logical_id]->BindExpertWeightTable(table);
+    if (ok) {
+        // The table bind rewrote this device's expert weights, so its router-map
+        // column must agree with the new placement before admission resumes.
+        // Published only after a successful bind; a failed bind mutates nothing.
+        PublishExpertPlacement(logical_id, table);
+    }
+    UnblockInputAdmission();
+    return ok;
+}
+
+bool HostScheduler::ClearExpertWeights(int logical_id, std::chrono::milliseconds timeout)
+{
+    // Issue #188: binding an empty table is the empty-table clear. Constructing
+    // it here (all local_slot entries EXPERT_SLOT_UNBOUND) keeps the caller from
+    // ever shipping a partially-populated table, and reusing BindExpertWeights
+    // gives the same admission quiesce + placement republish path as a
+    // full bind. ComputeExpertPlacement sees an empty table and zeroes the
+    // device's router-map column (PublishExpertPlacement), so a stale expert that
+    // is no longer resident cannot be fed.
+    ExpertWeightTable empty{};
+    for (uint32_t l = 0u; l < (uint32_t)MAX_LAYERS; ++l) {
+        for (uint32_t e = 0u; e <= (uint32_t)MAX_EXPERTS_PER_LAYER; ++e) {
+            empty.local_slot[l][e] = EXPERT_SLOT_UNBOUND;
+        }
+    }
+    for (uint32_t i = 0u; i < (uint32_t)MAX_LOCAL_EXPERT_SLOTS; ++i) {
+        empty.entry[i] = ExpertWeightEntry{};
+    }
+    return BindExpertWeights(logical_id, empty, timeout);
+}
+
+void HostScheduler::PublishExpertPlacement(int logical_id, const ExpertWeightTable& table)
+{
+    if (h_router_map_ == nullptr) return;
+    ComputeExpertPlacement(*h_router_map_, (uint32_t)logical_id, table);
+}
+
 bool HostScheduler::IsExpertPoolBound() const
 {
     if (active_device_count_ == 0u) return false;
@@ -310,6 +364,7 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.local_expert_matrices = agents_[i]->GetExpertMatricesBase();
         cfg.weight_pool           = agents_[i]->GetDeviceWeightPool();
         cfg.dense_weights         = agents_[i]->GetDeviceDenseWeights();
+        cfg.expert_weights        = agents_[i]->GetDeviceExpertWeights();
         cfg.sb                    = agents_[i]->GetDeviceSBArray();
         cfg.sb_size               = N_SCORE_BOARD;
         cfg.pipeline              = agents_[i]->GetDevicePipeline();
@@ -467,7 +522,8 @@ bool HostScheduler::IsWeightBound(int logical_id) const
     return logical_id >= 0 && logical_id < (int)active_device_count_ &&
            agents_[logical_id] &&
            (agents_[logical_id]->IsDenseWeightBound() ||
-            agents_[logical_id]->IsExpertPoolBound());
+            agents_[logical_id]->IsExpertPoolBound() ||
+            agents_[logical_id]->IsExpertWeightTableBound());
 }
 
 void HostScheduler::StartActionMonitors()
@@ -864,6 +920,7 @@ HostCommandResult HostScheduler::set_program(
             std::lock_guard<std::mutex> lk(plan_mu_);
             plan_ = normalized;
             next_feed_seq_ = 0u;
+            feed_origin_cursor_ = 0u;
         }
         result_store_.SetReplicaPolicy(
             tapid::ps::ResultCopiesForPlan(normalized),

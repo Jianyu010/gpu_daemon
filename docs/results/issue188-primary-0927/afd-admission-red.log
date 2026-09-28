@@ -1,0 +1,199 @@
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (16 local slabs + 16 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (16 local slabs + 16 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (16 local slabs + 16 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (16 local slabs + 16 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+[runner] references loaded for [4, 32, 64, 1024]
+[watchdog +30s]
+[Scheduler] no execution plan installed; awaiting set_program or set_pipeline
+[Scheduler] peer access gpu0->gpu1 enabled
+[Scheduler] peer access gpu0->gpu2 enabled
+[Scheduler] peer access gpu0->gpu3 enabled
+[Scheduler] peer access gpu1->gpu0 enabled
+[Scheduler] peer access gpu1->gpu2 enabled
+[Scheduler] peer access gpu1->gpu3 enabled
+[Scheduler] peer access gpu2->gpu0 enabled
+[Scheduler] peer access gpu2->gpu1 enabled
+[Scheduler] peer access gpu2->gpu3 enabled
+[Scheduler] peer access gpu3->gpu0 enabled
+[Scheduler] peer access gpu3->gpu1 enabled
+[Scheduler] peer access gpu3->gpu2 enabled
+[Scheduler] shared ExpertRouterMap allocated and initialized
+[Scheduler] expert weight pool UNBOUND on all 4 device(s) — waiting for a client to call BindExpertPool. Tokens submitted before that will fail weight resolution.
+[Scheduler] DeviceConfig uploaded to logical gpu 0 (physical 0)
+[Scheduler] DeviceConfig uploaded to logical gpu 1 (physical 1)
+[Scheduler] DeviceConfig uploaded to logical gpu 2 (physical 2)
+[Scheduler] DeviceConfig uploaded to logical gpu 3 (physical 3)
+[dump gpu0] stop host=0 hbm=0 token_queue=0
+[dump gpu0] issuer status=0 rc=0 | work_pool_free=16 | health hb=0 stalled_sb=0x0 list=0 worst=0ms complete_sb=0x0 leaked=0x0 contra=0
+[dump gpu0] workers not_init=120 init=0 fetching=0 fetched=0 done=0 returned=0 error=0 other=0
+[dump gpu1] stop host=0 hbm=0 token_queue=0
+[dump gpu1] issuer status=0 rc=0 | work_pool_free=16 | health hb=0 stalled_sb=0x0 list=0 worst=0ms complete_sb=0x0 leaked=0x0 contra=0
+[dump gpu1] workers not_init=120 init=0 fetching=0 fetched=0 done=0 returned=0 error=0 other=0
+[dump gpu2] stop host=0 hbm=0 token_queue=0
+[dump gpu2] issuer status=0 rc=0 | work_pool_free=16 | health hb=0 stalled_sb=0x0 list=0 worst=0ms complete_sb=0x0 leaked=0x0 contra=0
+[dump gpu2] workers not_init=120 init=0 fetching=0 fetched=0 done=0 returned=0 error=0 other=0
+[dump gpu3] stop host=0 hbm=0 token_queue=0
+[dump gpu3] issuer status=0 rc=0 | work_pool_free=16 | health hb=0 stalled_sb=0x0 list=0 worst=0ms complete_sb=0x0 leaked=0x0 contra=0
+[dump gpu3] workers not_init=120 init=0 fetching=0 fetched=0 done=0 returned=0 error=0 other=0
+[Scheduler] ActionMonitor started for logical gpu 0
+[Scheduler] ActionMonitor started for logical gpu 1
+[Scheduler] ActionMonitor started for logical gpu 2
+[Scheduler] ActionMonitor started for logical gpu 3
+[Scheduler] physical gpu 0 (logical 0) launched
+MoveOut thread started
+[Scheduler] physical gpu 1 (logical 1) launched
+MoveOut thread started
+[Scheduler] physical gpu 2 (logical 2) launched
+MoveOut thread started
+[Scheduler] physical gpu 3 (logical 3) launched
+MoveOut thread started
+[runner] submit rid=0x63000000 tokens=4 hint=0
+MoveOut thread stopping
+[ActionMonitor] gpu 0 exiting
+ActionMonitor thread joined
+MoveIn thread joined
+MoveOut thread joined
+[ActionMonitor] gpu 1 exiting
+ActionMonitor thread joined
+MoveIn thread joined
+[ActionMonitor] gpu 2 exiting
+[ActionMonitor] gpu 3 exiting
+MoveOut thread stopping
+MoveOut thread stopping
+MoveOut thread joined
+ActionMonitor thread joined
+MoveIn thread joined
+MoveOut thread joined
+ActionMonitor thread joined
+MoveIn thread joined
+MoveOut thread stopping
+MoveOut thread joined
+ERROR: tapid_submit: a logical device has neither DenseWeight nor ExpertPool bound; bind the program's weight source before submit
+[Host] entered destructor
+[Host] current device: 0 (error: no error)
+[Host] expected device: 0
+[Host] data substrate arenas/pools freed
+[Host] entered destructor
+[Host] current device: 1 (error: no error)
+[Host] expected device: 1
+[Host] data substrate arenas/pools freed
+[Host] entered destructor
+[Host] current device: 2 (error: no error)
+[Host] expected device: 2
+[Host] data substrate arenas/pools freed
+[Host] entered destructor
+[Host] current device: 3 (error: no error)
+[Host] expected device: 3
+[Host] data substrate arenas/pools freed

@@ -135,7 +135,7 @@ SETFLAGS_none  :=
 
 # vpath lets one pattern rule per set cover every source directory. Basenames are
 # unique across these directories; a collision would silently build the wrong file.
-vpath %.cu $(SRC_DIR) $(MODELS_DIR)/workerop/common $(MODELS_DIR)/sop/common $(SRC_DIR)/tapid $(SRC_DIR)/core/shared $(SRC_DIR)/core/host_side $(SRC_DIR)/core/device_side/daemon $(SRC_DIR)/core/device_side/worker tests/st/core tests/st/core/step6p5 tests/st/core/step6p5/phase5a_step6p5_kernels tests/st/models $(MODELS_DIR)/workerop/$(MODEL) $(MODELS_DIR)/sop/$(MODEL) scripts/benchmark
+vpath %.cu $(SRC_DIR) $(MODELS_DIR)/workerop/common $(MODELS_DIR)/sop/common $(SRC_DIR)/tapid $(SRC_DIR)/core/shared $(SRC_DIR)/core/host_side $(SRC_DIR)/core/device_side/daemon $(SRC_DIR)/core/device_side/worker tests/st/core tests/st/core/step6p5 tests/st/core/step6p5/phase5a_step6p5_kernels tests/st/models $(MODELS_DIR)/workerop/$(MODEL) $(MODELS_DIR)/sop/$(MODEL) $(MODELS_DIR)/workerop/qwen3_6_27b_dense scripts/benchmark
 vpath %.cpp $(SRC_DIR)
 
 # setobj: source list -> object paths inside a set's directory.
@@ -262,7 +262,31 @@ PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET := $(BUILD_DIR)/phase5b_step1_model_forma
 # Phase 5b — Qwen3.6-27B kernel-developer TUs + golden-driven runner.
 # Add new kernel TUs to MODEL_WORKEROP_SRCS; nothing else in the Makefile changes.
 MODEL_WORKEROP_SRCS := $(wildcard $(MODELS_DIR)/workerop/$(MODEL)/*.cu)
+
+# Issue #188: the Qwen3.5 mixer/final-norm SOPs reuse the Qwen3.6-27B WorkerOP
+# bodies (RmsNorm, GdnInputProj/ConvSiLU/ScanPrep/Scan/GateNorm, OutProjAccum,
+# QkvProj, QkNormRope, FullAttnPrefill, FaOutProjAccum). A MODEL=qwen3_5_122b_moe
+# build links exactly those TUs -- not the whole qwen3_6_27b_dense wildcard, which
+# would also register the unrelated dense down_accum / attn_out_gate / dense_gemm /
+# example ops the MoE path replaces.
+QWEN36_MIXER_WORKEROP_SRCS := \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/rmsnorm_workerop.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_input_proj.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_conv_silu.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_scan_prep.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_scan.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_gate_norm.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_out_proj_accum.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/qkv_proj.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/qk_norm_rope.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/full_attn_prefill.cu \
+  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/fa_out_proj_accum.cu
+ifeq ($(MODEL),qwen3_5_122b_moe)
+  MODEL_WORKEROP_SRCS += $(QWEN36_MIXER_WORKEROP_SRCS)
+endif
 QWEN27B_KERNEL_TEST_TARGET := $(BUILD_DIR)/qwen27b_kernel_test
+QWEN35_MODEL_CONTRACT_TEST_TARGET := $(BUILD_DIR)/qwen35_model_contract_test
+QWEN35_SOP_REGISTRATION_TEST_TARGET := $(BUILD_DIR)/qwen35_sop_registration_test
 
 # Registered-SOP acceptance runner (./scripts/sdev.sh). Drop a SOP TU into
 # models/sop/$(MODEL)/ and it is picked up by this wildcard — no Makefile edit.
@@ -283,7 +307,7 @@ GRAPH_RUNTIME_TEST_TARGET := $(BUILD_DIR)/graph_runtime_test
 OP_BODY_BENCH_TARGET := $(BUILD_DIR)/op_body_bench
 OP_BODY_CATALOG_TEST_TARGET := $(BUILD_DIR)/op_body_catalog_test
 
-.PHONY: all clean parallel-strategies-test op-body-bench op-body-catalog-test phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test pipeline-test sop-test workerop-test runtime-shape-test group-runtime-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order test-dynamic-production-cutover test-rectangle-worker-contract test-core-model-boundary test-phase1c5-rowreduce-contract test-phase1c6-node-ids-contract test-ring-capacity-contract test-python-unit
+.PHONY: all clean parallel-strategies-test op-body-bench op-body-catalog-test phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test expert-weights-test expert-placement-test pipeline-test sop-test workerop-test runtime-shape-test group-runtime-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test qwen35-model-contract-test qwen35-sop-registration-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order test-dynamic-production-cutover test-rectangle-worker-contract test-core-model-boundary test-phase1c5-rowreduce-contract test-phase1c6-node-ids-contract test-ring-capacity-contract test-python-unit
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -313,6 +337,10 @@ denseweight-gpu-test: $(DENSEWEIGHT_GPU_TEST_TARGET)
 phase5a-step6p5-test: $(STEP6P5_TEST_TARGET)
 phase5b-step1-model-format-test: $(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET)
 qwen27b-kernel-test: $(QWEN27B_KERNEL_TEST_TARGET)
+qwen35-model-contract-test: $(QWEN35_MODEL_CONTRACT_TEST_TARGET)
+	$(QWEN35_MODEL_CONTRACT_TEST_TARGET)
+qwen35-sop-registration-test: $(QWEN35_SOP_REGISTRATION_TEST_TARGET)
+	$(QWEN35_SOP_REGISTRATION_TEST_TARGET)
 sop-gate-test: $(SOP_GATE_TEST_TARGET)
 sop-gate-profile-test: $(SOP_GATE_PROFILE_TEST_TARGET)
 tapid-pyshim: $(PYSHIM_TARGET)
@@ -538,6 +566,15 @@ $(PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET): tests/ut/models/phase5b_step1_model_f
 # Phase 5b — Qwen3.6-27B golden-driven kernel gate. Single-shot compile of the
 # developer kernel TUs plus the runner. This is the binary interns iterate on;
 # see doc/.../HOWTO_run_kernels.md.
+$(QWEN35_MODEL_CONTRACT_TEST_TARGET): tests/ut/models/qwen35_model_contract_test.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $< -o $@
+
+$(QWEN35_SOP_REGISTRATION_TEST_TARGET): tests/ut/models/qwen35_sop_registration_test.cu \
+        src/core/shared/registries.cu \
+        models/sop/qwen3_5_122b_moe/mixer_sops.cu \
+        models/sop/qwen3_5_122b_moe/router_topk_sop.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
+
 $(eval $(call LINK_SET,none,$(QWEN27B_KERNEL_TEST_TARGET),\
     $(NONE_LIB_OBJS) $(patsubst %,$(BUILD_DIR)/%.o,$(basename $(notdir $(MODEL_WORKEROP_SRCS)))) \
     $(BUILD_DIR)/qwen27b_kernel_test.o))
@@ -733,3 +770,50 @@ test-phase4-e2e-source:
 	@grep -q 'TAPID_PHASE4_ZERO_REJECT' tests/st/core/phase4_e2e_runner.cu
 	@grep -q 'TAPID_PHASE4_HOTSPOT_THRESHOLD' tests/st/core/phase4_e2e_runner.cu
 	@grep -q 'update_config' tests/st/core/phase4_e2e_runner.cu
+
+# Issue #188 standalone host/model gates.
+EXPERT_WEIGHTS_TEST_TARGET := $(BUILD_DIR)/expert_weights_test
+EXPERT_PLACEMENT_TEST_TARGET := $(BUILD_DIR)/expert_placement_test
+ROUTER_TOPK_TEST_TARGET := $(BUILD_DIR)/router_topk_test
+
+MOE_EXPERT_TEST_TARGET := $(BUILD_DIR)/moe_expert_test
+CORE_EP_TEST_TARGET := $(BUILD_DIR)/core_ep_test
+CORE_EP_DETERMINISM_TEST_TARGET := $(BUILD_DIR)/core_ep_determinism_test
+
+.PHONY: core-ep-test core-ep-determinism-test
+core-ep-test: $(CORE_EP_TEST_TARGET)
+core-ep-determinism-test: $(CORE_EP_DETERMINISM_TEST_TARGET)
+
+$(CORE_EP_TEST_TARGET): tests/ut/core/core_ep_test.cu $(SRC_DIR)/core/shared/core_ep_sops.cu \
+        $(SRC_DIR)/core/shared/registries.cu $(SRC_DIR)/core/shared/parallel_strategies.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
+
+$(CORE_EP_DETERMINISM_TEST_TARGET): tests/ut/core/core_ep_determinism_test.cu $(SRC_DIR)/core/shared/core_ep_sops.cu \
+        $(SRC_DIR)/core/shared/registries.cu $(SRC_DIR)/core/shared/parallel_strategies.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
+
+.PHONY: moe-expert-test
+moe-expert-test: $(MOE_EXPERT_TEST_TARGET)
+
+$(MOE_EXPERT_TEST_TARGET): tests/ut/models/moe_expert_test.cu $(MODELS_DIR)/workerop/common/expert_ffn.cu $(MODELS_DIR)/workerop/qwen3_5_122b_moe/moe_expert.cu $(MODELS_DIR)/sop/qwen3_5_122b_moe/moe_expert_sop.cu $(SRC_DIR)/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
+
+.PHONY: expert-placement-test router-topk-test
+expert-weights-test: $(EXPERT_WEIGHTS_TEST_TARGET)
+expert-placement-test: $(EXPERT_PLACEMENT_TEST_TARGET)
+router-topk-test: $(ROUTER_TOPK_TEST_TARGET)
+
+$(EXPERT_WEIGHTS_TEST_TARGET): tests/ut/models/expert_weights_test.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $< -o $@
+
+$(EXPERT_PLACEMENT_TEST_TARGET): tests/ut/models/expert_placement_test.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $< -o $@
+
+$(ROUTER_TOPK_TEST_TARGET): tests/ut/models/router_topk_test.cu \
+		models/workerop/qwen3_5_122b_moe/router_topk.cu $(SRC_DIR)/core/shared/registries.cu $(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
+
+.PHONY: feed-targets-host-test
+feed-targets-host-test: | $(BUILD_DIR)
+	$(CXX) -std=c++17 $(INC_FLAGS) tests/ut/core/feed_targets_host_test.cpp -o $(BUILD_DIR)/feed_targets_host_test
+	$(BUILD_DIR)/feed_targets_host_test

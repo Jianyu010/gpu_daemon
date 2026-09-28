@@ -163,6 +163,79 @@ static void test_unroll() {
     report("A2 REPEAT next_pc falls through body/repeats/tail", chain_ok);
 }
 
+// A2c — full 48-layer Qwen3.5-122B MoE program capacity (issue #188 program-v2).
+// The MoE cadence repeats a 4-layer group 12 times (48 layers): each layer is
+// mixer -> router -> expert, so ONE group body is 12 LOGICAL steps. The dense
+// 27B model's 8-step GDN:FA cadence no longer bounds the section: this is the
+// payload-v2 path where MAX_SECTION_STEPS must hold 12. Unrolled logical =
+// 12 groups * 12 + final-norm = 145 <= MAX_PROGRAM_STEPS (512); the EP lowering
+// to 24 PHYSICAL steps per group is exercised by parallel_strategies_test
+// (12 -> 288 + 1 final-norm = 289 physical).
+static SetProgramPayload make_full_moe_program() {
+    // 12-step REPEAT body, layer_delta {0,0,0,1,1,1,2,2,2,3,3,3} (step/3),
+    // stride 4, count 12 -> layer_idx 0..47. TestA=mixer, TestB=router,
+    // TestA=expert (only two registered fixture kinds).
+    Step body[12] = {};
+    for (int i = 0; i < 12; i++) {
+        body[i].node_kind   = (i % 3 == 1) ? sop_test_node::TestB : sop_test_node::TestA;
+        body[i].layer_delta = (uint8_t)(i / 3);   // {0,0,0,1,1,1,2,2,2,3,3,3}
+        body[i].next_pc     = 0;                   // placeholder; REPEAT unroll owns fallthrough
+    }
+    Step tail[1] = {};
+    tail[0].node_kind = sop_test_node::Legacy;
+    tail[0].flags     = STEP_FLAG_TERMINAL;
+    tail[0].next_pc   = 144;
+
+    SetProgramPayload p{};
+    p.entry_pc = 0; p.n_sections = 2;
+    p.sections[0].tag = SECTION_REPEAT; p.sections[0].n_steps = 12;
+    p.sections[0].base_layer = 0; p.sections[0].layer_stride = 4; p.sections[0].count = 12;
+    // Copy only the steps the compiled section array physically holds; the
+    // validator rejects the n_steps=12 claim when MAX_SECTION_STEPS < 12 (the
+    // issue #188 RED), so the un-copied tail is never read before the fix.
+    const uint8_t copyable = (uint8_t)((int)MAX_SECTION_STEPS < 12 ? (int)MAX_SECTION_STEPS : 12);
+    for (int i = 0; i < (int)copyable; i++) p.sections[0].steps[i] = body[i];
+    p.sections[1].tag = SECTION_FLAT; p.sections[1].n_steps = 1; p.sections[1].count = 1;
+    p.sections[1].steps[0] = tail[0];
+    return p;
+}
+
+static void test_full_moe_program() {
+    SetProgramPayload p = make_full_moe_program();
+
+    // Section capacity: the 12-step MoE cadence body must fit ONE REPEAT body.
+    report("A2c 12-step MoE cadence body fits MAX_SECTION_STEPS",
+           p.sections[0].n_steps <= (uint8_t)MAX_SECTION_STEPS);
+
+    // Unroll + bounds: 145 logical steps, layer_idx 0..47 (group*4 + step/3).
+    ProgramUnroll u;
+    bool ok = ValidateAndUnrollProgram(p, u) == HostCommandResult::Ok &&
+              u.n_steps == 145u;
+    ok = ok && u.n_steps <= (uint32_t)MAX_PROGRAM_STEPS;
+    for (uint32_t r = 0u; ok && r < 12u; r++)
+        for (uint32_t j = 0u; j < 12u; j++)
+            ok = ok && u.staging[r * 12u + j].layer_idx == (uint16_t)(r * 4u + j / 3u);
+    ok = ok && u.staging[144].node_kind == sop_test_node::Legacy &&
+               (u.staging[144].flags & STEP_FLAG_TERMINAL);
+    for (uint32_t i = 1u; ok && i < 144u; i++)   // MoE steps only (0..143); tail is the flat norm
+        ok = ok && u.staging[i].layer_idx >= u.staging[i - 1].layer_idx;
+    report("A2c 48-layer MoE unroll: 145 logical steps, layers 0..47 monotonic", ok);
+
+    // Payload memcpy: the full SetProgramPayload must round-trip byte-identically
+    // through a raw byte buffer — exactly the framing ApplySetProgram receives —
+    // and every section's steps[] must survive (a truncated copy would zero the
+    // far sections). sizeof(SetProgramPayload) must stay within CMD_PAYLOAD_BYTES.
+    std::vector<uint8_t> wire(sizeof(SetProgramPayload));
+    memcpy(wire.data(), &p, sizeof(p));
+    SetProgramPayload q{};
+    memcpy(&q, wire.data(), sizeof(q));
+    bool wire_ok = sizeof(SetProgramPayload) <= CMD_PAYLOAD_BYTES &&
+                   memcmp(&p, &q, sizeof(SetProgramPayload)) == 0;
+    for (int s = 0; wire_ok && s < (int)p.n_sections; s++)
+        wire_ok = wire_ok && q.sections[s].n_steps == p.sections[s].n_steps;
+    report("A2c full-payload memcpy round-trips within CMD_PAYLOAD_BYTES", wire_ok);
+}
+
 // A2b — per-step layer_delta folds a multi-layer cadence group into ONE REPEAT body.
 // Qwen 3 GDN : 1 FA -> 8-step body [mixer,mlp,mixer,mlp,mixer,mlp,mixer,mlp] with
 // layer_delta {0,0,1,1,2,2,3,3}, count 16, stride 4 -> 128 steps with layer_idx
@@ -206,7 +279,7 @@ static void test_unroll_delta() {
 // A3 — payload/builder ABI.
 static void test_abi() {
     bool ok = (sizeof(Step) == 12) && (sizeof(SetProgramPayload) <= CMD_PAYLOAD_BYTES) &&
-              (sizeof(ProgramSection) == 108);
+              (sizeof(ProgramSection) == 12 + (int)MAX_SECTION_STEPS * 12);
     report("A3 sizeof(Step)==12 & payload fits CMD_PAYLOAD_BYTES", ok);
 
     // builder round-trip: build the same program two ways, compare bytes.
@@ -646,6 +719,7 @@ int main(int argc, char** argv) {
     test_validation();
     test_unroll();
     test_unroll_delta();
+    test_full_moe_program();
     test_abi();
     test_seqlock();
     test_poll_backoff();

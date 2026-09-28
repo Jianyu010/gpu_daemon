@@ -57,6 +57,37 @@ int main()
               &default_uniform) &&
               default_uniform.tile_rows == 128u &&
               default_uniform.tile_cols == 128u);
+    tapid::TileChoice wide_default{};
+    const tapid::TileQuery wide_query{StageShape::Uniform, StageDependency::RowStripe,
+        tapid::capacity::kMaxTokens, (uint32_t)TOKEN_COL_CAP,
+        (uint32_t)TOKEN_COL_CAP, tapid::capacity::kWorkersPerDevice};
+    const bool wide_choice_ok = tapid::DefaultStageTiling(wide_query, &wide_default);
+    const tapid::RuntimeStageShape wide_shape = tapid::ResolveStageShape(
+        wide_query.shape, wide_query.dep, wide_query.rows, wide_query.cols, wide_default);
+    // kMaxJobsPerStage is 16384 (raised for issue #188's wide 122B stages), so
+    // the widest in-capacity Uniform stage (kMaxTokens x TOKEN_COL_CAP at
+    // 128 columns = 80 * 162 = 12960 jobs) fits without widening. The 256-wide
+    // fallback stays pinned by the synthetic over-envelope query below; if a
+    // future cap raise makes that query fit at 128 columns, this test fails and
+    // forces the envelope contract to be re-examined.
+    const uint64_t envelope_jobs =
+        (((uint64_t)tapid::capacity::kMaxTokens + 127u) / 128u) *
+        (((uint64_t)TOKEN_COL_CAP + 127u) / 128u);
+    Check("SDK default keeps 128 columns while the envelope fits the job count",
+          wide_choice_ok && default_uniform.tile_cols == 128u &&
+              wide_default.tile_rows == 128u && wide_default.tile_cols == 128u &&
+              wide_shape.valid &&
+              wide_shape.total_jobs == envelope_jobs &&
+              envelope_jobs <= tapid::capacity::kMaxJobsPerStage);
+    tapid::TileChoice over_envelope_default{};
+    const tapid::TileQuery over_envelope_query{
+        StageShape::Uniform, StageDependency::RowStripe,
+        tapid::capacity::kMaxTokens, 2u * (uint32_t)TOKEN_COL_CAP,
+        2u * (uint32_t)TOKEN_COL_CAP, tapid::capacity::kWorkersPerDevice};
+    Check("SDK default widens columns once the job count exceeds the envelope",
+          tapid::DefaultStageTiling(over_envelope_query, &over_envelope_default) &&
+              over_envelope_default.tile_rows == 128u &&
+              over_envelope_default.tile_cols == 256u);
     Check("SDK default strategy makes RowReduce full width",
           tapid::DefaultStageTiling(
               tapid::TileQuery{StageShape::RowReduce, StageDependency::RowStripe,
@@ -199,6 +230,94 @@ int main()
                StageShape::Uniform, StageDependency::RowStripe,
                tapid::capacity::kListGroupCap + 1u, 5120u,
                tapid::TileChoice{1u, 256u}).valid);
+
+    // C-EP3: row segments may outnumber the scheduler's per-group list cap.
+    std::vector<DestRoute> route_rows(tapid::kMaxExpertSegments);
+    for (uint32_t i = 0; i < route_rows.size(); ++i)
+        route_rows[i].expert_id = i;
+    std::vector<tapid::RowSegment> segments(tapid::kMaxExpertSegments);
+    uint32_t n_segments = 0u;
+    const bool segments_built = tapid::BuildRowSegments(
+        route_rows.data(), (uint32_t)route_rows.size(),
+        segments.data(), (uint32_t)segments.size(), &n_segments);
+    Check("sorted DestRoute rows become bounded expert segments",
+          segments_built && n_segments == tapid::kMaxExpertSegments &&
+              segments[0].row_beg == 0u &&
+              segments[257].row_end == 258u &&
+              segments[257].expert_id == 257u);
+
+    const tapid::TileChoice segment_choice{128u, 128u, true};
+    const tapid::RuntimeStageShape segment_shape = tapid::ResolveStageShape(
+        StageShape::Uniform, StageDependency::FullBarrier,
+        258u, 256u, segment_choice, 0u,
+        tapid::RowSegmentView{segments.data(), n_segments});
+    uint32_t decoded_jobs = 0u;
+    bool segment_decode_ok = segment_shape.valid &&
+        segment_shape.row_tiles == 258u && segment_shape.lists_used == 120u &&
+        segment_shape.total_jobs == 516u;
+    std::vector<uint8_t> seen_segments(258u, 0u);
+    std::vector<uint8_t> seen_job_ids(segment_shape.total_jobs, 0u);
+    for (uint32_t list = 0u; segment_decode_ok &&
+         list < segment_shape.lists_used; ++list) {
+        const uint32_t n_jobs = tapid::JobsInStageList(segment_shape, list);
+        for (uint32_t job = 0u; job < n_jobs; ++job) {
+            tapid::StageJobRect rect{};
+            if (!tapid::DecodeStageJob(segment_shape, list, job, &rect) ||
+                rect.segment_index >= n_segments ||
+                rect.expert_id != segments[rect.segment_index].expert_id ||
+                rect.row_beg < segments[rect.segment_index].row_beg ||
+                rect.row_end > segments[rect.segment_index].row_end ||
+                rect.row_end <= rect.row_beg ||
+                rect.job_id >= segment_shape.total_jobs ||
+                seen_job_ids[rect.job_id] != 0u) {
+                segment_decode_ok = false;
+                break;
+            }
+            seen_segments[rect.segment_index] = 1u;
+            seen_job_ids[rect.job_id] = 1u;
+            ++decoded_jobs;
+        }
+    }
+    uint32_t row_beg = 0u, row_end = 0u;
+    segment_decode_ok = segment_decode_ok &&
+        decoded_jobs == segment_shape.total_jobs &&
+        tapid::StageListRows(segment_shape, 119u, &row_beg, &row_end) &&
+        row_beg == 0u && row_end == 258u;
+    for (uint8_t seen : seen_segments) segment_decode_ok &= seen != 0u;
+    for (uint8_t seen : seen_job_ids) segment_decode_ok &= seen != 0u;
+    Check("258 expert segments fit 120 lists and decode into isolated, unique jobs",
+          segment_decode_ok);
+
+    DestRoute grouped_routes[6]{};
+    const uint32_t grouped_ids[6] = {7u, 7u, 8u, 8u, 8u, 9u};
+    for (uint32_t i = 0; i < 6u; ++i)
+        grouped_routes[i].expert_id = grouped_ids[i];
+    tapid::RowSegment grouped_segments[3]{};
+    uint32_t n_grouped = 0u;
+    const bool grouped_ok = tapid::BuildRowSegments(
+        grouped_routes, 6u, grouped_segments, 3u, &n_grouped);
+    Check("segment scan coalesces adjacent rows with the same expert id",
+          grouped_ok && n_grouped == 3u &&
+              grouped_segments[0].row_beg == 0u &&
+              grouped_segments[0].row_end == 2u &&
+              grouped_segments[1].row_beg == 2u &&
+              grouped_segments[1].row_end == 5u &&
+              grouped_segments[2].row_beg == 5u &&
+              grouped_segments[2].row_end == 6u);
+
+    DestRoute unsorted_routes[3]{};
+    unsorted_routes[0].expert_id = 1u;
+    unsorted_routes[1].expert_id = 2u;
+    unsorted_routes[2].expert_id = 1u;
+    tapid::RowSegment one_segment[1]{};
+    uint32_t n_unsorted = 0u;
+    Check("segment scan rejects unsorted expert ids and undersized output",
+          !tapid::BuildRowSegments(
+               unsorted_routes, 3u, segments.data(),
+               (uint32_t)segments.size(), &n_unsorted) &&
+          !tapid::BuildRowSegments(
+               route_rows.data(), (uint32_t)route_rows.size(),
+               one_segment, 1u, &n_unsorted));
 
     Check("null data rejected",
           ValidateTensorShape(nullptr, 1u, 1u, 1u) ==

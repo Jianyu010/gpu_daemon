@@ -60,6 +60,10 @@ struct TileCtx {
     BlockRef out_refs[MAX_DEVICES];
     DestRoute* route_out;
     const DestRoute* route_in[MAX_GATHER_INPUTS];
+    // Recombine expectation follows a routed contribution to the expert output. Arrivals
+    // are local to a sink, so model bodies restamp expected and reset arrived to zero.
+    const ContribCount* contrib_in_[MAX_GATHER_INPUTS];
+    ContribCount* contrib_out_;
     // Step 4.5 (#38): travelling TokenId sidecars — sources in, primary sink out.
     // emit_row copies token_in_[0][row] with the payload so identity travels the hop.
     const TokenId* token_in_[MAX_GATHER_INPUTS];
@@ -76,6 +80,13 @@ struct TileCtx {
     bool     adds_residual_;   // true outside TP, and on the residual owner under TP
     TokenId* token_out_;
     uint8_t* valid;
+    // C-EP2: per-destination BulkByDevice row-count sink (sb->dest_rows). A dispatch
+    // body writes its emitted counts per destination here; CleanupTail reads them.
+    uint32_t* dest_rows;
+    // C-EP4: per-scoreboard histogram/prefix cursor table for EP dispatch/return.
+    uint32_t* ep_route_counts;
+    DataBlock* input_block_[MAX_GATHER_INPUTS];
+    DataBlock* output_block_;
     uint8_t  n_in;
     uint8_t  n_wt;
     uint8_t  transpose_b;
@@ -137,6 +148,11 @@ struct TileCtx {
     {
         return (out_dtype == DType::F32) ? static_cast<float*>(out_) : nullptr;
     }
+    // C-EP2: record how many rows this body emitted to destination `dev`.
+    __device__ void set_dest_rows(uint32_t dev, uint32_t n) const
+    {
+        if (dest_rows != nullptr && dev < (uint32_t)MAX_DEVICES) dest_rows[dev] = n;
+    }
     __device__ BlockRef out_ref_for_device(uint32_t dev) const
     {
         // Capacity bound (not active count): the table is capacity-sized with null
@@ -155,95 +171,113 @@ struct TileCtx {
                    ? route_in[in_idx][row]
                    : DestRoute{};
     }
-    // expected (#34): fan-out contribution count stamped onto the destination row's
-    // ContribCount ({expected, arrived=0}); 0 = leave the sidecar untouched (pre-#34 SOPs).
-    __device__ void emit_row(BlockRef dst_ref, uint32_t row, DestRoute r,
-                             uint16_t expected = 0u) const
+    __device__ uint16_t contrib_expected(uint32_t in_idx, uint32_t row) const
     {
-        // emit_row is TRANSPORT, not conversion (issue #71 T5). A converting hop would need
-        // two element sizes for one row and would have to agree bit-for-bit between the local
-        // and the peer branch; the place that owns dtype conversion is the body's epilogue,
-        // where the accumulator already lives. Refuse instead of guessing: the row stays
-        // invalid, so the consumer stalls visibly rather than reading half-converted payload.
+        return (in_idx < (uint32_t)MAX_GATHER_INPUTS && contrib_in_[in_idx] != nullptr)
+                   ? contrib_in_[in_idx][row].expected
+                   : 0u;
+    }
+    __device__ void set_contrib_expected(uint32_t row, uint16_t expected) const
+    {
+        if (contrib_out_ != nullptr) contrib_out_[row] = ContribCount{expected, 0u};
+    }
+    __device__ void set_routed_carrier_shape(uint32_t payload_cols, uint32_t slot_count) const
+    {
+        if (output_block_ != nullptr) {
+            output_block_->routed_payload_cols = payload_cols;
+            output_block_->routed_slot_count = slot_count;
+        }
+    }
+    __device__ bool routed_carrier_shape(uint32_t input, uint32_t* payload_cols,
+                                         uint32_t* slot_count) const
+    {
+        if (input >= (uint32_t)MAX_GATHER_INPUTS || payload_cols == nullptr ||
+            slot_count == nullptr || input_block_[input] == nullptr) return false;
+        *payload_cols = input_block_[input]->routed_payload_cols;
+        *slot_count = input_block_[input]->routed_slot_count;
+        return *payload_cols != 0u && *slot_count != 0u;
+    }
+    // C-EP4 scatter primitive. `src_row` and `dst_row` are independent so a
+    // route pack can compact each device/expert segment without losing its
+    // travelling sidecars. Local and peer paths copy the same byte span.
+    __device__ bool emit_row_to(BlockRef dst_ref, uint32_t src_row,
+                                uint32_t dst_row, DestRoute r,
+                                uint16_t expected = 0u) const
+    {
         if (in_dtype != out_dtype) {
-            printf("[gpu%u] emit_row: dtype mismatch in=%u out=%u (transport cannot convert)\n",
+            printf("[gpu%u] emit_row_to: dtype mismatch in=%u out=%u\n",
                    d_config.self_device_id, (unsigned)in_dtype, (unsigned)out_dtype);
-            return;
+            return false;
         }
         const uint32_t elem_bytes = DTypeBytes(out_dtype);
         const uint32_t span = (col_end > col_beg) ? (col_end - col_beg) : 0u;
         bool emitted = false;
         if (dst_ref.pool_id == POOL_WORK &&
             dst_ref.device_id == d_config.self_device_id) {
-            // WriteLocal branch (Tier 1): destination descriptor is local.
             DataBlock* dst = ResolveBlockMeta(dst_ref);
-            if (dst != nullptr && dst->matrix != nullptr && in_[0] != nullptr) {
-                // Both branches move payload through the SAME helper (#71 step 2). They must
-                // agree byte-for-byte: a row that takes the local path on one device and the
-                // peer path on another has to land identically, or a combine reads two
-                // encodings of the same token.
+            if (dst != nullptr && dst->matrix != nullptr && in_[0] != nullptr &&
+                dst_row < dst->n_rows_meta) {
                 SubstrateCopyElems(
                     reinterpret_cast<char*>(dst->matrix) +
-                        ((uint64_t)row * out_stride + col_beg) * elem_bytes,
+                        ((uint64_t)dst_row * out_stride + col_beg) * elem_bytes,
                     reinterpret_cast<const char*>(in_[0]) +
-                        ((uint64_t)row * in_stride + col_beg) * elem_bytes,
+                        ((uint64_t)src_row * in_stride + col_beg) * elem_bytes,
                     span, elem_bytes);
-                if (dst->dest_route != nullptr && row < dst->n_rows_meta) dst->dest_route[row] = r;
-                if (dst->token_id != nullptr && token_in_[0] != nullptr && row < dst->n_rows_meta)
-                    dst->token_id[row] = token_in_[0][row];   // #38: identity travels the hop
-                if (expected != 0u && dst->contrib_count != nullptr && row < dst->n_rows_meta)
-                    dst->contrib_count[row] = ContribCount{expected, 0u};   // #34
-                if (dst->valid != nullptr && row < dst->n_rows_meta) dst->valid[row] = 1u;
+                if (dst->dest_route != nullptr) dst->dest_route[dst_row] = r;
+                if (dst->token_id != nullptr && token_in_[0] != nullptr)
+                    dst->token_id[dst_row] = token_in_[0][src_row];
+                if (expected != 0u && dst->contrib_count != nullptr)
+                    dst->contrib_count[dst_row] = ContribCount{expected, 0u};
+                if (dst->valid != nullptr) dst->valid[dst_row] = 1u;
                 emitted = true;
             }
         } else if (dst_ref.pool_id == POOL_WORK &&
-                   dst_ref.device_id < d_config.active_device_count) {   // #63: active prefix only
-            // WriteRemote inline-P2P branch (issue #30, DESIGN_step4p5 §2.7): a peer
-            // address is just an address — pure arena arithmetic, no remote descriptor
-            // read. Publication ordering is owned by the sender SBW (system fence +
-            // remote B_READY flip after finished == expected); rows here are plain stores.
+                   dst_ref.device_id < d_config.active_device_count) {
             BlockRef row_ref = dst_ref;
-            row_ref.row_id = row;
-            // Slab base (row 0) + the SAME packed out_stride the local branch uses via
-            // dst->matrix — payload rows are stored packed at the stage's logical width,
-            // not at token_col_cap, on every hop (local/remote must agree).
+            row_ref.row_id = dst_row;
             BlockRef base_ref = dst_ref;
             base_ref.row_id = 0u;
-            // Untyped slab base: the resolver scales the slab stride by the ALLOCATION size and
-            // leaves the payload element size to us (#71). Same elem_bytes the local branch uses.
             char* dst_base = static_cast<char*>(ResolvePeerWorkRowPtr(base_ref, 0, elem_bytes));
             if (dst_base != nullptr && in_[0] != nullptr) {
                 SubstrateCopyElems(
-                    dst_base + ((uint64_t)row * out_stride + col_beg) * elem_bytes,
+                    dst_base + ((uint64_t)dst_row * out_stride + col_beg) * elem_bytes,
                     reinterpret_cast<const char*>(in_[0]) +
-                        ((uint64_t)row * in_stride + col_beg) * elem_bytes,
+                        ((uint64_t)src_row * in_stride + col_beg) * elem_bytes,
                     span, elem_bytes);
                 DestRoute* pr = ResolvePeerWorkDestRoute(row_ref);
                 if (pr != nullptr) *pr = r;
                 TokenId* pt = ResolvePeerWorkTokenId(row_ref);
-                if (pt != nullptr && token_in_[0] != nullptr) *pt = token_in_[0][row];
+                if (pt != nullptr && token_in_[0] != nullptr)
+                    *pt = token_in_[0][src_row];
                 if (expected != 0u) {
                     ContribCount* pcc = ResolvePeerWorkContrib(row_ref);
-                    if (pcc != nullptr) *pcc = ContribCount{expected, 0u};   // #34
+                    if (pcc != nullptr) *pcc = ContribCount{expected, 0u};
                 }
                 uint8_t* pv = ResolvePeerWorkValid(row_ref);
                 if (pv != nullptr) *pv = 1u;
                 emitted = true;
             }
         } else if (dst_ref.pool_id == POOL_WORK) {
-            // Issue #63: a WORK-pool destination outside the active device pool is
-            // a routing error — fail explicitly instead of degrading to the
-            // sidecar-mark fallback (which exists for legacy null/terminal refs).
-            printf("[gpu%u] emit_row: dst device %u outside active pool (%u)\n",
+            printf("[gpu%u] emit_row_to: dst device %u outside active pool (%u)\n",
                    d_config.self_device_id, (unsigned)dst_ref.device_id,
                    d_config.active_device_count);
-            return;
+            return false;
         }
         if (!emitted) {
-            set_route(row, r);
-            if (valid != nullptr) valid[row] = 1u;
+            set_route(src_row, r);
+            if (valid != nullptr) valid[src_row] = 1u;
         }
+        return emitted;
     }
+
+    // expected (#34): fan-out contribution count stamped onto the destination row's
+    // ContribCount ({expected, arrived=0}); 0 = leave the sidecar untouched (pre-#34 SOPs).
+    __device__ void emit_row(BlockRef dst_ref, uint32_t row, DestRoute r,
+                             uint16_t expected = 0u) const
+    {
+        emit_row_to(dst_ref, row, row, r, expected);
+    }
+
 };
 
 using WorkerBodyFn = bool (*)(TileCtx&);
@@ -251,6 +285,8 @@ using WorkerBodyFn = bool (*)(TileCtx&);
 enum class KernelDimRule : uint8_t {
     Identity = 0,
     GemmLike = 1,
+    // Routed MoE contribution: [payload columns | one route-weight scalar].
+    RoutedContribution = 2,
 };
 
 enum class WeightLayoutRule : uint8_t {
@@ -381,6 +417,11 @@ __host__ __device__ inline KernelExtent ApplyDimRule(
             e.cols = param_n;
             e.inner_K = param_k;
             break;
+        case KernelDimRule::RoutedContribution:
+            e.rows = param_rows;
+            e.cols = (param_k > 0u) ? param_k - 1u : 0u;
+            e.inner_K = param_k;
+            break;
         default:
             e.rows = param_rows;
             e.cols = param_k;
@@ -440,6 +481,7 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     for (uint32_t i = 0; i < MAX_GATHER_INPUTS; i++) {
         DataBlock* in_blk = (j.sb != nullptr && i < j.sb->n_input_blocks)
                                 ? j.sb->input_blocks[i] : nullptr;
+        ctx.input_block_[i] = in_blk;
         ctx.in_[i] = (i < (uint32_t)MAX_JOB_INPUTS) ? j.in[i] : nullptr;
         // TP4's extra operands stay in the scoreboard so Job remains within its
         // frozen two-pointer ABI. The first two slots already mirror this table.
@@ -464,6 +506,7 @@ __device__ inline tapid::TileCtx BuildTileCtx(
         DataBlock* in_blk = (j.sb != nullptr && i < j.sb->n_input_blocks)
                                 ? j.sb->input_blocks[i] : nullptr;
         ctx.route_in[i] = (in_blk != nullptr) ? in_blk->dest_route : nullptr;
+        ctx.contrib_in_[i] = (in_blk != nullptr) ? in_blk->contrib_count : nullptr;
         ctx.token_in_[i] = (in_blk != nullptr) ? in_blk->token_id : nullptr;   // #38
         ctx.in_src_dev_[i] = (in_blk == nullptr)
                                  ? 0xFFFFFFFFu
@@ -472,9 +515,14 @@ __device__ inline tapid::TileCtx BuildTileCtx(
                                         : in_blk->recv_src_device);
     }
     ctx.out_        = j.output;
+    ctx.output_block_ = (j.sb != nullptr) ? j.sb->output : nullptr;
     ctx.route_out   = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->dest_route : nullptr;
+    ctx.contrib_out_ = (j.sb != nullptr && j.sb->output != nullptr)
+                           ? j.sb->output->contrib_count : nullptr;
     ctx.token_out_  = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->token_id : nullptr;
     ctx.valid       = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->valid : nullptr;
+    ctx.dest_rows   = (j.sb != nullptr) ? j.sb->dest_rows : nullptr;
+    ctx.ep_route_counts = (j.sb != nullptr) ? &j.sb->ep_route_counts[0][0] : nullptr;
     ctx.n_in        = j.n_in;
     ctx.n_wt        = j.n_wt;
     ctx.transpose_b = j.transpose_b;

@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import ctypes
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
 from .abi import (
     Abi,
     DenseWeightSpecV2,
+    ExpertWeightSpec,
     TapidError,
     DTYPE_F32,
     DTYPE_BF16,
@@ -102,6 +103,32 @@ class DenseWeight:
     data: object
     shard_id: int = 0
     dtype: int | None = None
+
+
+@dataclass(frozen=True)
+class ExpertWeightBinding:
+    """One borrowed CUDA expert weight pair, keyed by layer and expert id."""
+
+    layer: int
+    expert_id: int
+    gate_up: object
+    down: object
+
+
+@dataclass(frozen=True)
+class LoadedModel:
+    """The weight bundle(s) a model loader returns to ``Session.load_model``.
+
+    ``dense`` maps a logical device id to its host-array DenseWeight sequence;
+    ``experts`` maps a logical device id to its borrowed-CUDA ExpertWeightBinding
+    sequence (MoE models). A logical id may appear in one mapping only, both, or
+    neither. Every dense binding and every expert binding is installed before
+    ``load_program`` publishes the pipeline, so a program is never installed
+    with only a subset of its weights bound.
+    """
+
+    dense: Mapping[int, Sequence[DenseWeight]] = field(default_factory=dict)
+    experts: Mapping[int, Sequence[ExpertWeightBinding]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -248,6 +275,105 @@ class Session:
             dtype, timeout_ms))
         return self
 
+    def bind_expert_weights(self, logical_id: int,
+                            bindings: Sequence[ExpertWeightBinding],
+                            timeout_ms: int = 5000) -> "Session":
+        """Bind borrowed, contiguous CUDA gate/up and down tensors to one device.
+
+        Each binding supplies one ``(layer, expert_id)`` key. ``expert_id`` may
+        equal 256 for the shared expert. Both tensors must use the same F32 or
+        BF16 storage and live on the physical GPU selected by ``logical_id``.
+        Successful bindings are retained until the session closes because the
+        device-side table borrows their pointers.
+        """
+        self._require_open()
+        if not isinstance(logical_id, int) or not 0 <= logical_id < len(self.gpu_ids):
+            raise TapidError(f"bind_expert_weights logical_id out of range: {logical_id}")
+        if not bindings:
+            raise TapidError("bind_expert_weights needs at least one binding")
+
+        specs = (ExpertWeightSpec * len(bindings))()
+        keepalive = []
+        keys = set()
+        for i, binding in enumerate(bindings):
+            for name, value in (("layer", binding.layer), ("expert_id", binding.expert_id)):
+                if not isinstance(value, int) or not 0 <= value <= 0xFFFFFFFF:
+                    raise TapidError(f"bind_expert_weights {name} out of uint32 range: {value}")
+            key = (binding.layer, binding.expert_id)
+            if key in keys:
+                raise TapidError(
+                    f"bind_expert_weights has duplicate (layer, expert_id) key {key}"
+                )
+            keys.add(key)
+
+            gate_up, down = binding.gate_up, binding.down
+            if not all(hasattr(t, "is_cuda") and t.is_cuda for t in (gate_up, down)):
+                raise TapidError("bind_expert_weights needs CUDA tensors")
+            if not all(hasattr(t, "is_contiguous") and t.is_contiguous()
+                       for t in (gate_up, down)):
+                raise TapidError("bind_expert_weights tensors must be contiguous")
+            dtype_codes = {"torch.float32": DTYPE_F32,
+                           "torch.bfloat16": DTYPE_BF16}
+            gate_dtype = dtype_codes.get(str(gate_up.dtype))
+            down_dtype = dtype_codes.get(str(down.dtype))
+            if gate_dtype is None or down_dtype is None:
+                raise TapidError(
+                    "bind_expert_weights tensors must use float32 or bfloat16 storage"
+                )
+            if gate_dtype != down_dtype:
+                raise TapidError("bind_expert_weights tensors must have the same dtype")
+            if gate_up.device != down.device:
+                raise TapidError("bind_expert_weights tensors must use the same CUDA device")
+            expected_gpu = self.gpu_ids[logical_id]
+            if (getattr(gate_up.device, "type", None) != "cuda" or
+                    getattr(gate_up.device, "index", None) != expected_gpu):
+                raise TapidError(
+                    f"bind_expert_weights tensors must use the logical device GPU {expected_gpu}"
+                )
+            gate_ptr, down_ptr = int(gate_up.data_ptr()), int(down.data_ptr())
+            if gate_ptr == 0 or down_ptr == 0:
+                raise TapidError("bind_expert_weights tensor data pointers must be non-null")
+
+            spec = specs[i]
+            spec.layer = binding.layer
+            spec.expert_id = binding.expert_id
+            spec.gate_up = ctypes.c_void_p(gate_ptr)
+            spec.down = ctypes.c_void_p(down_ptr)
+            spec.dtype = gate_dtype
+            spec.reserved = 0
+            keepalive.extend((gate_up, down))
+
+        if not hasattr(self._lib, "tapid_bind_expert_weights"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_bind_expert_weights; rebuild the shim"
+            )
+        rc = self._lib.tapid_bind_expert_weights(
+            self._handle, logical_id, specs, len(bindings), timeout_ms)
+        self._check(rc)
+        self._bound_keepalive.extend(keepalive)
+        return self
+
+    def clear_expert_weights(self, logical_id: int, timeout_ms: int = 5000) -> "Session":
+        """Clear one device's expert table and its router-map column.
+
+        For a redeploy where a device transitions to owning no experts (e.g. an
+        F-only rank after a {dev0} -> EP2 -> AFD reload): binding an empty table
+        drops the stale borrowed expert pointers and republishes an empty
+        placement column, so the device is never fed experts it no longer holds.
+        As with binding, callers must finish fetching all outstanding requests
+        before clearing/redeploying. Borrowed tensors remain alive until close.
+        """
+        self._require_open()
+        if not isinstance(logical_id, int) or not 0 <= logical_id < len(self.gpu_ids):
+            raise TapidError(f"clear_expert_weights logical_id out of range: {logical_id}")
+        if not hasattr(self._lib, "tapid_clear_expert_weights"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_clear_expert_weights; rebuild the shim"
+            )
+        self._check(self._lib.tapid_clear_expert_weights(
+            self._handle, logical_id, timeout_ms))
+        return self
+
     @property
     def expert_pool_bound(self) -> bool:
         self._require_open()
@@ -346,24 +472,55 @@ class Session:
                    timeout_ms: int = 10000) -> "Session":
         """Load a model end-to-end: shard+load weights, bind, install program+plan.
 
-        `loader(deployment)` returns either a legacy single-device weight sequence
-        or `{logical_device_id: weight_sequence}` for a multi-device deployment.
-        The pipeline is a
-        `Pipeline` (or payload); its terminal/marks flow through load_program.
+        `loader(deployment)` returns a `LoadedModel` (dense and/or expert bundles
+        per logical device) or one of the legacy shapes: a single-device dense
+        weight sequence, or `{logical_device_id: dense_sequence}` for a
+        multi-device deployment. The pipeline is a `Pipeline` (or payload); its
+        terminal/marks flow through load_program.
+
+        Ordering (issue #188): every dense and expert bind succeeds before
+        `load_program` installs the pipeline, so the program is only published
+        once all of its devices' weights are bound. The persistent kernel is
+        launched between the two phases (the session's documented
+        open -> bind -> launch -> set_program order): binds are safe in the
+        pre-launch window, while the program install needs a resident daemon to
+        ack it. An already-launched session (bench-style setup) is not
+        relaunched.
         """
         self._require_open()
         deployment = deployment or Deployment()
-        weights = loader(deployment)
-        if isinstance(weights, Mapping):
-            for logical_id, bundle in sorted(weights.items()):
-                if bundle:
-                    self.bind_weights_from_host(logical_id, bundle,
-                                                timeout_ms=timeout_ms)
-        elif weights:
-            self.bind_weights_from_host(0, weights, timeout_ms=timeout_ms)
+        dense_bundles, expert_bundles = self._normalize_load_result(loader(deployment))
+        for logical_id in sorted(set(dense_bundles) | set(expert_bundles)):
+            bundle = dense_bundles.get(logical_id)
+            if bundle:
+                self.bind_weights_from_host(logical_id, bundle, timeout_ms=timeout_ms)
+            bindings = expert_bundles.get(logical_id)
+            if bindings:
+                self.bind_expert_weights(logical_id, bindings, timeout_ms=timeout_ms)
+            elif logical_id in expert_bundles:
+                self.clear_expert_weights(logical_id, timeout_ms=timeout_ms)
+        if not self._launched:
+            self.launch()
         payload = pipeline.payload() if hasattr(pipeline, "payload") else pipeline
         self.load_program(payload, deployment, timeout_ms=timeout_ms)
         return self
+
+    @staticmethod
+    def _normalize_load_result(loaded):
+        """Normalize a loader result into (dense_bundles, expert_bundles) dicts.
+
+        A `LoadedModel` is used verbatim. A `Mapping` is the legacy dense-bundle
+        form (`{logical_id: [DenseWeight ...]}`); any other non-empty sequence is
+        the legacy single-device dense form (device 0).
+        """
+        if isinstance(loaded, LoadedModel):
+            return {k: list(v) for k, v in loaded.dense.items()}, \
+                   {k: list(v) for k, v in loaded.experts.items()}
+        if loaded is None:
+            return {}, {}
+        if isinstance(loaded, Mapping):
+            return {k: list(v) for k, v in loaded.items() if v}, {}
+        return {0: list(loaded)}, {}
 
     # ---- data ----
 

@@ -24,11 +24,13 @@
 #include "core/shared/config.cuh"
 #include "core/shared/buffer_types.cuh"
 #include "tapid/pipeline.cuh"
+#include "tapid/routed_carrier.cuh"
 #include "tapid_e2e_harness.cuh"
 
 using step45::Score;
 
 static Score g_score;
+static float* g_segment_test_weights = nullptr;
 
 // Step-4.5 node kinds (mirror of tests/st/core/wheel_e2e_sops.cu — ids only).
 static constexpr BlockClass kRegroup     = (BlockClass)23;
@@ -40,6 +42,11 @@ static constexpr BlockClass kRouteFan01  = (BlockClass)29;
 static constexpr BlockClass kDevTag      = (BlockClass)30;
 static constexpr BlockClass kCombineSeq  = (BlockClass)31;   // #34 per-sequence ReadyEmit
 static constexpr BlockClass kSlowDev1    = (BlockClass)32;   // dev1-arm-only SlowIdentity
+static constexpr BlockClass kRoutePrefixTwo = (BlockClass)33; // C-EP2: two rows to dev1
+static constexpr BlockClass kRouteZeroRows  = (BlockClass)34; // C-EP2: zero rows to dev1
+static constexpr BlockClass kStampExpertSegments = (BlockClass)35; // C-EP3 fixture
+static constexpr BlockClass kSegmentedCopy = (BlockClass)36; // C-EP3 scheduler gate
+static constexpr BlockClass kSegmentedWeightProbe = (BlockClass)37; // C-EP3 weight probe
 
 static constexpr uint32_t kExpertHint = 1u;   // routes every batch to logical dev0
 static const std::chrono::milliseconds kFetchTimeout(30000);
@@ -77,6 +84,32 @@ static SetProgramPayload rebatch_program() {
     return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 6).build();
 }
 
+static SetProgramPayload destination_rows_program(BlockClass route_kind) {
+    Step s[3] = {};
+    s[0].node_kind = route_kind; s[0].next_pc = 1;
+    s[0].flags = STEP_FLAG_DEVICE_BOUNDARY;
+    s[1].node_kind = kDevTag;   s[1].next_pc = 2;
+    s[2].node_kind = kOutput;   s[2].next_pc = 2;
+    s[2].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 3).build();
+}
+
+static SetProgramPayload segmented_rows_program() {
+    Step s[2] = {};
+    s[0].node_kind = kStampExpertSegments; s[0].next_pc = 1;
+    s[1].node_kind = kSegmentedCopy;       s[1].next_pc = 1;
+    s[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 2).build();
+}
+
+static SetProgramPayload segmented_weight_program() {
+    Step s[2] = {};
+    s[0].node_kind = kStampExpertSegments; s[0].next_pc = 1;
+    s[1].node_kind = kSegmentedWeightProbe; s[1].next_pc = 1;
+    s[1].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 2).build();
+}
+
 // T3.2 (#34): same shape as rebatch but with a SlowIdentity stage skewing the long
 // sequence and the per-sequence ReadyEmit combine at the re-gather boundary.
 // out = 3*(2f + 3000) + 10064 = 6f + 19064 (SlowIdentity is value-preserving).
@@ -95,6 +128,21 @@ static SetProgramPayload rebatch_perseq_program() {
     return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 7).build();
 }
 
+// T3.5 (#188): the terminal per-seq combine emits the raw recombined sum, with no
+// trailing affine stage — out = (f + 1000) + (f + 2000) = 2f + 3000.
+static SetProgramPayload rebatch_perseq_terminal_program() {
+    Step s[5] = {};
+    s[0].node_kind = kRouteFan01;  s[0].next_pc = 1;
+    s[0].flags = STEP_FLAG_DEVICE_BOUNDARY;
+    s[1].node_kind = kRegroup;     s[1].next_pc = 2;
+    s[2].node_kind = kDevTag;      s[2].next_pc = 3;
+    s[3].node_kind = kRouteToDev0; s[3].next_pc = 4;
+    s[3].flags = STEP_FLAG_DEVICE_BOUNDARY;
+    s[4].node_kind = kCombineSeq;  s[4].next_pc = 4;
+    s[4].flags = STEP_FLAG_TERMINAL | STEP_FLAG_TERMINAL_META;
+    return tapid::PipelineBuilder{}.set_entry_pc(0).add_flat_tail(s, 5).build();
+}
+
 // ---------------- oracles ----------------
 
 static float expected_zigzag(float f, uint32_t n_cols) {
@@ -105,6 +153,11 @@ static float expected_zigzag(float f, uint32_t n_cols) {
 static float expected_rebatch(float f, uint32_t n_cols) {
     const float combined = (f + 1000.0f) + (f + 2000.0f);   // dev0 + dev1 branch tags
     return combined * 3.0f + float(10000u + (n_cols % 997u));
+}
+
+static float expected_terminal_combine(float f, uint32_t n_cols) {
+    (void)n_cols;
+    return (f + 1000.0f) + (f + 2000.0f);   // dev0 + dev1 branch tags, no final affine
 }
 
 template <typename ExpectFn>
@@ -399,10 +452,130 @@ static void t3_rebatch(HostScheduler& rt) {
     g_score.report("T3.3 unmasked destination is an explicit null ref; dev2 untouched",
                    dev2_untouched);
 
-    // Declared-destination-with-zero-rows (dynamic zero-row) rides M3 dynamic counts (5b).
-    g_score.report_blocked(
-        "T3.3b declared destination receiving zero rows releases without landing",
-        "M3 dynamic per-destination row counts (static full-row fan-out in this slice)");
+}
+
+// ---------------- T3.3b C-EP2 dynamic destination rows ----------------
+
+static bool check_destination_prefix(const char* name, const TensorResult& got,
+                                     const step45::BatchPlan& p,
+                                     const step45::SeqSpec& seq,
+                                     uint32_t expected_rows) {
+    if (!got.ok || got.rows != expected_rows || got.cols != p.n_cols ||
+        got.payload.size() != (size_t)expected_rows * p.n_cols) {
+        std::printf("    (%s: shape %ux%u, payload=%zu, expected %ux%u)\n",
+                    name, got.rows, got.cols, got.payload.size(), expected_rows, p.n_cols);
+        return false;
+    }
+    for (uint32_t r = 0; r < expected_rows; r++) {
+        for (uint32_t c = 0; c < p.n_cols; c++) {
+            const float want = expected_zigzag(
+                step45::payload(p.request_tag, seq.seq_id, r, c), p.n_cols);
+            if (got.payload[(size_t)r * p.n_cols + c] != want) {
+                std::printf("    (%s: row %u col %u got %f want %f)\n",
+                            name, r, c, got.payload[(size_t)r * p.n_cols + c], want);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static void t33_destination_row_counts(HostScheduler& rt) {
+    std::printf("-- T3.3b C-EP2 per-destination row counts --\n");
+    const step45::BatchPlan four_rows{8u, {step45::SeqSpec{3301u, 4u}}};
+    g_score.report("T3.3b.1 install partial remote fan-out program",
+                   rt.set_program(destination_rows_program(kRoutePrefixTwo),
+                                 std::chrono::milliseconds(10000)) == HostCommandResult::Ok);
+    step45::submit_plan(rt, four_rows, 0u);
+    const TensorResult two_rows = rt.FetchResult(3301u, kFetchTimeout);
+    g_score.report("T3.3b.2 remote destination reports its emitted row count",
+                   check_destination_prefix("T3.3b two rows", two_rows,
+                                            four_rows, four_rows.seqs[0], 2u));
+
+    const step45::BatchPlan zero_rows{9u, {step45::SeqSpec{3302u, 4u}}};
+    const uint32_t released_before = rt.ReadAgentRecvReleased(1, 0);
+    g_score.report("T3.3b.3 install declared zero-row destination program",
+                   rt.set_program(destination_rows_program(kRouteZeroRows),
+                                 std::chrono::milliseconds(10000)) == HostCommandResult::Ok);
+    step45::submit_plan(rt, zero_rows, 0u);
+    bool zero_destination_released = false;
+    for (uint32_t poll = 0; poll < 500u && !zero_destination_released; poll++) {
+        zero_destination_released = rt.ReadAgentRecvReleased(1, 0) > released_before;
+        if (!zero_destination_released) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    g_score.report("T3.3b.4 zero-row destination is published then releases its receive slot",
+                   zero_destination_released);
+    g_score.report("T3.3b.5 work budgets restored after nonzero and zero-row fan-out",
+                   step45::assert_budget_restored(rt, 0) &&
+                       step45::assert_budget_restored(rt, 1));
+}
+
+// ---------------- C-EP3 segment-aware scheduler gate ----------------
+
+static void t34_segmented_scheduler(HostScheduler& rt) {
+    constexpr uint32_t kSegments = 258u;
+    constexpr uint64_t kRequest = 3401u;
+    std::printf("-- C-EP3 258-segment issuer/worker gate --\n");
+    g_score.report("C-EP3.1 install segment fixture program",
+                   rt.set_program(segmented_rows_program(), std::chrono::milliseconds(10000)) ==
+                       HostCommandResult::Ok);
+    step45::BatchPlan p{8u, {step45::SeqSpec{kRequest, kSegments}}};
+    step45::submit_plan(rt, p, kExpertHint);
+    TensorResult got = rt.FetchResult(kRequest, kFetchTimeout);
+    const bool exact = check_rows("C-EP3", got.payload, p, p.seqs[0],
+                                  [](float value, uint32_t) { return value; });
+    g_score.report("C-EP3.2 258 sorted segments copy exactly through capped list buckets",
+                   exact);
+
+    constexpr uint32_t kBoundExperts = (uint32_t)MAX_EXPERTS_PER_LAYER + 1u;
+    std::vector<float> host_weights(kBoundExperts);
+    for (uint32_t expert = 0u; expert < kBoundExperts; ++expert)
+        host_weights[expert] = (float)(expert + 1u);
+    float* device_weights = nullptr;
+    cudaSetDevice(0);
+    bool bound = cudaMalloc(&device_weights,
+                            host_weights.size() * sizeof(float)) == cudaSuccess &&
+                 cudaMemcpy(device_weights, host_weights.data(),
+                            host_weights.size() * sizeof(float),
+                            cudaMemcpyHostToDevice) == cudaSuccess;
+    ExpertWeightTable table{};
+    std::memset(table.local_slot, 0xFF, sizeof(table.local_slot));
+    for (uint32_t expert = 0u; expert < kBoundExperts; ++expert) {
+        table.local_slot[0][expert] = (uint16_t)expert;
+        const uint64_t ptr = (uint64_t)(uintptr_t)(device_weights + expert);
+        table.entry[expert] = ExpertWeightEntry{ptr, ptr, DType::F32};
+    }
+    bound = bound && rt.BindExpertWeights(0, table, std::chrono::milliseconds(10000));
+    g_segment_test_weights = device_weights;
+    g_score.report("C-EP3.3 bind per-expert test weights", bound);
+    if (!bound) return;
+
+    g_score.report("C-EP3.4 install segmented weight-probe program",
+                   rt.set_program(segmented_weight_program(),
+                                  std::chrono::milliseconds(10000)) ==
+                       HostCommandResult::Ok);
+    constexpr uint64_t kWeightRequest = 3402u;
+    step45::submit_plan(rt, step45::BatchPlan{9u, {step45::SeqSpec{kWeightRequest,
+                                                                   kSegments}}},
+                        kExpertHint);
+    TensorResult weighted = rt.FetchResult(kWeightRequest, kFetchTimeout);
+    bool weights_ok = weighted.payload.size() ==
+                      (size_t)kSegments * 64u;
+    for (uint32_t row = 0u; weights_ok && row < kSegments; ++row) {
+        const float scale = row == (uint32_t)EXPERT_SELF ? 1.0f : (float)(row + 1u);
+        for (uint32_t col = 0u; col < 64u; ++col) {
+            const float want = step45::payload(9u, kWeightRequest, row, col) * scale;
+            const float have = weighted.payload[(size_t)row * 64u + col];
+            if (have != want) {
+                std::printf("    (C-EP3 weight mismatch row %u col %u got %f want %f)\n",
+                            row, col, have, want);
+                weights_ok = false;
+                break;
+            }
+        }
+    }
+    g_score.report("C-EP3.5 each segment resolves its own table weights and SELF copies source",
+                   weights_ok);
 }
 
 // ---------------- T3.2 per-sequence ReadyEmit (#34) ----------------
@@ -515,6 +688,55 @@ static void t32_perseq_ready_emit(HostScheduler& rt) {
     }
 }
 
+// ---------------- T3.5 terminal combine EmitPerSequence, sequential requests ----------------
+
+// Issue #188 regression: when the per-sequence combine EMIT is the TERMINAL program
+// step (the terminal flag lowers onto core_ep_combine in the real G2.1 prefix
+// programs), its retained window sink must be handed back to the window in the SBW
+// terminal cleanup. The pre-fix bug left the window stuck in WIN_EMIT, so the SECOND
+// sequential request's arrivals gated on it forever and the fetch timed out.
+static void t35_terminal_combine_sequential(HostScheduler& rt) {
+    std::printf("-- T3.5 terminal combine EmitPerSequence, sequential requests (#188) --\n");
+    g_score.report("T3.5a install terminal-combine program",
+                   rt.set_program(rebatch_perseq_terminal_program(),
+                                  std::chrono::milliseconds(10000)) ==
+                       HostCommandResult::Ok);
+    step45::reset_trace_all(rt);
+
+    // Two strictly sequential requests: each is a single sequence whose k=2 fan-out
+    // contributions recombine at the terminal combine. The second must reopen a fresh
+    // window after the first's drained window closes — the pre-fix stall happens here.
+    step45::BatchPlan a{8u, {step45::SeqSpec{3501u, 8u}}};
+    step45::BatchPlan b{9u, {step45::SeqSpec{3502u, 65u}}};
+    step45::submit_plan(rt, a, kExpertHint);
+    TensorResult got_a = rt.FetchResult(3501u, kFetchTimeout);
+    step45::submit_plan(rt, b, kExpertHint);
+    TensorResult got_b = rt.FetchResult(3502u, kFetchTimeout);
+
+    const bool a_ok = check_rows("T3.5", got_a.payload, a, a.seqs[0],
+                                 expected_terminal_combine);
+    const bool b_ok = check_rows("T3.5", got_b.payload, b, b.seqs[0],
+                                 expected_terminal_combine);
+    g_score.report("T3.5b terminal combine emits both sequential requests (2f+3000)",
+                   a_ok && b_ok);
+    g_score.report("T3.5c budgets restored (window closed) on dev0+dev1",
+                   step45::assert_budget_restored(rt, 0) &&
+                       step45::assert_budget_restored(rt, 1));
+
+    if (!a_ok || !b_ok) {
+        for (int d = 0; d < 2; d++) {
+            std::printf("    dev%d work blocks (free=%u):\n", d,
+                        rt.ReadAgentWorkPoolFree(d));
+            for (uint32_t slab = 0; slab < (uint32_t)MAX_WORK_POOL_TOTAL; slab++) {
+                const auto wb = rt.ReadAgentWorkDebug(d, slab);
+                std::printf("      work[%u] st=%u pc=%u req=%llu rows=%u bound=%u\n",
+                            slab, (unsigned)wb.status, wb.pc,
+                            (unsigned long long)wb.request_id, wb.token_row_n, wb.bound);
+            }
+        }
+    }
+}
+
 // ---------------- main ----------------
 
 int main(int argc, char** argv)
@@ -568,9 +790,17 @@ int main(int argc, char** argv)
     t21_zigzag_mode_p(rt);
     t22_cross_device_mode_l(rt);
     t3_rebatch(rt);
+    t33_destination_row_counts(rt);
+    t34_segmented_scheduler(rt);
     t32_perseq_ready_emit(rt);
+    t35_terminal_combine_sequential(rt);
 
     rt.Shutdown();
+    if (g_segment_test_weights != nullptr) {
+        cudaSetDevice(0);
+        cudaFree(g_segment_test_weights);
+        g_segment_test_weights = nullptr;
+    }
     std::printf("=== movement e2e gate: %d passed, %d failed, %d blocked ===\n",
                 g_score.pass, g_score.fail, g_score.blocked);
     return g_score.fail == 0 ? 0 : 1;
