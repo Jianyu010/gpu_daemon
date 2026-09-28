@@ -299,6 +299,21 @@ __device__ void GemmTile(
     // Bit-identical to the staged micro-tile path below.
     const uint32_t tile_h = row_end - row_beg;
     const uint32_t tile_w = out_col_end - out_col_beg;
+    // Staged thin rows (thin_gemm.cuh ThinStagedGemm), bit-identical.
+    if (X.dtype() == DType::F32 && W.dtype() == DType::BF16) {
+        const __nv_bfloat16* const w[1] = {W.raw_as<__nv_bfloat16>()};
+        const float* x = X.raw_as<float>();
+        if (tapid::ThinStagedEligible<1u>(x, in_stride, tile_h, w, weight_stride,
+                                          wt_col_off, tile_w, K)) {
+            tapid::ThinStagedGemm<1u>(
+                x, in_stride, row_beg, tile_h, w, weight_stride, wt_col_off, tile_w, K,
+                t.linear_id,
+                [&](uint32_t r, uint32_t c, const float* a) {
+                    Y[(uint64_t)(row_beg + r) * out_stride + out_col_beg + c] = a[0];
+                });
+            return;
+        }
+    }
     if (X.dtype() == DType::F32 && tapid::ThinGemmEligible(tile_h, tile_w)) {
         const tapid::ThinGemmSlot s = tapid::ThinGemmSlotFor(
             t.linear_id, row_beg, row_end, out_col_beg, out_col_end);
