@@ -184,11 +184,37 @@ flight. E2E (`h2t-2`, v1 body + tiling, `/data/ljy/sb/h2/h2t-2.log`): **every ou
 bit-identical to dev** (K=1 all T, K=4 all T), but K=1 T=1/4/16/64 = 92.0/120.5/269.9/770.9 ms vs
 dev 84.7/100.9/204.0/572.8 — slower. Run stopped after this arm (remaining arms were v1 too).
 
-#### v2 (8-slot ring, 6 KB slots, kb ≥ 8, consumer unrolled ×8) — PENDING
+#### v2 (8-slot ring, 6 KB slots, kb ≥ 8, consumer unrolled ×8) — REFUTED
 
-Hypothesis: with the consumer's smem loads issued ahead of the FMA chain and 7 blocks in flight,
-per-CTA rate reaches ≥ the thin path's ~25 GB/s at any width, so down 1×48 ≤ ~90 µs.
-Run `/data/ljy/sb/run_v2.sh` (op_body_bench v2 vs dev, then interleaved sb_bench h2v2/dev ×2).
+op_body_bench v2 (`/data/ljy/sb/obb/h2v2-ctas{1,120}.log`): down 1×48 305 µs (v1 249), 1×256
+1279 µs; gate_up 1×152 559 µs; out_proj 1×48 109 µs / qkv 1×120 156 µs are the only shapes near
+useful. Per-block cost stayed ~0.57 µs whatever the block size. E2E not run (would only confirm a
+loss); the queued A/B was cancelled.
+
+#### Streaming probe — why the ring is slow (VERIFIED, `/data/ljy/sb/probe/p{89,90}-c{1,20,107,132}.log`)
+
+`scripts/benchmark/stream_probe.cu`: one CTA streams a [17408 × C] BF16 slab (down_accum
+geometry), rows=1. Per-CTA GB/s, 1 CTA (107 CTAs identical per CTA; sm_89 and sm_90 builds equal):
+
+| C | thin (prod.) | ring S=4, best kb | ring S=8 | ring S=8, no consumer | ring S=32, no consumer |
+|---:|---:|---:|---:|---:|---:|
+| 48 | 4.1 | 7.3 (kb 64) | 7.3 | **16.6** (kb 64) | 15.1 |
+| 128 | 10.7 | 13.1 | 12.9 | **20.1** (kb 32) | — |
+| 256 | 21.3 | 17.1 | 14.8 | **20.3** (kb 16) | — |
+
+- Copy rate does not depend on ring depth (S=4…32 within 10%): cp.async streaming tops out
+  at ~16–20 GB/s per CTA; bytes in flight are NOT the limiter.
+- The lock-step consumer (`__syncthreads` every block) halves the rate: the k-ordered FMA chain of
+  a block and the next block's copy issue serialise.
+- The thin path's rate ∝ active threads (4.1 → 21.3 GB/s for 48 → 256 columns), re-confirming H1/P2.
+
+#### v3 hypothesis — warp-specialised producer/consumer
+
+Split the CTA: consumer warps own the (row, col) accumulators, producer warps own the copies;
+per-slot `full`/`empty` mbarriers (`cp.async.mbarrier.arrive.noinc`) replace the CTA barrier, so
+copies run at the no-consumer rate while the chain runs underneath. Prediction: down 1×48 ≈ 105–
+120 µs per job (vs 352 µs production 1×256), i.e. a one-wave down stage ~3× faster; qkv/gdn_input
+narrow jobs ≈ 90 µs. Refuted if down 1×48 > 200 µs.
 
 ### hp-laptop jobs (planned; none dispatched before the H1 verdict)
 
@@ -208,3 +234,5 @@ Run `/data/ljy/sb/run_v2.sh` (op_body_bench v2 vs dev, then interleaved sb_bench
 | 2026-09-29 | dev baseline measured (2 processes, all bit-identical) + H1 verdict VERIFIED (P1/P2), P3 refuted | this commit | `/data/ljy/sb/base/dev-{A,B}.{json,log}`, `obb-ctas*.log` |
 | 2026-09-29 | H2 v1 staged thin body + tiling + other 4 GEMM bodies | `5689713` `552c2fc` `bf3d0db` (branch `claude/sb-thin-staged`) | v1 refuted as speedup, bit-identical E2E: `/data/ljy/sb/h2/` |
 | 2026-09-29 | H2 v2 (8 slots, unrolled consumer) built | `d2501a8` | queued `/data/ljy/sb/run_v2.sh` |
+| 2026-09-29 | H2 v2 op_body_bench — refuted; E2E cancelled | `d2501a8` | `/data/ljy/sb/obb/h2v2-*.log` |
+| 2026-09-29 | stream_probe: ring rate depth-independent, lock-step consumer halves it | `stream_probe.cu` commit | `/data/ljy/sb/probe/` |
