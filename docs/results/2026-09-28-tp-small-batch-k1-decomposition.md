@@ -32,9 +32,9 @@ instrumentation). Question: does tensor parallelism help TAPID at **small batch*
      `fixed + marginal × weight_share` within 1%: MLP 236 + 380 µs, GDN 269 + 172 µs, FA
      215 + 158 µs. Per 1-token request that is **31.4 ms fixed** plus 35.1 ms of streaming at
      ~1.5 TB/s (35% of HBM peak). TP divides only the marginal part.
-  2. **~170 µs fixed per SOP boundary** (one card, 129 boundaries ≈ 22 ms): SBW publish 25,
+  2. **~170 µs fixed per SOP boundary** (one card, 129 boundaries ≈ 22 ms): completing worker's `CleanupTail` publish 25,
      issuer fetch/claim 72–82, Issue→StampStart 22–27, stamping 31–52, worker pickup 4.5 µs
-     (medians). All of it is serial single-CTA device code on the critical path.
+     (medians). All of it is serial single-CTA device code on the critical path (there is no SBW daemon since S6 — the completing worker CTA runs `CleanupTail`; the rest is the JobIssuer).
   3. **TP comm as separate SOPs**: 256 extra SOPs per request; one bcast+sum pair costs
      ≈ 400 µs (bcast body alone 136 µs at TP2 / 230 µs at TP4 for 20 KB of rows), ≈ 51–55 ms
      per request at TP2. At K=1 the partner is not the problem: partner_wait mean 58 µs
