@@ -224,12 +224,17 @@ near-tied layer-34 boundaries are where it first changes the selected set.
 The trace does not identify one erroneous upstream operation, so there is
 still no justified code correction for the full48/1024 gate.
 
-A follow-up isolated-mixer sweep is queued with the same numerical library.
-It feeds each layer 0–34 the exact HF incoming residual and compares that
-layer's mixer output separately, to distinguish a local mixer error from
-amplification of upstream drift. Its pending report is
-`/data/ljy/issue188/primary-0927/full48-isolated-mixer-0-34.json` on
-`gpu_node`; no outcome is counted yet.
+A follow-up isolated-mixer sweep completed with the same numerical library
+(`full48-isolated-mixer-0-34.json`, exit 0). It fed each layer 0–34 the exact
+HF incoming residual and compared that layer's mixer output separately.
+All 35 mixers have zero element-wise `.01/.01` mismatches. The isolated
+relative RMS for layers 1–34 ranges from 1.50e-7 to 9.35e-7; layer 34 is
+9.20e-7, matching the earlier one-card isolated check exactly, versus
+7.95e-6 for the propagated prefix (8.65 times larger). Layer 0's isolated
+error is identical to its full-prefix error, as it must be. I checked those
+facts against the raw JSON and the previous capture. This rules out a single
+large local mixer error through layer 34, but it does not establish which
+small arithmetic differences cause the later route flip.
 
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
