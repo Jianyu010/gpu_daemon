@@ -10,6 +10,7 @@
 //
 // Build: nvcc -O2 -arch=sm_89 -std=c++17 scripts/benchmark/stream_probe.cu -o build/stream_probe
 #include <cuda_bf16.h>
+#include <cuda.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -339,6 +340,71 @@ __global__ void TmaKernel(const float* x, const __nv_bfloat16* W, float* y,
     if (t < C) y[col0 + t] = acc;
 }
 
+// ---- v6: 2D TMA tiles (sm_90): one cp.async.bulk.tensor per [KB x C] box ----
+template <int S, int KB>
+__global__ void Tma2dKernel(const __grid_constant__ CUtensorMap tmap, const float* x, float* y,
+                            int K, int C, int cons_warps)
+{
+    extern __shared__ __align__(128) unsigned char smem_raw[];
+    unsigned char* smem = (unsigned char*)(((uintptr_t)smem_raw + 127) & ~(uintptr_t)127);
+    unsigned long long* full = (unsigned long long*)smem;
+    unsigned long long* empty = full + S;
+    const int wbytes = ((KB * C * 2) + 127) & ~127;
+    const int slot = wbytes + ((KB * 4 + 127) & ~127);
+    unsigned char* ring = smem + 256;
+    const int col0 = blockIdx.x * C;
+    const int nb = K / KB;
+    const int t = threadIdx.x;
+    const int n_cons = cons_warps * 32;
+    if (t == 0) {
+        for (int s = 0; s < S; s++) { MbarInit(&full[s], 1); MbarInit(&empty[s], n_cons); }
+#ifdef HAS_TMA
+        asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
+#endif
+    }
+    __syncthreads();
+    float acc = 0.f;
+    if (t == kThreads - 32) {
+        for (int b = 0; b < nb; b++) {
+            const int s = b % S;
+            if (b >= S) MbarWait(&empty[s], ((b / S) - 1) & 1);
+            unsigned char* base = ring + (size_t)s * slot;
+            MbarExpectTx(&full[s], (unsigned)(KB * C * 2 + KB * 4));
+#ifdef HAS_TMA
+            asm volatile("cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes"
+                         " [%0], [%1, {%2, %3}], [%4];\n"
+                         :: "r"(SmemAddr(base)), "l"(&tmap), "r"(col0), "r"(b * KB),
+                            "r"(SmemAddr(&full[s])) : "memory");
+#endif
+            BulkG2S(base + wbytes, x + (size_t)b * KB, KB * 4, &full[s]);
+        }
+    } else if (t < n_cons) {
+        for (int b = 0; b < nb; b++) {
+            const int s = b % S;
+            MbarWait(&full[s], (b / S) & 1);
+            if (t < C) {
+                // ConsumeBlock expects X right after the W box; point it via a shifted base.
+                const unsigned char* base = ring + (size_t)s * slot;
+                const __nv_bfloat16* wp = (const __nv_bfloat16*)base + t;
+                const float4* xp = (const float4*)(base + wbytes);
+                #pragma unroll
+                for (int k4 = 0; k4 < KB / 4; k4++) {
+                    const float4 xv = xp[k4];
+                    acc += xv.x * __bfloat162float(wp[0]);
+                    acc += xv.y * __bfloat162float(wp[C]);
+                    acc += xv.z * __bfloat162float(wp[2 * C]);
+                    acc += xv.w * __bfloat162float(wp[3 * C]);
+                    wp += 4 * C;
+                }
+            }
+            MbarArrive(&empty[s]);
+        }
+    }
+    __syncthreads();
+    if (t == 0) for (int s = 0; s < S; s++) { MbarInval(&full[s]); MbarInval(&empty[s]); }
+    if (t < C) y[col0 + t] = acc;
+}
+
 int main(int argc, char** argv)
 {
     int K = 17408, N = 5120, ctas = 1, reps = 20;
@@ -426,6 +492,29 @@ int main(int argc, char** argv)
                     x, W, y, K, N, C, CW); }));                                          \
             }                                                                            \
         }
+#define TMA2D(S, KB, name)                                                               \
+        if (tma && C <= 128) {                                                           \
+            CUtensorMap tm;                                                              \
+            cuuint64_t dims[2] = {(cuuint64_t)N, (cuuint64_t)K};                         \
+            cuuint64_t strides[1] = {(cuuint64_t)N * 2};                                 \
+            cuuint32_t box[2] = {(cuuint32_t)C, (cuuint32_t)KB};                         \
+            cuuint32_t es[2] = {1, 1};                                                   \
+            CUresult r = cuTensorMapEncodeTiled(&tm, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, 2, W, \
+                dims, strides, box, es, CU_TENSOR_MAP_INTERLEAVE_NONE,                   \
+                CU_TENSOR_MAP_SWIZZLE_NONE, CU_TENSOR_MAP_L2_PROMOTION_L2_256B,          \
+                CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);                                      \
+            const int wb = ((KB * C * 2) + 127) & ~127;                                  \
+            const int sl = wb + ((KB * 4 + 127) & ~127);                                 \
+            const int smb = sl * S + 256 + 128;                                          \
+            if (r == CUDA_SUCCESS && smb <= 200 * 1024 && K % KB == 0 && KB <= 256) {    \
+                auto kern = Tma2dKernel<S, KB>;                                          \
+                CK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, smb));\
+                report(name, KB, timeit([&] { kern<<<grid, kThreads, smb>>>(tm, x, y, K, C, 4); }));\
+            } else if (r != CUDA_SUCCESS) printf("tensormap encode failed %d\n", (int)r);  \
+        }
+        TMA2D(4, 64, "tma2d_s4"); TMA2D(8, 64, "tma2d_s8"); TMA2D(4, 128, "tma2d_s4");
+        TMA2D(8, 32, "tma2d_s8"); TMA2D(16, 32, "tma2d_s16"); TMA2D(3, 256, "tma2d_s3");
+        TMA2D(6, 128, "tma2d_s6");
         if (C <= 128) {
             TMA(4, 32, 4, "tma_s4"); TMA(8, 32, 4, "tma_s8"); TMA(4, 64, 4, "tma_s4");
             TMA(8, 64, 4, "tma_s8"); TMA(3, 128, 4, "tma_s3"); TMA(16, 32, 4, "tma_s16");
