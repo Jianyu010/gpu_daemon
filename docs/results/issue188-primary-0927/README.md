@@ -178,8 +178,16 @@ row 147** (19 mismatched elements in that prefix, relative RMS 0.001511).
 The preceding layer-34 mixer has relative RMS 7.95e-6 and zero mismatches.
 An isolated GPU router fed the exact HF mixer output at each of 48 layers
 selected the same expert IDs as HF at all 1024 rows. Thus a fixed wrong
-router mapping is ruled out. A separate run is capturing the router fed by
-TAPID's actual layer-34 mixer output; that result is pending.
+router mapping is ruled out. The queued four-card actual-carrier capture is now
+complete (`full48-route-at34.json`, library SHA-256
+`67c53ba259bee5306d2528d41803f37ea618c1577f210650ac2bb4d2be4655eb`).
+It found different selected expert IDs on rows 147 and 890. On row 147, the
+running router selected expert 249 instead of HF's 21. Replaying the captured
+carrier against the checkpoint router weights ranks 249 above 21 with either
+FP64 dots (gap 1.5639e-6) or FP32 dots (gap 1.9073e-6). HF ranks 21 above
+249 (logit gap 4.2915e-6). The first failing prefix is therefore a real
+route change caused by the input arriving at this router, not a wrong fixed
+expert mapping or an FP32-versus-FP64 dot-product choice at this layer.
 
 The first HF boundary at layer 34/token row 147 is expert 21 versus 249:
 HF logits are -4.3795108795 and -4.3795151711 (gap 4.2915e-6).
@@ -187,9 +195,8 @@ Recomputing the two expert FFNs from the checkpoint and replacing expert 21
 with 249 at HF's eighth-expert weight predicts the observed MoE-output error
 almost exactly: cosine similarity 0.99999988, predicted RMS 0.003836744,
 observed RMS 0.003836738, residual RMS 3.8e-7. This is strong evidence for a
-single routing change, but the running actual-carrier capture is needed to
-confirm the GPU's selected ID. The standalone router agrees with HF on the
-exact HF input, so blaming the router's fixed mapping would be unsupported.
+single routing change. The actual-carrier capture confirms the selected ID.
+The standalone router agrees with HF on the exact HF input.
 
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
@@ -208,5 +215,7 @@ An attempted one-card replay with one session per layer matched layer 0's
 four-card result exactly, then its second session timed out. A same-session
 one-card replay also completed layer 0 but was stopped because repacking all
 256 experts at every layer could not finish within its scheduled GPU window.
-Neither attempt supplies a layer-34 actual carrier; both are excluded from
-acceptance. The queued four-card capture remains the authoritative next test.
+Neither one-card attempt supplies a layer-34 actual carrier; both are excluded
+from acceptance. The completed four-card capture is the authoritative route
+observation. Upstream drift remains under investigation; the full48/1024
+accuracy gate is still failed.
