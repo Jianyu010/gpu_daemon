@@ -90,6 +90,7 @@ not generation or performance claims.
 | Fresh AFD 1A+1F | PASS all four lengths, three repeats; clearing expert-only rank rejects submission | `accepted-afd-1a1f.json` |
 | Fresh AFD 2A+2F | PASS both mixer origins/all lengths, three repeats; clear/reject regression passes | `accepted-afd-2a2f.json` |
 | Full 48 layers on EP4 | Bitwise PASS all lengths/origins; numerical PASS 4/32/64, FAIL 1024 (relRMS 0.0207023) | `final-full48.json` |
+| Full 48 layers on AFD 1A+3F | All 12 outputs finite and byte-identical per length; numerical PASS 4/32/64, FAIL 1024 (relRMS 0.0207023); actual origin 0 audited | `afd1a3f-full48-9.json`, `afd1a3f-full48-9-cpu-audit.json` |
 
 Final relative RMS at 4/32/64/1024 tokens is respectively
 2.7441e-6 / 2.2506e-6 / 2.1639e-6 / 2.0803e-6; **zero element-wise mismatches**.
@@ -194,9 +195,8 @@ queued one-GPU check on this rebuilt library bound and cleared 4,128 and
 8,192 distinct table keys, then rejected 8,193 (`cap-bind-0929.json`, exit 0;
 script and log retained). Every key pointed to the same two tiny BF16 tensors,
 so this verifies the real-device table bind/clear capacity path, not model
-inference or actual-weight HBM fit. A primary four-GPU queued
-HBM probe used the prior
-numerical library (`67c53ba2…`), launched a nine-slab session, and retained
+inference or actual-weight HBM fit. A primary four-GPU queued HBM probe used
+the prior numerical library (`67c53ba2…`), launched a nine-slab session, and retained
 one expert rank's 128 routed experts per layer. It deliberately did not bind
 the expert table or install a program, so the old 4096-slot limit did not
 affect this measurement (`afd-expert-hbm-9.json`, exit 1).
@@ -221,9 +221,22 @@ all 48 layers × 86 routed experts on the largest expert rank: 4,128 borrowed
 binding pairs. Free HBM declined from 94,009.938 MiB after launch/program to
 11,435.938 MiB after layer 47, which is 3,243.938 MiB above the probe's
 8,192 MiB reserve floor. The probe did not bind the full table or execute
-requests; a full48 1A+3F inference/golden run is queued separately. This
-preflight supports trying that topology but is not an accuracy or
-determinism pass.
+requests; it was a capacity and program-admission gate only.
+
+The subsequent queued full48 1A+3F inference run used the same library and
+source `84fac5c` (`afd1a3f-full48-9.json`, log, exit 1 due to the known
+1024-token numerical gate). It bound 48 shared experts on mixer rank 0 and
+4,128/4,080/4,080 routed experts on ranks 1/2/3, then completed three
+repeats at each of 4/32/64/1024 tokens. All outputs were finite and had one
+raw F32 SHA-256 per length. The independent CPU auditor reread all 12 raw
+files, recalculated every checksum and `.01/.01` element mismatch count, and
+matched all 12 `[feed]` records to contiguous request IDs with actual origin
+0 (`afd1a3f-full48-9-cpu-audit.json`). The final hashes are identical to
+the earlier EP4 run at every length; relative RMS and element mismatches
+are identical too. Golden tolerance passes at 4/32/64 and fails at 1024:
+426,953 mismatched elements per repeat, relative RMS 0.0207023226. This
+validates full-model multi-card execution and byte determinism for this
+topology while preserving the full48/1024 numerical failure.
 
 ## Full48/1024 prefix isolation
 
