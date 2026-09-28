@@ -113,7 +113,34 @@ critical path.
 
 ## Gates
 
-(TBD — 4-GPU `run_gates.sh` queued; filled in after the run.)
+Full 4-GPU `scripts/run_gates.sh --arch sm_89 --gpus "0 1 2 3" --no-build` on `7f0d720`
+(`/data/ljy/sb-planmemo/gates-run.log`, `/data/ljy/sb-planmemo/gates-gpu.log`, loadavg 64–77).
+ALL GATES PASS (20/20):
+
+```
+ GATE               STATE      DETAIL
+ datablock          PASS       18 passed, 0 failed
+ workerop           PASS       5 passed, 0 failed
+ expert_ffn         PASS       max err within tol
+ model_format        PASS       4 passed, 0 failed
+ sdk_layer_shape     PASS       14 passed, 0 failed
+ sdk_workerop        PASS       6 passed, 0 failed
+ sdk_sop             PASS       9 passed, 0 failed
+ sdk_coord           PASS       9 passed, 0 failed
+ graph_runtime       PASS       3 passed, 0 failed
+ group_runtime       PASS       3 passed, 0 failed
+ pipeline            PASS       42 passed, 0 failed
+ sop                 PASS       49 passed, 0 failed
+ sop_unsupported     PASS       49 passed, 0 failed
+ runtime_api         PASS       23 passed, 0 failed
+ denseweight         PASS       19 passed, 0 failed
+ sop_gate            PASS       8 passed, 0 failed
+ wheel               PASS       23 passed, 0 failed, 0 blocked
+ movement            PASS       25 passed, 0 failed, 1 blocked
+ step6p5             PASS       31 passed, 0 failed
+ coord               PASS       16 cases
+ ALL GATES PASS
+```
 
 ## Verdict
 
@@ -141,3 +168,4 @@ critical path.
 | 2026-09-29 | boundary lints OK (core_model_boundary, sdk_boundary_lint) | — | run output |
 | 2026-09-29 | A/B planmemo×3 vs h5b×3 (one `gpu run`) — all bit-identical, no speedup | — | `/data/ljy/sb-planmemo/{planmemo,h5b}-?.json/.log` |
 | 2026-09-29 | hit/miss counters + diagnostic (K=1 hits=0/2580, K=4 hits=4644/5418) | `7f0d720` | `/data/ljy/sb-planmemo/diag-{k1,k4}.log` |
+| 2026-09-29 | full 4-GPU gates ALL PASS 20/20 on `7f0d720` | `7f0d720` | `/data/ljy/sb-planmemo/gates-run.log` |
