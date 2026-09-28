@@ -315,8 +315,9 @@ session baseline within 0.3%.
 
 \* one slow repeat; median unaffected. T=16/64/1024 are within noise (rows > 4 never take the
 staged path). Boundary lints (`core_model_boundary.sh`, `sdk_boundary_lint.sh` incl. the Qwen
-drop-in dir) OK. Pending for acceptance: strict G1.0 (`/data/ljy/sb/run_g10.sh`) and full 4-GPU
-`run_gates.sh` on `7fdefa5` (`/data/ljy/sb/gates/`, queued).
+drop-in dir) OK. Strict G1.0 (`prefill_core_profile.py --expect-rel-rms strict`, production lib, 4 tokens, 3 repeats,
+`/data/ljy/sb/g10/`): **PASS** on `7fdefa5` and on dev — rel_rms 0.003905662999636448, relative
+delta 0.0, identity ok. Pending: full 4-GPU `run_gates.sh` on `7fdefa5` (`/data/ljy/sb/gates/`, queued).
 
 ### hp-laptop jobs (planned; none dispatched before the H1 verdict)
 
@@ -345,3 +346,4 @@ drop-in dir) OK. Pending for acceptance: strict G1.0 (`/data/ljy/sb/run_g10.sh`)
 | 2026-09-29 | v5c: staged only ≤ 64 cols (down / out_proj stages); E2E queued | `7fdefa5` | `/data/ljy/sb/v5c/` |
 | 2026-09-29 | v5c E2E A/B: T=1 −20.5%, T=4 −14.8%, K4@4 +19%, all bit-identical, rest within noise | `7fdefa5` | `/data/ljy/sb/v5c/` |
 | 2026-09-29 | boundary lints OK; G1.0 strict + 4-GPU gates queued | — | `/data/ljy/sb/g10/`, `/data/ljy/sb/gates/` |
+| 2026-09-29 | G1.0 strict PASS on v5c (delta 0.0) | `7fdefa5` | `/data/ljy/sb/g10/` |
