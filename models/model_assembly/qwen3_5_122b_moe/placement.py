@@ -125,6 +125,10 @@ _GATES: dict[str, dict] = {
     # AFD 2A+2F: mixers on dev0/dev1, routed experts on dev2/dev3.
     "afd-2a2f": dict(ep_group=0b1100, mixer_group=0b0011, experts=(2, 3),
                      mixers=(0, 1)),
+    # AFD 1A+3F: one mixer on dev0; 256 routed experts split 86/85/85
+    # across dev1/dev2/dev3. The shared expert remains on the mixer origin.
+    "afd-1a3f": dict(ep_group=0b1110, mixer_group=0b0001,
+                     experts=(1, 2, 3), mixers=(0,)),
 }
 
 
@@ -134,7 +138,7 @@ def supported_gates() -> list[str]:
     ``k2`` and ``redeploy`` are runner-level modes layered on ``ep2`` (and, for
     redeploy, on the AFD stage); they are not distinct gates.
     """
-    return ["single", "ep2", "ep2-skew", "ep4", "afd-1a1f", "afd-2a2f"]
+    return ["single", "ep2", "ep2-skew", "ep4", "afd-1a1f", "afd-2a2f", "afd-1a3f"]
 
 
 # G2.5: {dev0} -> EP2 -> AFD-1A+1F in one process. The final AFD stage is what

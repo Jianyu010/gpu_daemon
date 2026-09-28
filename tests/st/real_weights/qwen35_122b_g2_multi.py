@@ -15,6 +15,7 @@ One runner, several gates selected by ``--mode``:
     redeploy    {dev0} -> EP2 -> AFD-1A+1F in one process (G2.5)   2 GPUs
     afd-1a1f    AFD 1A+1F (G2.7)                                  2 GPUs
     afd-2a2f    AFD 2A+2F (G2.7)                                  4 GPUs
+    afd-1a3f    AFD 1A+3F (full48 memory candidate)                4 GPUs
     full48      use the separate qwen35_122b_full48.py runner
 
 DP-attention uses one mixer origin per request. The host selects the shortest
@@ -72,7 +73,7 @@ DEFAULT_TOKEN_LENGTHS = (4, 32, 64, 1024)
 # used are 0..n-1). Blocked gates are absent here and handled by blocker_for().
 GATE_GPU_COUNT = {
     "single": 1, "ep2": 2, "ep2-skew": 2, "ep4": 4, "k2": 2, "redeploy": 2,
-    "afd-1a1f": 2, "afd-2a2f": 4,
+    "afd-1a1f": 2, "afd-2a2f": 4, "afd-1a3f": 4,
 }
 
 EXIT_UNSUPPORTED = 3  # blocked/pending production path, distinct from pass(0)/fail(1)
@@ -338,12 +339,12 @@ def run_mode(session, mode, raw, gpu_ids, references, token_lengths, args) -> di
     """Execute one mode's control flow against an open session (duck-typed, so it
     is CPU-testable with a fake Session). Returns the per-length result dict."""
     results: dict = {}
-    if mode in ("single", "ep2", "ep2-skew", "ep4", "afd-1a1f", "afd-2a2f"):
+    if mode in ("single", "ep2", "ep2-skew", "ep4", "afd-1a1f", "afd-2a2f", "afd-1a3f"):
         _load_one(session, mode, raw, gpu_ids, args)
         for length in token_lengths:
             results[str(length)] = _run_length(
                 session, references[length], length, length, args, mode)
-        if mode in ("afd-1a1f", "afd-2a2f"):
+        if mode in ("afd-1a1f", "afd-2a2f", "afd-1a3f"):
             # All requests are fetched. Clearing an expert-only rank must revoke
             # admission; stale dense bindings in redeploy can mask this defect.
             from tapid.bench.abi import TapidError
@@ -522,7 +523,7 @@ def parse_args(argv=None):
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mode", required=True,
                         choices=["single", "ep2", "ep2-skew", "ep4", "k2",
-                                 "redeploy", "afd-1a1f", "afd-2a2f", "full48"],
+                                 "redeploy", "afd-1a1f", "afd-2a2f", "afd-1a3f", "full48"],
                         help="which gate to run (blocked gates exit 3 with a reason)")
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--reference-dir", type=Path, required=True)

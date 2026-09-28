@@ -109,11 +109,11 @@ def test_inflight_quota_is_recorded_in_plan_bytes():
 # ---- supported vs blocked policy -------------------------------------------
 
 def test_supported_gates_are_exactly_the_runnable_set():
-    assert placement.supported_gates() == ["single", "ep2", "ep2-skew", "ep4", "afd-1a1f", "afd-2a2f"]
+    assert placement.supported_gates() == ["single", "ep2", "ep2-skew", "ep4", "afd-1a1f", "afd-2a2f", "afd-1a3f"]
 
 
 def test_afd_gates_have_disjoint_mixer_and_expert_masks():
-    for gate in ("afd-1a1f", "afd-2a2f"):
+    for gate in ("afd-1a1f", "afd-2a2f", "afd-1a3f"):
         assert placement.blocker_for(gate) is None
         plan = placement.build_plan(gate)
         assert plan.mixer_group and plan.ep_group
