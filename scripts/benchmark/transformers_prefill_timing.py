@@ -64,16 +64,16 @@ def _sha256(path: Path) -> str:
 
 
 def _summarize(values):
-    if not values or any(float(value) <= 0.0 for value in values):
-        raise ValueError("repeat wall_seconds must be positive and non-empty")
-    ordered = sorted(float(value) for value in values)
-    position = (len(ordered) - 1) * 0.50
-    lower = math.floor(position)
+    values = [float(value) for value in values]
+    if not values or any(not math.isfinite(value) or value <= 0.0 for value in values):
+        raise ValueError("repeat wall_seconds must be finite, positive and non-empty")
+    median = statistics.median(values)
     return {
         "count": len(values),
         "mean_seconds": statistics.fmean(values),
-        "median_seconds": ordered[lower],
+        "median_seconds": median,
         "mean_ms": statistics.fmean(values) * 1000.0,
+        "median_ms": median * 1000.0,
         "min_ms": min(values) * 1000.0,
         "max_ms": max(values) * 1000.0,
     }

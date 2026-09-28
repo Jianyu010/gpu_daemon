@@ -109,7 +109,11 @@ static const size_t N_ROWS_BUFFER     = tapid::capacity::kMaxTokens;
 // EXPERT_DIM_0 was the wrong width here the moment TOKEN_COL_CAP stopped aliasing it
 // (data_substrate.cuh static_asserts the equality this restores).
 static const size_t BUFFER_SIZE       = sizeof(float) * N_ROWS_BUFFER * TOKEN_COL_CAP;
-static const size_t N_TOKEN_BUFFER    = 15;  // ring of input buffers; must be >= 2
+// Issue #187 TP2 K-scan: the terminal pool count must be >= the largest in-flight
+// quota a benchmark admits (K=16 requests). 15 admitted at most 15 concurrent
+// terminal pipelines, so the K=16 wave would stall on the 16th MoveIn until a
+// slot recycled. Bumped 15 -> 16 in the cap commit.
+static const size_t N_TOKEN_BUFFER    = 16;  // ring of input buffers; must be >= 2
 static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
 
 // --- Phase 3 runtime pipeline control ---
@@ -147,7 +151,9 @@ static const size_t N_WORK_SLABS          = MAX_BARRIER_FREE_DEPTH + 1;    // >=
 #endif
 // Compile-time capacity for the work-slab descriptor table (issue #187). Realized
 // work_slabs <= this; the tail of the table stays null and is never scanned.
-static const size_t MAX_WORK_SLABS_CAP    = 16;
+// Issue #187 TP2 K-scan: a quota-16 TP2 plan needs F*reserve_peak + MAX_COMBINE_WINDOWS
+// = 16*4 + 2 = 66 claimable work slabs (I1). Raised 16 -> 66 in the cap commit.
+static const size_t MAX_WORK_SLABS_CAP    = 66;
 // --- Phase 5a Step 4.5: cross-device reception rings (issues #30/#31) ---
 // Each device carves N_RECV_RING_DEPTH reception blocks PER SENDER device, appended
 // AFTER the locally claimable work slabs (dblock ids >= N_WORK_SLABS). They are scanned
@@ -166,7 +172,10 @@ static const size_t N_RECV_RING_DEPTH     = 4;                              // p
 #endif
 // Compile-time capacity for the per-sender reception ring (issue #187). Realized
 // recv_ring_depth <= this; ring cells beyond the active depth stay null.
-static const size_t MAX_RECV_RING_DEPTH_CAP = 8;
+// Issue #187 TP2 K-scan: I2 requires recv_ring_depth >= 2*quota = 32 for quota-16.
+// Raised 8 -> 32 in the cap commit. MAX_RECV_SLABS (= MAX_DEVICES * this) and
+// MAX_WORK_POOL_TOTAL derive from this cap and follow automatically.
+static const size_t MAX_RECV_RING_DEPTH_CAP = 32;
 // CAPACITY forms (issue #63): pointer/descriptor tables are laid out at these
 // extents. The ALLOCATED/ACTIVE counts are runtime-derived from the launch
 // device count AND the launch-time pools (issue #187):
