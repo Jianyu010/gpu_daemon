@@ -971,6 +971,10 @@ struct ExpertWeightTable {
     uint16_t          local_slot[MAX_LAYERS][MAX_EXPERTS_PER_LAYER + 1];
     ExpertWeightEntry entry[MAX_LOCAL_EXPERT_SLOTS];
 };
+static_assert(MAX_LOCAL_EXPERT_SLOTS < EXPERT_SLOT_UNBOUND,
+              "expert table capacity must fit uint16 local_slot without using sentinel");
+static_assert(sizeof(ExpertWeightEntry) == 24u,
+              "expert table entry ABI size changed; re-evaluate HBM and host copies");
 
 // Bound expert placement, one entry per (layer, expert) the loader wants to
 // place on a device. expert_id in [0, MAX_EXPERTS_PER_LAYER]; the value

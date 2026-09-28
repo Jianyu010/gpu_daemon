@@ -185,9 +185,10 @@ static const size_t MAX_LAYERS            = 64;
 static const size_t MAX_EXPERTS_PER_LAYER = 256;  // Qwen3.6: 256 routed experts per layer
 // C-EP1: per-(layer, expert) expert weight slots. local_slot[layer][expert] indexes
 // entry[]; the +1 slot (expert id == MAX_EXPERTS_PER_LAYER) is the shared expert.
-// 4096 slots covers a full single-device MoE placement (256 routed + shared) with
-// margin; a 4-way EP shard only ever needs ~64+1 slots per card.
-static const size_t MAX_LOCAL_EXPERT_SLOTS = 4096;
+// 8192 slots cover the 122B full48 two-way EP placement (48 * (128 routed
+// + shared) = 6192 slots per card) and AFD 2A+2F expert ranks (48 * 128 =
+// 6144). The uint16 local_slot index still has ample room below 0xFFFF.
+static const size_t MAX_LOCAL_EXPERT_SLOTS = 8192;
 // Direct-indexed DenseWeight descriptor table: one slot per (layer, role).
 // Step.layer_idx==0xFFFF already means "n/a", so V1 deliberately has no
 // model-global alias row. A real global consumer needs a distinct key type.

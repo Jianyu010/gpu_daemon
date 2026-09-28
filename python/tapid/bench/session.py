@@ -16,6 +16,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
+# Keep in sync with MAX_LOCAL_EXPERT_SLOTS in include/core/shared/config.cuh.
+# Reject oversized lists before allocating a ctypes array or scanning tensors.
+MAX_LOCAL_EXPERT_SLOTS = 8192
+
 from .abi import (
     Abi,
     DenseWeightSpecV2,
@@ -291,6 +295,11 @@ class Session:
             raise TapidError(f"bind_expert_weights logical_id out of range: {logical_id}")
         if not bindings:
             raise TapidError("bind_expert_weights needs at least one binding")
+        if len(bindings) > MAX_LOCAL_EXPERT_SLOTS:
+            raise TapidError(
+                f"bind_expert_weights count {len(bindings)} exceeds "
+                f"MAX_LOCAL_EXPERT_SLOTS {MAX_LOCAL_EXPERT_SLOTS}"
+            )
 
         specs = (ExpertWeightSpec * len(bindings))()
         keepalive = []
