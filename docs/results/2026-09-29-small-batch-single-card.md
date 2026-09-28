@@ -385,6 +385,30 @@ deterioration beyond spread → H5 NOT acceptable as is.** Hypothesis: the extra
 inlined into every staged body change code generation of the rows ≤ 4 path. Next: H5b (4 consumer warps
 for ≥ 8-row buckets, queued) and then keeping the ≥ 8-row bucket out of line.
 
+## Line 3 — SOP boundary
+
+### sb-issmark (hp-laptop) — where the boundary goes (VERIFIED, spot-checked)
+
+Branch `claude/sb-issuer-marks`, doc `docs/results/2026-09-29-sb-issuer-marks.md`, evidence
+`/data/ljy/sb-issmark/`. 20 `IssuerMark` trace checkpoints (profile build, +8% over production). I re-derived
+one block from the raw JSON (tile-plan loop: 15.78 µs vs the agent's 15.71 µs median over 129 SOPs).
+
+T=1 boundary `LastJobEnd(n) → FirstJobStart(n+1)` = **190 µs** median, 100% accounted:
+CleanupTail 31.8 + issuer source-wait 17.5 + **issuer serial 122.4** + pickup 4.2. The issuer's 122 µs is spread
+over many thread-0 blocks, none dominant: per-stage prototype stamps ≈ 38 µs per SOP (15.3 for stage 0,
+7–8 per further stage: `DecodeStageJob`, operand binding, `WorkerDescFor`, `ResolveWeight` per weight),
+tile-plan loop 15.7, `InitDynamicBatch` graph publish 15.2, reserved/slab/fanout bind 12.7, sink claim 12.2,
+scoreboard claim 8.9, SOP/tiling lookups 4.8. T=4 identical within 3%.
+
+### H6 (next) — precompute the successor's static plan while the issuer idles
+
+At K=1 the issuer sits in source-poll for the whole predecessor body (≈ 427 µs mean per SOP at T=1) while the
+successor's pc (`frontier.step.next_pc`), node kind, layer and row count are already known. Everything that
+does not depend on the successor's buffers — SOP/tiling lookup, stage extents + tile choice + runtime shape,
+worker descriptors, `ResolveWeight` results — can be computed then and cached in the issuer's shared memory
+keyed by (pc, rows, program epoch); the issue path uses the cache on a key hit and the current code on a miss.
+Prediction: ≥ 30 µs off each of 129 boundaries (≈ 4 ms per T=1 request); refuted if T=1 improves < 2 ms.
+
 ### hp-laptop jobs (planned; none dispatched before the H1 verdict)
 
 | job | branch / worktree | what | when |
@@ -421,3 +445,4 @@ for ≥ 8-row buckets, queued) and then keeping the ≥ 8-row bucket out of line
 | 2026-09-29 | probes v8/v9: per-SM stream ceiling scales with warps (256 thr ≈ 24 GB/s, 1024 thr ≈ 50) | stream_probe v8/v9 | `/data/ljy/sb/probe{7,8}/` |
 | 2026-09-29 | H5 rows ≤ 16: T=16 −6.7% but T=1 +2.7% (deterioration) | `claude/sb-thin-staged16` first commit | `/data/ljy/sb/h5/` |
 | 2026-09-29 | H5b (4 consumer warps for ≥ 8 rows) built + queued | H5b commit | `/data/ljy/sb/h5b/` |
+| 2026-09-29 | sb-issmark done: boundary 190 µs = cleanup 32 + wait 17.5 + issuer 122 + pickup 4 (spot-checked) | `b9a1b18` (claude/sb-issuer-marks) | `/data/ljy/sb-issmark/` |
