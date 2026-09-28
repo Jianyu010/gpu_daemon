@@ -66,8 +66,10 @@ def _dump_config(llm):
         info["model"] = mc.model
         info["dtype"] = str(mc.dtype)
         info["max_model_len"] = int(mc.max_model_len)
-        info["limit_mm_per_prompt"] = dict(getattr(mc, "limit_mm_per_prompt", {}))
-        info["seed"] = mc.seed
+        info["limit_mm_per_prompt"] = dict(
+            getattr(mc, "limit_mm_per_prompt", None) or {}
+        )
+        info["seed"] = getattr(mc, "seed", None)
         cc = vc.cache_config
         info["block_size"] = getattr(cc, "block_size", None)
         info["num_gpu_blocks"] = getattr(cc, "num_gpu_blocks", None)
@@ -75,14 +77,14 @@ def _dump_config(llm):
         comp = getattr(vc, "compilation_config", None)
         if comp is not None:
             info["cudagraph_capture_sizes"] = list(
-                getattr(comp, "cudagraph_capture_sizes", []) or []
+                getattr(comp, "cudagraph_capture_sizes", None) or []
             )
             info["cudagraph_capture_mode"] = str(
                 getattr(comp, "cudagraph_capture_mode", None)
             )
-        sched = vc.scheduler_config
+        sched = getattr(vc, "scheduler_config", None)
         info["max_num_seqs"] = getattr(sched, "max_num_seqs", None)
-        info["scheduler"] = type(sched).__name__
+        info["scheduler"] = type(sched).__name__ if sched is not None else None
     except Exception as exc:  # pragma: no cover - best effort metadata
         info["config_error"] = repr(exc)
     info["attention_backend"] = _guess_attention_backend(llm)
