@@ -185,6 +185,89 @@ __global__ void WsKernel(const float* x, const __nv_bfloat16* W, float* y,
     if (t < C) y[col0 + t] = acc;
 }
 
+// ---- v4: tight consumer (compile-time KB, float4 X, pointer-stepped W) ----
+template <int KB>
+__device__ __forceinline__ float ConsumeBlock(const unsigned char* base, int C, int t, float acc)
+{
+    const __nv_bfloat16* wp = (const __nv_bfloat16*)base + t;
+    const float4* xp = (const float4*)(base + (size_t)KB * C * 2);
+    #pragma unroll
+    for (int k4 = 0; k4 < KB / 4; k4++) {
+        const float4 xv = xp[k4];
+        acc += xv.x * __bfloat162float(wp[0]);
+        acc += xv.y * __bfloat162float(wp[C]);
+        acc += xv.z * __bfloat162float(wp[2 * C]);
+        acc += xv.w * __bfloat162float(wp[3 * C]);
+        wp += 4 * C;
+    }
+    return acc;
+}
+
+template <int S, int KB>
+__global__ void Ws2Kernel(const float* x, const __nv_bfloat16* W, float* y,
+                          int K, int N, int C, int cons_warps)
+{
+    extern __shared__ __align__(16) unsigned char smem[];
+    unsigned long long* full = (unsigned long long*)smem;
+    unsigned long long* empty = full + S;
+    unsigned char* ring = smem + 256;
+    const int col0 = blockIdx.x * C;
+    const int cpr = C / 8, wch = KB * cpr, xch = KB / 4;
+    const int slot = KB * C * 2 + KB * 4;
+    const int nb = K / KB;
+    const int t = threadIdx.x;
+    const int n_cons = cons_warps * 32;
+    const int n_prod = kThreads - n_cons;
+    if (t == 0) {
+        for (int s = 0; s < S; s++) { MbarInit(&full[s], n_prod); MbarInit(&empty[s], n_cons); }
+    }
+    __syncthreads();
+    float acc = 0.f;
+    if (t >= n_cons) {
+        const int p = t - n_cons;
+        for (int b = 0; b < nb; b++) {
+            const int s = b % S;
+            if (b >= S) MbarWait(&empty[s], ((b / S) - 1) & 1);
+            unsigned char* base = ring + (size_t)s * slot;
+            const size_t k0 = (size_t)b * KB;
+            for (int i = p; i < wch + xch; i += n_prod) {
+                if (i < wch) {
+                    const int k = i / cpr, c8 = (i % cpr) * 8;
+                    Cp16(base + ((size_t)k * C + c8) * 2, W + (k0 + k) * N + col0 + c8);
+                } else {
+                    const int k4 = (i - wch) * 4;
+                    Cp16(base + (size_t)KB * C * 2 + k4 * 4, x + k0 + k4);
+                }
+            }
+            MbarCpAsyncArrive(&full[s]);
+        }
+        asm volatile("cp.async.wait_all;\n");
+    } else {
+        for (int b = 0; b < nb; b++) {
+            const int s = b % S;
+            MbarWait(&full[s], (b / S) & 1);
+            if (t < C) acc = ConsumeBlock<KB>(ring + (size_t)s * slot, C, t, acc);
+            MbarArrive(&empty[s]);
+        }
+    }
+    __syncthreads();
+    if (t == 0) for (int s = 0; s < S; s++) { MbarInval(&full[s]); MbarInval(&empty[s]); }
+    if (t < C) y[col0 + t] = acc;
+}
+
+// Consumer alone: walk the same smem block nb times (no copies, no barriers) -> cycles/k floor.
+template <int KB>
+__global__ void ConsumeOnlyKernel(float* y, int K, int C)
+{
+    extern __shared__ __align__(16) unsigned char smem[];
+    const int t = threadIdx.x;
+    for (int i = t; i < (KB * C * 2 + KB * 4) / 4; i += kThreads) ((float*)smem)[i] = 1e-3f * (i & 7);
+    __syncthreads();
+    float acc = 0.f;
+    if (t < C) for (int b = 0; b < K / KB; b++) acc = ConsumeBlock<KB>(smem, C, t, acc);
+    if (t < C) y[blockIdx.x * C + t] = acc;
+}
+
 int main(int argc, char** argv)
 {
     int K = 17408, N = 5120, ctas = 1, reps = 20;
@@ -240,6 +323,30 @@ int main(int argc, char** argv)
                                     slot * S + 256));                                    \
             report(name, kb, timeit([&] { kern<<<grid, kThreads, slot * S + 256>>>(      \
                 x, W, y, K, N, C, kb, CW); }));                                          \
+        }
+#define WS2(S, KB, CW, name)                                                             \
+        {                                                                                \
+            const int slot = KB * C * 2 + KB * 4;                                        \
+            if ((size_t)slot * S + 256 <= 100 * 1024 && K % KB == 0 && C <= CW * 32) {  \
+                auto kern = Ws2Kernel<S, KB>;                                            \
+                CK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize,\
+                                        slot * S + 256));                                \
+                report(name, KB, timeit([&] { kern<<<grid, kThreads, slot * S + 256>>>(  \
+                    x, W, y, K, N, C, CW); }));                                          \
+            }                                                                            \
+        }
+#define CONLY(KB)                                                                        \
+        {                                                                                \
+            const int slot = KB * C * 2 + KB * 4;                                        \
+            auto kern = ConsumeOnlyKernel<KB>;                                           \
+            CK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, slot));\
+            report("consume_only", KB, timeit([&] { kern<<<grid, kThreads, slot>>>(y, K, C); }));\
+        }
+        if (C <= 128) {
+            CONLY(32); CONLY(64); CONLY(128);
+            WS2(4, 32, 4, "ws2s4"); WS2(4, 64, 4, "ws2s4"); WS2(3, 128, 4, "ws2s3");
+            WS2(8, 32, 4, "ws2s8"); WS2(6, 64, 4, "ws2s6"); WS2(4, 128, 4, "ws2s4");
+            WS2(8, 64, 4, "ws2s8");
         }
         WS(4, 2, "ws4c2"); WS(8, 2, "ws8c2"); WS(4, 4, "ws4c4"); WS(8, 4, "ws8c4");
         WS(8, 7, "ws8c7"); WS(16, 2, "ws16c2"); WS(16, 4, "ws16c4");
