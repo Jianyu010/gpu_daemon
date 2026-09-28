@@ -2066,6 +2066,58 @@ __device__ void Termination(
     __threadfence();
 }
 
+// ====================================================================
+// H6 — IssuePlanMemo (line 3, small-batch single-card).
+//
+// The JobIssuer's thread-0 serial work per SOP boundary is ~122 us at K=1, of
+// which three blocks are a pure function of the successor step's (pc, rows,
+// input cols, program version, weight-pool desc_epoch):
+//   * SopFor/SopTilingFor lookups (~4.8 us),
+//   * the per-stage tile-plan loop (~15.7 us), and
+//   * the per-stage DenseWeight ResolveWeight chain (~38 us total).
+//
+// `g_issue_plan_memo` memoizes those results, one entry per program pc. A warm
+// request that hits the entry copies the cached plan into the existing
+// __shared__ stage arrays and skips the recomputation; a miss runs the existing
+// code unchanged and commits the entry afterwards (key written last behind a
+// __threadfence, so a torn entry is never a hit). The key carries the program
+// version seqlock and the weight-pool desc_epoch, so set_program / weight
+// re-bind invalidate every entry. The memo is restricted to the single-card
+// program path (tp_degree==1, pp_stages==1) with no combine window; TP/PP and
+// EmitPerSequence firings never consult it. Compile it out with
+// -DTAPID_ISSUE_PLAN_MEMO=0.
+// ====================================================================
+#ifndef TAPID_ISSUE_PLAN_MEMO
+#define TAPID_ISSUE_PLAN_MEMO 1
+#endif
+
+#if TAPID_ISSUE_PLAN_MEMO
+struct IssuePlanMemoStage {
+    uint32_t rows;
+    uint32_t cols;
+    uint32_t inner_dim;
+    tapid::TileChoice tile_choice;
+    tapid::RuntimeStageShape runtime_shape;
+    uint32_t primary_weight_stride;      // j.weight_stride for a DenseWeight stage
+    uint64_t wt_offset[MAX_JOB_WEIGHTS]; // pool.base-relative byte offsets
+    uint8_t  wt_dtype[MAX_JOB_WEIGHTS];  // DType codes
+    uint8_t  wt_resolved;                // 1 = DenseWeight resolution cached here
+};
+
+struct IssuePlanMemoEntry {
+    uint32_t key_pc;
+    uint32_t key_grid_rows;
+    uint32_t key_input_cols;
+    uint32_t key_program_version;   // even seqlock snapshot of d_config.program->version
+    uint32_t key_desc_epoch;        // d_config.weight_pool->desc_epoch
+    uint32_t valid;                 // written LAST, after __threadfence
+    uint32_t n_jobs_total;
+    IssuePlanMemoStage stage[MAX_PIPELINE_STAGES];
+};
+
+__device__ IssuePlanMemoEntry g_issue_plan_memo[MAX_PROGRAM_STEPS];
+#endif
+
 __device__ void JobIssuer()
 {
     const ThreadLayout t = LinearThreadLayout();
@@ -2087,6 +2139,11 @@ __device__ void JobIssuer()
     __shared__ PipelineSnapshot pipeline_snapshot;
     __shared__ PipelineFrontier frontier;
     __shared__ uint32_t pc_out;
+#if TAPID_ISSUE_PLAN_MEMO
+    __shared__ bool memo_hit;                 // this issue reuses a cached plan
+    __shared__ bool memo_eligible;            // single-card, non-window program step
+    __shared__ IssuePlanMemoEntry memo_entry; // hit: cache copy; miss: staging
+#endif
     // Step 3: SOP-selected issue state for the parallel stamp loop.
     __shared__ DataBlock* gather_inputs[MAX_GATHER_INPUTS];
     __shared__ uint32_t   gather_n_inputs;
@@ -2311,6 +2368,58 @@ __device__ void JobIssuer()
                 // mismatch), stop.
                 const SOP* sop = nullptr;
                 SopTilingLookup sop_tiling_lookup{};
+#if TAPID_ISSUE_PLAN_MEMO
+                // ---- H6 memo probe (thread 0). The memo applies only to the
+                // single-card program path (tp_degree==1, pp_stages<=1): a TP/PP
+                // firing or a combine-window SOP falls through to a normal miss. ----
+                memo_hit = false;
+                memo_eligible = false;
+                if (frontier.program_path && this_buffer_in != nullptr) {
+                    const tapid::ps::ParallelPlan plan =
+                        tapid::ps::LoadPlan(&tapid::ps::g_plan_installed);
+                    const uint32_t pc = this_buffer_in->pc;
+                    if (pc < (uint32_t)MAX_PROGRAM_STEPS &&
+                        plan.tp_degree <= 1u && plan.pp_stages <= 1u) {
+                        memo_eligible = true;
+                        const IssuePlanMemoEntry& e = g_issue_plan_memo[pc];
+                        const uint32_t ver = d_config.program != nullptr
+                            ? d_config.program->version.load(cuda::memory_order_acquire) : 0u;
+                        const uint32_t epoch = d_config.weight_pool != nullptr
+                            ? d_config.weight_pool->desc_epoch : 0u;
+                        // valid==1 is published after __threadfence on the miss
+                        // path, so it only observes a complete entry.
+                        const uint32_t v = e.valid;
+                        __threadfence();
+                        if (v == 1u &&
+                            e.key_pc == pc &&
+                            e.key_grid_rows == this_buffer_in->token_row_n &&
+                            e.key_input_cols == this_buffer_in->token_col_n &&
+                            e.key_program_version == ver &&
+                            e.key_desc_epoch == epoch) {
+                            memo_hit = true;
+                        }
+                    }
+                }
+                if (memo_hit) {
+                    // HIT: skip the SOP resolution + validation. The registry is
+                    // static per binary and this (pc, rows, cols, version, epoch)
+                    // already validated on the miss that populated the entry, so
+                    // only the SOP pointer is re-derived for the downstream code.
+                    memo_entry = g_issue_plan_memo[this_buffer_in->pc];
+                    SopLookup lk = SopFor(frontier.step.node_kind);
+                    sop = lk.sop;
+                    sop_fanout = sop->fanout;
+                    sop_weight_src = sop->weight_src;
+                    if (sop == nullptr || sop->has_combine != 0u) {
+                        // Defensive: a combine-window SOP must never take the memo
+                        // path (its emit grid_rows are per-request). Cannot occur
+                        // for a written entry, but re-run the normal path just in case.
+                        memo_hit = false;
+                        memo_eligible = false;
+                    }
+                }
+                if (!memo_hit) {
+#endif
                 if (frontier.program_path) {
                     SopLookup lk = SopFor(frontier.step.node_kind);
                     if (!lk.available) {
@@ -2365,6 +2474,14 @@ __device__ void JobIssuer()
                     __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                     b_exit = true;
                 }
+#if TAPID_ISSUE_PLAN_MEMO
+                }
+                // Combine-window SOPs (EmitPerSequence) are never memoized: their
+                // emit grid_rows are per-request.
+                if (!b_exit && memo_eligible && sop != nullptr && sop->has_combine != 0u) {
+                    memo_eligible = false;
+                }
+#endif
 
                 if (!b_exit && frontier.program_path && sop != nullptr &&
                     sop->fetch == FetchRule::GatherByKeyWindow) {
@@ -2671,6 +2788,23 @@ __device__ void JobIssuer()
                                    ? (frontier.program_path ? this_buffer_in->pc : 0u)
                                    : INVALID_PC;
                     bool tile_plan_ok = true;
+#if TAPID_ISSUE_PLAN_MEMO
+                    if (memo_hit) {
+                        // HIT: restore the cached per-stage plan into the existing
+                        // __shared__ arrays. A hit reproduces the miss's values
+                        // bit-for-bit (captured from this exact code on the miss).
+                        n_jobs_total = memo_entry.n_jobs_total;
+                        for (uint32_t s = 0; s < n_pipeline_stages; s++) {
+                            const IssuePlanMemoStage& ms = memo_entry.stage[s];
+                            stage_rows_logical[s] = ms.rows;
+                            stage_cols_logical[s] = ms.cols;
+                            stage_inner_dim[s] = ms.inner_dim;
+                            stage_tile_choice[s] = ms.tile_choice;
+                            stage_runtime_shape[s] = ms.runtime_shape;
+                            stage_n_tiles[s] = ms.runtime_shape.total_jobs;
+                        }
+                    } else {
+#endif
                     for (uint32_t s = 0; s < n_pipeline_stages; s++) {
                         const uint32_t stage_input_rows =
                             (s == 0u) ? grid_rows : stage_rows_logical[s - 1u];
@@ -2742,6 +2876,26 @@ __device__ void JobIssuer()
                         stage_n_tiles[s] = runtime_shape.total_jobs;
                         n_jobs_total += stage_n_tiles[s];
                     }
+#if TAPID_ISSUE_PLAN_MEMO
+                    // Stage the plan for the post-issue commit (miss path only).
+                    // Weights are staged later, in the prototype stamp loop.
+                    if (tile_plan_ok && memo_eligible) {
+                        memo_entry.n_jobs_total = n_jobs_total;
+                        for (uint32_t s = 0; s < n_pipeline_stages; s++) {
+                            IssuePlanMemoStage& ms = memo_entry.stage[s];
+                            ms.rows = stage_rows_logical[s];
+                            ms.cols = stage_cols_logical[s];
+                            ms.inner_dim = stage_inner_dim[s];
+                            ms.tile_choice = stage_tile_choice[s];
+                            ms.runtime_shape = stage_runtime_shape[s];
+                            ms.primary_weight_stride = 0u;
+                            ms.wt_resolved = 0u;
+                            ms.wt_offset[0] = ms.wt_offset[1] = ms.wt_offset[2] = 0u;
+                            ms.wt_dtype[0] = ms.wt_dtype[1] = ms.wt_dtype[2] = 0u;
+                        }
+                    }
+                    }
+#endif
 #ifdef TAPID_TEST_CORE_PROFILE
                     if (CoreProfileCaptureActive(core_profile) &&
                         profile_plan_start_ns != 0u) {
@@ -3324,6 +3478,20 @@ __device__ void JobIssuer()
                                    d_config.self_device_id, (uint32_t)j.func_type);
 	                            failed = 1;
 	                        } else {
+#if TAPID_ISSUE_PLAN_MEMO
+	                            IssuePlanMemoStage& ms = memo_entry.stage[stage];
+	                            if (memo_hit && ms.wt_resolved != 0u) {
+	                                // HIT: restore the resolved dense weights from the
+	                                // cached entry — bit-for-bit the miss's results.
+	                                const WeightPool pool = *d_config.weight_pool;
+	                                for (uint32_t wi = 0u; wi < needed_weights; wi++) {
+	                                    j.wt[wi] = reinterpret_cast<const char*>(pool.base) +
+	                                        ms.wt_offset[wi];
+	                                    j.wt_dtype[wi] = (DType)ms.wt_dtype[wi];
+	                                }
+	                                j.weight_stride = ms.primary_weight_stride;
+	                            } else {
+#endif
 	                            const StageDirective& sd = pipeline_snapshot.stages[stage];
 	                            const WeightPool pool = *d_config.weight_pool;
 	                            uint32_t primary_weight_stride = 0u;
@@ -3386,10 +3554,25 @@ __device__ void JobIssuer()
 	                                j.wt[wi] = reinterpret_cast<const char*>(pool.base) +
 	                                            td.offset_bytes;
 	                                j.wt_dtype[wi] = td.dtype;
+#if TAPID_ISSUE_PLAN_MEMO
+	                                if (memo_eligible && !memo_hit) {
+	                                    ms.wt_offset[wi] = td.offset_bytes;
+	                                    ms.wt_dtype[wi] = (uint8_t)td.dtype;
+	                                }
+#endif
 	                            }
 	                            if (!failed) {
 	                                j.weight_stride = primary_weight_stride;
+#if TAPID_ISSUE_PLAN_MEMO
+	                                if (memo_eligible && !memo_hit) {
+	                                    ms.wt_resolved = 1u;
+	                                    ms.primary_weight_stride = primary_weight_stride;
+	                                }
+#endif
 	                            }
+#if TAPID_ISSUE_PLAN_MEMO
+	                            }
+#endif
 	                        }
 	                    } else if (needed_weights > 0u &&
 	                               sop_weight_src != WeightSource::None) {
@@ -3556,6 +3739,30 @@ __device__ void JobIssuer()
                         this_buffer_out != nullptr ? this_buffer_out->pc : INVALID_PC,
                         (uint32_t)this_buffer_in->request_id, 0u,
                         0xFFFFFFFFu, 0xFFFFFFFFu);
+#if TAPID_ISSUE_PLAN_MEMO
+            // H6: commit the staged plan on a successful, memo-eligible miss.
+            // Values first, then the key, then valid==1 behind __threadfence, so
+            // a reader that observes valid==1 has already observed a complete entry.
+            if (memo_eligible && !memo_hit) {
+                const uint32_t pc = this_buffer_in->pc;
+                if (pc < (uint32_t)MAX_PROGRAM_STEPS) {
+                    IssuePlanMemoEntry& e = g_issue_plan_memo[pc];
+                    e.n_jobs_total = memo_entry.n_jobs_total;
+                    for (uint32_t s = 0; s < (uint32_t)MAX_PIPELINE_STAGES; s++) {
+                        e.stage[s] = memo_entry.stage[s];
+                    }
+                    e.key_pc = pc;
+                    e.key_grid_rows = this_buffer_in->token_row_n;
+                    e.key_input_cols = this_buffer_in->token_col_n;
+                    e.key_program_version = d_config.program != nullptr
+                        ? d_config.program->version.load(cuda::memory_order_acquire) : 0u;
+                    e.key_desc_epoch = d_config.weight_pool != nullptr
+                        ? d_config.weight_pool->desc_epoch : 0u;
+                    __threadfence();
+                    e.valid = 1u;
+                }
+            }
+#endif
         }
     }
 
