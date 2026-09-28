@@ -20,6 +20,10 @@
     printf("cuda %s:%d %s\n", __FILE__, __LINE__, cudaGetErrorString(e)); exit(1); } } while (0)
 
 constexpr int kThreads = 256;
+#ifndef TMA_BUILT
+#define TMA_BUILT 0   // pass -DTMA_BUILT=1 with -arch=sm_90
+#endif
+constexpr bool tma_built = TMA_BUILT;
 
 __global__ void ThinKernel(const float* x, const __nv_bfloat16* W, float* y,
                            int K, int N, int C)
@@ -268,6 +272,73 @@ __global__ void ConsumeOnlyKernel(float* y, int K, int C)
     if (t < C) y[blockIdx.x * C + t] = acc;
 }
 
+// ---- v5: TMA bulk copies (sm_90): one producer warp, per-row cp.async.bulk + complete_tx ----
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+#define HAS_TMA 1
+#endif
+__device__ __forceinline__ void MbarExpectTx(unsigned long long* b, unsigned bytes)
+{
+#ifdef HAS_TMA
+    asm volatile("{ .reg .b64 st; mbarrier.arrive.expect_tx.shared::cta.b64 st, [%0], %1; }\n"
+                 :: "r"(SmemAddr(b)), "r"(bytes) : "memory");
+#endif
+}
+__device__ __forceinline__ void BulkG2S(void* dst, const void* src, unsigned bytes, unsigned long long* b)
+{
+#ifdef HAS_TMA
+    asm volatile("cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];\n"
+                 :: "r"(SmemAddr(dst)), "l"(src), "r"(bytes), "r"(SmemAddr(b)) : "memory");
+#endif
+}
+
+template <int S, int KB>
+__global__ void TmaKernel(const float* x, const __nv_bfloat16* W, float* y,
+                          int K, int N, int C, int cons_warps)
+{
+    extern __shared__ __align__(128) unsigned char smem[];
+    unsigned long long* full = (unsigned long long*)smem;
+    unsigned long long* empty = full + S;
+    unsigned char* ring = smem + 256;
+    const int col0 = blockIdx.x * C;
+    const int slot = KB * C * 2 + KB * 4;
+    const int nb = K / KB;
+    const int t = threadIdx.x;
+    const int n_cons = cons_warps * 32;
+    const int prod_warp = kThreads / 32 - 1;
+    if (t == 0) {
+        for (int s = 0; s < S; s++) { MbarInit(&full[s], 1); MbarInit(&empty[s], n_cons); }
+#ifdef HAS_TMA
+        asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
+#endif
+    }
+    __syncthreads();
+    float acc = 0.f;
+    if (t / 32 == prod_warp) {
+        const int lane = t & 31;
+        for (int b = 0; b < nb; b++) {
+            const int s = b % S;
+            if (b >= S) MbarWait(&empty[s], ((b / S) - 1) & 1);
+            unsigned char* base = ring + (size_t)s * slot;
+            const size_t k0 = (size_t)b * KB;
+            if (lane == 0) MbarExpectTx(&full[s], (unsigned)slot);
+            __syncwarp();
+            for (int k = lane; k < KB; k += 32)
+                BulkG2S(base + (size_t)k * C * 2, W + (k0 + k) * N + col0, C * 2, &full[s]);
+            if (lane == 0) BulkG2S(base + (size_t)KB * C * 2, x + k0, KB * 4, &full[s]);
+        }
+    } else if (t < n_cons) {
+        for (int b = 0; b < nb; b++) {
+            const int s = b % S;
+            MbarWait(&full[s], (b / S) & 1);
+            if (t < C) acc = ConsumeBlock<KB>(ring + (size_t)s * slot, C, t, acc);
+            MbarArrive(&empty[s]);
+        }
+    }
+    __syncthreads();
+    if (t == 0) for (int s = 0; s < S; s++) { MbarInval(&full[s]); MbarInval(&empty[s]); }
+    if (t < C) y[col0 + t] = acc;
+}
+
 int main(int argc, char** argv)
 {
     int K = 17408, N = 5120, ctas = 1, reps = 20;
@@ -294,6 +365,8 @@ int main(int argc, char** argv)
         }
         std::sort(v.begin(), v.end()); return v[v.size() / 2];
     };
+    int dev; CK(cudaGetDevice(&dev)); cudaDeviceProp prop; CK(cudaGetDeviceProperties(&prop, dev));
+    const bool tma = prop.major >= 9 && tma_built;
     printf("K=%d N=%d ctas=%d\n%-14s %5s %5s %10s %12s %12s\n", K, N, ctas, "mode", "C", "kb",
            "us", "GB/s/CTA", "GB/s total");
     for (int C : Cs) {
@@ -341,6 +414,22 @@ int main(int argc, char** argv)
             auto kern = ConsumeOnlyKernel<KB>;                                           \
             CK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, slot));\
             report("consume_only", KB, timeit([&] { kern<<<grid, kThreads, slot>>>(y, K, C); }));\
+        }
+#define TMA(S, KB, CW, name)                                                             \
+        {                                                                                \
+            const int slot = KB * C * 2 + KB * 4;                                        \
+            if (tma && (size_t)slot * S + 256 <= 100 * 1024 && K % KB == 0 && C <= CW * 32) {\
+                auto kern = TmaKernel<S, KB>;                                            \
+                CK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize,\
+                                        slot * S + 256));                                \
+                report(name, KB, timeit([&] { kern<<<grid, kThreads, slot * S + 256>>>(  \
+                    x, W, y, K, N, C, CW); }));                                          \
+            }                                                                            \
+        }
+        if (C <= 128) {
+            TMA(4, 32, 4, "tma_s4"); TMA(8, 32, 4, "tma_s8"); TMA(4, 64, 4, "tma_s4");
+            TMA(8, 64, 4, "tma_s8"); TMA(3, 128, 4, "tma_s3"); TMA(16, 32, 4, "tma_s16");
+            TMA(6, 64, 4, "tma_s6");
         }
         if (C <= 128) {
             CONLY(32); CONLY(64); CONLY(128);
