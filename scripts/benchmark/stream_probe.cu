@@ -468,6 +468,61 @@ __global__ void Tma2dKernel(const __grid_constant__ CUtensorMap tmap, const floa
     if (t < C) y[col0 + t] = acc;
 }
 
+// ---- v8: copy-only ring / plain LDG.128 stream with a runtime CTA size (per-SM ceiling vs warps) ----
+template <int S>
+__global__ void RingNcNt(const float* x, const __nv_bfloat16* W, float* y, int K, int N, int C, int kb)
+{
+    extern __shared__ __align__(16) unsigned char smem[];
+    const int nt = blockDim.x, t = threadIdx.x;
+    const int col0 = blockIdx.x * C;
+    const int cpr = C / 8, wch = kb * cpr;
+    const int slot = kb * C * 2;
+    const int nb = K / kb;
+    for (int s = 0; s < S - 1; s++) {
+        if (s < nb) for (int i = t; i < wch; i += nt) {
+            const int k = i / cpr, c8 = (i % cpr) * 8;
+            Cp16(smem + (size_t)(s % S) * slot + ((size_t)k * C + c8) * 2, W + ((size_t)s * kb + k) * N + col0 + c8);
+        }
+        asm volatile("cp.async.commit_group;\n");
+    }
+    for (int b = 0; b < nb; b++) {
+        asm volatile("cp.async.wait_group %0;\n" :: "n"(S - 2));
+        __syncthreads();
+        const int bb = b + S - 1;
+        if (bb < nb) for (int i = t; i < wch; i += nt) {
+            const int k = i / cpr, c8 = (i % cpr) * 8;
+            Cp16(smem + (size_t)(bb % S) * slot + ((size_t)k * C + c8) * 2, W + ((size_t)bb * kb + k) * N + col0 + c8);
+        }
+        asm volatile("cp.async.commit_group;\n");
+    }
+    asm volatile("cp.async.wait_all;\n");
+    if (t == 0) y[blockIdx.x] = (float)smem[0];
+}
+
+__global__ void Ldg128Nt(const __nv_bfloat16* W, float* y, int K, int N, int C, int unroll_rows)
+{
+    // Each thread loads 16-B chunks of the [K x C] slab, 4 independent loads in flight per iteration.
+    const int nt = blockDim.x, t = threadIdx.x;
+    const int col0 = blockIdx.x * C;
+    const int cpr = C / 8;
+    const long total = (long)K * cpr;
+    float acc = 0.f;
+    for (long i = t; i < total; i += 4L * nt) {
+        uint4 v[4];
+        #pragma unroll
+        for (int u = 0; u < 4; u++) {
+            const long j = i + (long)u * nt;
+            if (j < total) {
+                const long k = j / cpr; const int c8 = (int)(j % cpr) * 8;
+                v[u] = *reinterpret_cast<const uint4*>(W + k * N + col0 + c8);
+            } else v[u] = make_uint4(0, 0, 0, 0);
+        }
+        #pragma unroll
+        for (int u = 0; u < 4; u++) acc += __uint_as_float(v[u].x ^ v[u].y ^ v[u].z ^ v[u].w);
+    }
+    if (acc == 12345.f) y[blockIdx.x] = acc;
+}
+
 int main(int argc, char** argv)
 {
     int K = 17408, N = 5120, ctas = 1, reps = 20;
@@ -498,6 +553,22 @@ int main(int argc, char** argv)
     const bool tma = prop.major >= 9 && tma_built;
     printf("K=%d N=%d ctas=%d\n%-14s %5s %5s %10s %12s %12s\n", K, N, ctas, "mode", "C", "kb",
            "us", "GB/s/CTA", "GB/s total");
+    if (getenv("PROBE_THREADS")) {
+        for (int C : {48, 128, 256}) {
+            const int grid = std::min(ctas, N / C);
+            const double bytes = (double)K * C * 2;
+            for (int nt : {256, 512, 1024}) {
+                auto kern = RingNcNt<8>;
+                const int kb = 32, sm = kb * C * 2 * 8;
+                CK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
+                float us = timeit([&] { kern<<<grid, nt, sm>>>(x, W, y, K, N, C, kb); });
+                printf("ringnc_t%-5d  %5d %5d %10.1f %12.2f %12.1f\n", nt, C, kb, us, bytes / us / 1e3, bytes * grid / us / 1e3);
+                us = timeit([&] { Ldg128Nt<<<grid, nt>>>(W, y, K, N, C, 4); });
+                printf("ldg128_t%-5d  %5d %5d %10.1f %12.2f %12.1f\n", nt, C, 0, us, bytes / us / 1e3, bytes * grid / us / 1e3);
+            }
+        }
+        return 0;
+    }
     for (int C : Cs) {
         const int grid = std::min(ctas, N / C);
         const double bytes = (double)K * C * 2;
