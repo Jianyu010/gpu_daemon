@@ -106,3 +106,27 @@ def test_k2_rejects_numerically_correct_but_serialized_execution():
     s.read_trace = serialized
     result = multi._run_k2_cohort(s,{'embed_out':golden,'final_norm_out':golden},4,args())
     assert not result['passed'] and not result['device_overlap_observed']
+
+
+def test_redeploy_checks_every_requested_length_in_same_session(monkeypatch):
+    refs = {n: {"embed_out": torch.full((n, 3072), float(n)),
+                "final_norm_out": torch.full((n, 3072), float(n))}
+            for n in (4, 32)}
+
+    class LengthProbe(SessionProbe):
+        def fetch(self, rid, capacity, **kwargs):
+            rows = self.pending.pop(rid)
+            golden = refs[rows]["final_norm_out"]
+            assert capacity == golden.numel()
+            return golden.flatten().tolist(), rows, 3072
+
+    s = LengthProbe(refs[4]["final_norm_out"])
+    gates = []
+    monkeypatch.setattr(multi, "_load_one", lambda session, gate, *a, **k: gates.append(gate))
+    result = multi.run_mode(s, "redeploy", {}, [0, 1], refs, [4, 32], args())
+    assert gates == ["single", "ep2", "afd-1a1f"]
+    assert list(result) == [f"step{step}_{gate}_{n}"
+                            for step, gate in enumerate(gates) for n in (4, 32)]
+    assert all(row["passed"] and row["mismatched_elements"] == 0
+               for row in result.values())
+    assert len(s.ids) == 24 and len(set(s.ids)) == 24

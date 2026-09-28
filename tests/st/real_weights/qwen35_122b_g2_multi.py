@@ -385,9 +385,9 @@ def run_mode(session, mode, raw, gpu_ids, references, token_lengths, args) -> di
     elif mode == "redeploy":
         for step, (gate, quota) in enumerate(placement.REDEPLOY_SEQUENCE):
             _load_one(session, gate, raw, gpu_ids, args, inflight_quota=quota)
-            length = token_lengths[0]
-            results[f"step{step}_{gate}"] = _run_length(
-                session, references[length], length, length, args, gate)
+            for length in token_lengths:
+                results[f"step{step}_{gate}_{length}"] = _run_length(
+                    session, references[length], length, length, args, gate)
     else:
         raise ValueError(f"mode {mode!r} has no run branch")
     if not results:
