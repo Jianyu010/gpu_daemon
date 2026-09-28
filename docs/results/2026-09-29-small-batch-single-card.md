@@ -36,18 +36,25 @@ Run: `/data/ljy/sb/run_base.sh` (1 GPU, `gpu run`), evidence `/data/ljy/sb/base/
 Two dev processes (A saves the references, B checks bit-identity against A) = between-process
 spread.
 
-_PENDING — queued on gpu_node 2026-09-29 01:05 (queue position 4 behind three 4-GPU jobs)._
+Ran 2026-09-29 01:08–01:19 on one L20X (GPU 5 of the shared box), loadavg 18–301 during the
+run (another user's burst hit dev-A's K=4 phase). Every one of the 2×(5 warmup + 25 K=1 + 48 K=4)
+outputs is finite and bit-identical to the saved dev-A reference; rel_rms relative delta vs the
+strict HF-golden values = 0.0 at 4/32/64/1024.
 
 | K=1 latency (ms) | T=1 | T=4 | T=16 | T=64 | T=1024 |
 |---|---:|---:|---:|---:|---:|
-| dev-A median (spread) | | | | | |
-| dev-B median (spread) | | | | | |
+| dev-A median (min–max spread, n=5) | 84.70 (1.5%) | 100.92 (1.1%) | 203.97 (0.6%) | 572.75 (0.6%) | 2935.0 (0.8%) |
+| dev-B median (spread, n=5) | 84.93 (0.5%) | 101.32 (1.0%) | 203.30 (0.8%) | 573.23 (1.9%) | 2955.2 (1.1%) |
 | 2026-09-28 reference (tp_k1_profile, 7 reps) | 83.5 | 100.2 | 202.2 | 572.0 | — |
 
 | K=4 throughput (tok/s) | T=4 | T=32 | T=64 | T=1024 |
 |---|---:|---:|---:|---:|
-| dev-A median (spread) | | | | |
-| dev-B median (spread) | | | | |
+| dev-A median (spread, n=3) | 72.70 (12.8%) | 147.86 (1.7%) | 137.14 (2.1%) | 398.85 (7.1%) |
+| dev-B median (spread, n=3) | 74.19 (0.3%) | 147.84 (0.3%) | 137.48 (0.4%) | 409.38 (2.0%) |
+
+Between-process agreement is within ~1% (K=1) and ~2.6% (K=4 at 1024, where dev-A's waves ran
+under loadavg 97–301). The K=4 T=4 wave is only ~0.22 s, so single waves are noise-prone; A/B runs
+use 5 K=4 repeats. The 2026-09-28 K=1 numbers and the README K=4 numbers are reproduced.
 | README d77242d (K=4, WORK_SLABS=16 build) | 74.8 | 151.3 | 139.0 | 405.9 |
 
 Gates on the dev base: full 4-GPU `run_gates.sh` on the #194 merge tree (content-identical to
@@ -111,7 +118,40 @@ Measurement (op_body_bench, production bodies, same run as the baseline):
 - P3 (weights dominate at small T): 4x256 ≈ 1x256 within ~15%, explaining T=1 → T=4 being
   nearly flat (83.5 → 100.2 ms).
 
-If H1 holds, H2 (next, not before the H1 verdict) is a k-order-preserving thin body that stages
+#### H1 verdict — VERIFIED (P1, P2), P3 REFUTED
+
+`op_body_bench` on the dev build, production bodies, median of 3 rounds, µs per job
+(`/data/ljy/sb/base/obb-ctas{1,20,68,120}.log`, loadavg 18–21):
+
+| op / shape | 1 CTA | 20 CTAs | 68 CTAs | 120 CTAs |
+|---|---:|---:|---:|---:|
+| gate_up 1×256 | 180.4 | 187.6 | 211.7 | 211.8 |
+| gate_up 1×128 | 184.8 | 189.8 | 204.6 | 224.5 |
+| gate_up 1×64 | 188.6 | 190.3 | 205.8 | 217.2 |
+| gate_up 4×256 | 313.7 | 319.4 | 328.8 | 329.2 |
+| down_accum 1×256 | 351.2 | 352.6 | 351.7 | 352.3 |
+| down_accum 1×128 | 363.0 | 363.3 | 371.1 | 371.2 |
+| down_accum 1×64 | 378.0 | 376.8 | 389.4 | 393.7 |
+| down_accum 4×256 | 748.3 | 737.9 | 737.1 | 737.5 |
+
+- **P1 verified:** a job costs the same alone as with 20 others (down 351 vs 353 µs); even 80
+  concurrent narrow `down` jobs cost only +4%. gate_up rises 17% at 68 CTAs (1.7 TB/s device-wide),
+  the first sign of device-side contention. HBM is not what limits a T=1 stage.
+- **P2 verified, and sharper than stated:** per-job time does not depend on column width
+  (down 351 / 363 / 378 µs at 256 / 128 / 64 cols). A job's time is set by the length of each
+  thread's sequential K chain (down K=17408 → ~20 ns per k-step; gate_up K=5120 with two weights →
+  ~35 ns per k-step), i.e. per-THREAD load latency with U=64 loads in flight. Narrowing columns
+  just idles threads, so re-tiling alone cannot help.
+- **P3 refuted:** a 4-row job is 1.7× (gate_up) / 2.1× (down) a 1-row job, not ≈1×. The rows≤4
+  slot uses load depth U=32 instead of 64, halving the per-thread stream. This is why
+  T=1 → T=4 costs +17 ms, not ≈0.
+
+Consequence: to fill the device while keeping each output's k-order (bit-identity), bytes in
+flight must be decoupled from the per-thread register chain — all threads of a CTA stage weight
+rows into shared memory with 16-B `cp.async`, and each (row, col) consumer walks K from smem in
+the unchanged order. Then narrow column tiles (N / 120 workers) put every worker to use.
+
+H2 (next, opened after this verdict) is a k-order-preserving thin body that stages
 W tiles into shared memory with `cp.async` (bytes in flight bounded by smem, not registers),
 measured first in op_body_bench for per-CTA GB/s and bit-identity against the current body,
 then a tiling that splits columns to ~120 jobs per stage.
@@ -130,4 +170,5 @@ then a tiling that splits columns to ~120 jobs per stage.
 | 2026-09-29 | branch from dev `b8c63f0`; cherry-pick `tp_k1_profile.py` / `tp_k1_decompose.py` / `tp_boundary_phases.py` (scripts only) | `f598cf0` `e15e7d0` `0cf0756` | — |
 | 2026-09-29 | `sb_bench.py` acceptance harness | `ede6bdc` | — |
 | 2026-09-29 | dev build (prod + profile pyshim + op_body_bench) on gpu_node | — | `/data/ljy/sb/build-base.log` (0 errors) |
-| 2026-09-29 | plan + H1 from existing T=1 profile; baseline + H1 sweep queued | this commit | `/data/ljy/sb/run_base.sh`, `run_base.gpu.log` |
+| 2026-09-29 | plan + H1 from existing T=1 profile; baseline + H1 sweep queued | `a1072a7` | `/data/ljy/sb/run_base.sh`, `run_base.gpu.log` |
+| 2026-09-29 | dev baseline measured (2 processes, all bit-identical) + H1 verdict VERIFIED (P1/P2), P3 refuted | this commit | `/data/ljy/sb/base/dev-{A,B}.{json,log}`, `obb-ctas*.log` |
