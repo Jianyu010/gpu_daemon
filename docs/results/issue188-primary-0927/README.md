@@ -181,9 +181,17 @@ same-process result, not full48 EP2 or full48 AFD acceptance.
 
 ## Full48 AFD capacity preflight
 
-The 8192-slot expert-table change and full48 AFD 2A+2F runner are preparatory;
-the capacity change passed the Python suite but has not yet had a forced C++
-rebuild or GPU acceptance. A primary four-GPU queued HBM probe used the prior
+The 8192-slot expert-table change and full48 AFD 2A+2F runner are preparatory.
+I force-built the capacity patch from source commit `adbade60334db05698c58c23b21643d73bebb31c`
+with CUDA 13.0 and `make -B -j4 tapid-pyshim MODEL=qwen3_5_122b_moe ARCH=sm_89`;
+the build exited 0 and produced library SHA-256
+`16ad2fd96ce4470dd2583b9d644dbe04fb1294231a4f57c0a6709848a264e023`
+(`cap-build-0929.log`). The five EP-specific CPU test modules passed 59/59
+with GPUs hidden. The broad Python run reported 301 pass and two failures:
+those two `test_bench_abi.py` cases expect Qwen27 example operators absent
+from this Qwen3.5-specific build. They are not counted as passes. The capacity
+change still lacks a GPU binding/acceptance check. A primary four-GPU queued
+HBM probe used the prior
 numerical library (`67c53ba2…`), launched a nine-slab session, and retained
 one expert rank's 128 routed experts per layer. It deliberately did not bind
 the expert table or install a program, so the old 4096-slot limit did not
