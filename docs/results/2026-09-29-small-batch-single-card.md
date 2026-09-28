@@ -156,6 +156,40 @@ W tiles into shared memory with `cp.async` (bytes in flight bounded by smem, not
 measured first in op_body_bench for per-CTA GB/s and bit-identity against the current body,
 then a tiling that splits columns to ~120 jobs per stage.
 
+### H2 — staged thin GEMM (k-order-preserving cp.async ring) + all-worker tiling
+
+Branch `claude/sb-thin-staged`. `ThinStagedGemm<NW>` in `models/workerop/common/thin_gemm.cuh`:
+every thread issues 16-B `cp.async` chunks of the weight k-rows (and the X k-block) into a
+shared-memory ring; each (row, col) consumer keeps ONE accumulator and walks K in order from
+smem (same `acc += x * w` FMA sequence as the thin/micro-tile paths). Wired into gate_up,
+down_accum, then qkv / gdn_input / gdn & fa out_proj accum. `StagedThinGemmTiling`
+(qwen_tiling.cuh): rows ≤ 4 → one row tile, column tile = align8(ceil(N / n_workers)).
+
+#### v1 (4-slot ring, 12 KB slots, rolled consumer loop) — REFUTED as a speedup; correctness VERIFIED
+
+op_body_bench µs/job (`/data/ljy/sb/h2/obb-{dev,h2}-ctas{1,120}.log`, 1 CTA):
+
+| shape | dev thin | v1 staged |
+|---|---:|---:|
+| down 1×256 | 351.2 | 917.4 |
+| down 1×152 | 335.9 | 518.6 |
+| down 1×48 | 364.7 | 248.7 |
+| down 4×48 | 464.8 | 285.2 |
+| gate_up 1×152 | 175.5 | 353.7 |
+| gate_up 1×48 | 185.2 | 164.5 |
+
+Only ~6.7 GB/s per CTA (down 1×48: 1.67 MB in 249 µs): each K block cost ~0.85 µs regardless of
+its size, i.e. the rolled consumer loop serialises smem-load latency and only 3 blocks are in
+flight. E2E (`h2t-2`, v1 body + tiling, `/data/ljy/sb/h2/h2t-2.log`): **every output
+bit-identical to dev** (K=1 all T, K=4 all T), but K=1 T=1/4/16/64 = 92.0/120.5/269.9/770.9 ms vs
+dev 84.7/100.9/204.0/572.8 — slower. Run stopped after this arm (remaining arms were v1 too).
+
+#### v2 (8-slot ring, 6 KB slots, kb ≥ 8, consumer unrolled ×8) — PENDING
+
+Hypothesis: with the consumer's smem loads issued ahead of the FMA chain and 7 blocks in flight,
+per-CTA rate reaches ≥ the thin path's ~25 GB/s at any width, so down 1×48 ≤ ~90 µs.
+Run `/data/ljy/sb/run_v2.sh` (op_body_bench v2 vs dev, then interleaved sb_bench h2v2/dev ×2).
+
 ### hp-laptop jobs (planned; none dispatched before the H1 verdict)
 
 | job | branch / worktree | what | when |
@@ -172,3 +206,5 @@ then a tiling that splits columns to ~120 jobs per stage.
 | 2026-09-29 | dev build (prod + profile pyshim + op_body_bench) on gpu_node | — | `/data/ljy/sb/build-base.log` (0 errors) |
 | 2026-09-29 | plan + H1 from existing T=1 profile; baseline + H1 sweep queued | `a1072a7` | `/data/ljy/sb/run_base.sh`, `run_base.gpu.log` |
 | 2026-09-29 | dev baseline measured (2 processes, all bit-identical) + H1 verdict VERIFIED (P1/P2), P3 refuted | this commit | `/data/ljy/sb/base/dev-{A,B}.{json,log}`, `obb-ctas*.log` |
+| 2026-09-29 | H2 v1 staged thin body + tiling + other 4 GEMM bodies | `5689713` `552c2fc` `bf3d0db` (branch `claude/sb-thin-staged`) | v1 refuted as speedup, bit-identical E2E: `/data/ljy/sb/h2/` |
+| 2026-09-29 | H2 v2 (8 slots, unrolled consumer) built | `d2501a8` | queued `/data/ljy/sb/run_v2.sh` |
