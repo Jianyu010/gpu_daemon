@@ -263,6 +263,35 @@ job, every row ≤ 4 and every weight — one accumulator each, k order unchange
 produce (16-B cp.async + `cp.async.mbarrier.arrive.noinc` on a per-slot `full` mbarrier; consumers
 release slots through `empty`). Ring: largest kb in [16, 256] with ≥ 3 slots inside 48 KB.
 
+op_body_bench, 120 CTAs, µs per job (`/data/ljy/sb/v5/obb-h2v5.log`, `/data/ljy/sb/v5b/obb-h2v5b.log`;
+dev thin numbers from `/data/ljy/sb/h2/obb-dev-ctas120.log` and the H1 table):
+
+| shape | dev thin | v5 (generic consumer) | v5b (row-templated consumer) |
+|---|---:|---:|---:|
+| down 1×48 (107 jobs) | 375.9 | 391.2 | **154.6** |
+| down 1×256 (production T=1 tile, 20 jobs) | 352.3 | 2805.5 | 949.1 |
+| down 4×48 | 475.5 | 398.1 | **196.2** |
+| down 4×256 (production T=4 tile) | 737.5 | 2820.3 | — |
+| out_proj 1×48 | — | 144.3 | **56.9** |
+| gate_up 1×152 | 213.3 | 576.7 | 361.1 |
+| gate_up 1×48 (363 jobs, 3 waves) | 207.1 | 191.9 | 111.9 |
+| qkv 1×120 (120 jobs) | — | 207.8 | 109.5 |
+| gdn_input 1×256 | — | 714.4 | 291.5 |
+
+- v5's generic consumer (runtime row loop, scalar X, recomputed smem indices) ran ≈ 45 cycles/k;
+  v5b (row count as a template, float4 X, pointer-stepped W — the probe's consumer) reaches the
+  probe's rate: down 1×48 155 µs vs 352 µs for the production 1×256 T=1 tile (2.3×); 4×48 196 µs
+  vs 738 µs for the T=4 tile (3.8×).
+- The staged job's time grows with columns per consumer thread, so wide tiles LOSE (gdn_input
+  1×256 292 µs vs thin 127 µs). v5c: the staged path only takes jobs ≤ 64 columns (one column per
+  consumer thread) and the tiling only narrows stages whose all-worker tile is ≤ 64 columns —
+  down_accum, gdn/fa out_proj accum (N = 5120 → 48 columns, 107 jobs). gate_up / qkv / gdn_input
+  keep the cost-table thin tiling (their narrow tiles are 2–3 waves and do not win).
+- Expected T=1 gain (op-level): down (352 − 155) × 64 + out_proj/fa_out (133 − 57) × 64 ≈ 17.5 ms
+  (≈ 21% of 84.7 ms); larger at T=4 (down 738 → 196 µs per layer).
+
+E2E A/B (v5c vs dev, interleaved ×2, `/data/ljy/sb/run_v5.sh` → `/data/ljy/sb/v5c/`): PENDING.
+
 ### hp-laptop jobs (planned; none dispatched before the H1 verdict)
 
 | job | branch / worktree | what | when |
@@ -285,3 +314,6 @@ release slots through `empty`). Ring: largest kb in [16, 256] with ≥ 3 slots i
 | 2026-09-29 | stream_probe: ring rate depth-independent, lock-step consumer halves it | `stream_probe.cu` commit | `/data/ljy/sb/probe/` |
 | 2026-09-29 | v3 warp-specialised probe — refuted (consumer chain bound) | stream_probe v3 commit | `/data/ljy/sb/probe2/` |
 | 2026-09-29 | probes v4–v7 (consumer floor, TMA, producer warps) | stream_probe commits `…`→v7 | `/data/ljy/sb/probe{3,4,5,6}/` |
+| 2026-09-29 | v5 warp-specialised production body (slow generic consumer) | `d7d9080` | `/data/ljy/sb/v5/obb-h2v5.log` |
+| 2026-09-29 | v5b row-templated consumer: down 1×48 155 µs (2.3×) | `a98bf48` | `/data/ljy/sb/v5b/obb-h2v5b.log` |
+| 2026-09-29 | v5c: staged only ≤ 64 cols (down / out_proj stages); E2E queued | `7fdefa5` | `/data/ljy/sb/v5c/` |
