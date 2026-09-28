@@ -523,6 +523,32 @@ __global__ void Ldg128Nt(const __nv_bfloat16* W, float* y, int K, int N, int C, 
     if (acc == 12345.f) y[blockIdx.x] = acc;
 }
 
+template <int U>
+__global__ void Ldg128U(const __nv_bfloat16* W, float* y, int K, int N, int C, int nthr)
+{
+    // Only the first nthr threads load (models "producer warps"); U independent 16-B loads in flight each.
+    const int t = threadIdx.x;
+    if (t >= nthr) return;
+    const int col0 = blockIdx.x * C;
+    const int cpr = C / 8;
+    const long total = (long)K * cpr;
+    float acc = 0.f;
+    for (long i = t; i < total; i += (long)U * nthr) {
+        uint4 v[U];
+        #pragma unroll
+        for (int u = 0; u < U; u++) {
+            const long j = i + (long)u * nthr;
+            if (j < total) {
+                const long k = j / cpr; const int c8 = (int)(j % cpr) * 8;
+                v[u] = __ldcs(reinterpret_cast<const uint4*>(W + k * N + col0 + c8));
+            } else v[u] = make_uint4(0, 0, 0, 0);
+        }
+        #pragma unroll
+        for (int u = 0; u < U; u++) acc += __uint_as_float(v[u].x ^ v[u].y ^ v[u].z ^ v[u].w);
+    }
+    if (acc == 12345.f) y[blockIdx.x] = acc;
+}
+
 int main(int argc, char** argv)
 {
     int K = 17408, N = 5120, ctas = 1, reps = 20;
@@ -553,6 +579,18 @@ int main(int argc, char** argv)
     const bool tma = prop.major >= 9 && tma_built;
     printf("K=%d N=%d ctas=%d\n%-14s %5s %5s %10s %12s %12s\n", K, N, ctas, "mode", "C", "kb",
            "us", "GB/s/CTA", "GB/s total");
+    if (getenv("PROBE_UNROLL")) {
+        for (int C : {48, 64, 128}) {
+            const int grid = std::min(ctas, N / C);
+            const double bytes = (double)K * C * 2;
+            for (int nthr : {192, 256}) {
+#define LU(U) { float us = timeit([&] { Ldg128U<U><<<grid, 256>>>(W, y, K, N, C, nthr); }); \
+                printf("ldg128_n%d_u%-3d %5d %5d %10.1f %12.2f %12.1f\n", nthr, U, C, 0, us, bytes / us / 1e3, bytes * grid / us / 1e3); }
+                LU(4); LU(8); LU(16); LU(32);
+            }
+        }
+        return 0;
+    }
     if (getenv("PROBE_THREADS")) {
         for (int C : {48, 128, 256}) {
             const int grid = std::min(ctas, N / C);
