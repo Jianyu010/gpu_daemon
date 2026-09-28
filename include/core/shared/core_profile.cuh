@@ -12,7 +12,7 @@
 
 struct ScoreBoard;
 
-static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 5u;
+static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 6u;
 static constexpr uint32_t CORE_PROFILE_FUNC_CAPACITY = 256u;
 static constexpr uint32_t CORE_PROFILE_EVENT_CAPACITY = 8192u;
 static constexpr uint32_t CORE_PROFILE_SCOREBOARD_MAP_CAPACITY = 64u;
@@ -369,6 +369,27 @@ struct CoreIssueFailProbe {
     uint64_t tile_plan{0};          // stage shape rejected (fatal, not a retry)
 };
 
+// Issue #187 follow-up (tpsb-gscan): per-FetchHighestPcReady gather-readiness
+// scan probe. A TP sum is a GatherByKeyWindow (need == 2); the issuer's
+// FetchHighestPcReady calls FetchCandidateReady for EVERY B_READY block, which
+// for need > 1 runs CountReadySameGatherKey — a full re-scan of BOTH pools
+// (term_in + work pool incl. recv-ring slots) with one acquire status load per
+// non-null slot. Both the ready-candidate count and the pool size grow with K,
+// so the per-poll scan is suspected O(K^2). All written by JobIssuer thread 0
+// (the thread-0-only issue body, like issue_fail), so plain counters suffice.
+// scan_ns is measured on thread 0's own %globaltimer (TapidGlobalClockNs), so it
+// is directly comparable to phase[CoreIssuerPhase::SourcePoll].
+struct CoreGatherScanProbe {
+    uint64_t fetch_calls{0};       // FetchHighestPcReady entries
+    uint64_t loop_iterations{0};   // while(ShouldRun()) poll iterations
+    uint64_t blocks_examined{0};   // non-null blocks examined in the priority scan
+    uint64_t ready_candidates{0};  // B_READY blocks that reached FetchCandidateReady
+    uint64_t gather_candidates{0}; // FetchCandidateReady calls with need > 1
+    uint64_t gather_slot_loads{0}; // CountReadySameGatherKey non-null slot loads
+    uint64_t claim_slot_loads{0};  // ClaimGatherInputs non-null slot loads
+    uint64_t scan_ns{0};           // total ns inside FetchHighestPcReady
+};
+
 struct CoreIssuerProfile {
     CoreDurationAggregate phase[(uint32_t)CoreIssuerPhase::Count];
     CoreIssuerFuncProfile func[CORE_PROFILE_FUNC_CAPACITY];
@@ -395,6 +416,7 @@ struct CoreIssuerProfile {
     // attempts = sop_count + sum(issue_fail fields), and
     // source_poll_misses counts rounds that never found a frontier.
     CoreIssueFailProbe issue_fail;
+    CoreGatherScanProbe gather_scan;
 };
 
 struct CoreSbwProfile {

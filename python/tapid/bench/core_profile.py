@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Mapping
 
 
-CORE_PROFILE_SCHEMA_VERSION = 5
+CORE_PROFILE_SCHEMA_VERSION = 6
 
 ISSUER_PHASE_NAMES = (
     "source_poll", "sink_claim", "scoreboard_claim", "plan_and_bind",
@@ -337,6 +337,15 @@ class IssueFailProbe(ctypes.Structure):
     )]
 
 
+# Issue #187 follow-up (tpsb-gscan): per-FetchHighestPcReady gather-readiness
+# scan probe. Mirrors CoreGatherScanProbe in core_profile.cuh.
+class GatherScanProbe(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint64) for name in (
+        "fetch_calls", "loop_iterations", "blocks_examined", "ready_candidates",
+        "gather_candidates", "gather_slot_loads", "claim_slot_loads", "scan_ns",
+    )]
+
+
 class SbwProfile(ctypes.Structure):
     _fields_ = [
         ("promotion_scan", DurationAggregate),
@@ -411,6 +420,7 @@ def make_core_profile_type(layout: CoreProfileLayout):
             ("preissue_threadfence", DurationAggregate),
             ("preissue_other", DurationAggregate),
             ("issue_fail", IssueFailProbe),
+            ("gather_scan", GatherScanProbe),
         ]
 
     class WorkerProfile(ctypes.Structure):
@@ -720,6 +730,10 @@ def profile_to_dict(profile, registry_names=None, wall_seconds=None, tokens=None
                 name: int(getattr(profile.issuer.issue_fail, name, 0))
                 for name, _ in IssueFailProbe._fields_
             } if hasattr(profile.issuer, "issue_fail") else {},
+            "gather_scan": {
+                name: int(getattr(profile.issuer.gather_scan, name, 0))
+                for name, _ in GatherScanProbe._fields_
+            } if hasattr(profile.issuer, "gather_scan") else {},
         },
         "sbw": {
             name: duration_summary(getattr(sbw, name)) for name in (

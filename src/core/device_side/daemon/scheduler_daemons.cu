@@ -936,17 +936,34 @@ __device__ bool SameGatherKey(const DataBlock* a, const DataBlock* b)
            a->request_id == b->request_id;
 }
 
+#ifdef TAPID_TEST_CORE_PROFILE
+__device__ __forceinline__ CoreGatherScanProbe* GatherScanProbePtr()
+{
+    CoreProfile* p = d_config.core_profile;
+    if (p == nullptr) return nullptr;
+    if (p->mode.load(cuda::memory_order_relaxed) == (uint32_t)CoreProfileMode::Off)
+        return nullptr;
+    return &p->issuer.gather_scan;
+}
+#endif
+
 __device__ uint32_t CountReadySameGatherKey(
     const DataBlock* key,
     DataBlock** pool_a, size_t n_a,
     DataBlock** pool_b, size_t n_b)
 {
     uint32_t n = 0u;
+#ifdef TAPID_TEST_CORE_PROFILE
+    CoreGatherScanProbe* const gsp = GatherScanProbePtr();
+#endif
     // Fix 5 (#164): terminal pools carry an HBM mirror — use it to gate the
     // host-mapped authoritative acquire in this every-round gather-count scan.
     for (size_t i = 0; i < n_a; i++) {
         DataBlock* blk = pool_a[i];
         if (blk == nullptr) continue;
+#ifdef TAPID_TEST_CORE_PROFILE
+        if (gsp != nullptr) gsp->gather_slot_loads++;
+#endif
         BufferStatus st;
         if (SubstrateTerminalHintLoad(pool_a, n_a, i, st)) {
             if (st != B_READY) continue;
@@ -958,6 +975,9 @@ __device__ uint32_t CountReadySameGatherKey(
     for (size_t i = 0; i < n_b; i++) {
         DataBlock* blk = pool_b[i];
         if (blk == nullptr) continue;
+#ifdef TAPID_TEST_CORE_PROFILE
+        if (gsp != nullptr) gsp->gather_slot_loads++;
+#endif
         BufferStatus st;
         if (SubstrateTerminalHintLoad(pool_b, n_b, i, st)) {
             if (st != B_READY) continue;
@@ -983,6 +1003,9 @@ __device__ bool FetchCandidateReady(
     if (!lk.available) return true;
     const uint32_t need = SopGatherSourceCount(lk.sop, step.node_kind);
     if (need <= 1u) return true;
+#ifdef TAPID_TEST_CORE_PROFILE
+    if (CoreGatherScanProbe* gsp = GatherScanProbePtr()) gsp->gather_candidates++;
+#endif
     return CountReadySameGatherKey(blk, pool_a, n_a, pool_b, n_b) >= need;
 }
 
@@ -1118,11 +1141,24 @@ __device__ DataBlock* FetchHighestPcReady(
     // once per call; 0 (A) leaves the historical selection bit-for-bit intact.
     const uint32_t policy = d_config.rt_cfg->frontier_priority_policy;
 
+#ifdef TAPID_TEST_CORE_PROFILE
+    CoreGatherScanProbe* const gs = GatherScanProbePtr();
+    const uint64_t gs_t0 = (gs != nullptr) ? TapidGlobalClockNs() : 0ull;
+    if (gs != nullptr) gs->fetch_calls++;
+#define GATHER_SCAN_EXIT() do { if (gs != nullptr) \
+    gs->scan_ns += TapidGlobalClockNs() - gs_t0; } while (0)
+#else
+#define GATHER_SCAN_EXIT() do { } while (0)
+#endif
+
     while (ShouldRun()) {
+#ifdef TAPID_TEST_CORE_PROFILE
+        if (gs != nullptr) gs->loop_iterations++;
+#endif
         // Eager entry admission: drain the strict feed_seq rail up-front so both
         // TP ranks admit the same requests regardless of their idle cadence.
         DataBlock* eager = FetchEagerEntry(pool_a, n_a);
-        if (eager != nullptr) return eager;
+        if (eager != nullptr) { GATHER_SCAN_EXIT(); return eager; }
 
         // Fix 2b: periodic authoritative reconciliation of the terminal mirror.
         // The poll-gating below never re-examines authoritative for a slot whose
@@ -1159,6 +1195,7 @@ __device__ DataBlock* FetchHighestPcReady(
             }
             if (rec != nullptr && FetchCandidateReady(rec, pool_a, n_a, pool_b, n_b) &&
                 TryClaimReadyBlock(rec)) {
+                GATHER_SCAN_EXIT();
                 return rec;   // authoritative claim re-syncs the mirror
             }
         }
@@ -1170,6 +1207,9 @@ __device__ DataBlock* FetchHighestPcReady(
             DataBlock* blk = pool_a[i];
             if (blk == nullptr) continue;
             if (already_failed(blk)) continue;     // Fix 6
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (gs != nullptr) gs->blocks_examined++;
+#endif
             // Issue #162: poll the HBM mirror (acquire, #164) instead of the
             // host-mapped authoritative word. A stale mirror defers one poll; the
             // authoritative claim re-verifies.
@@ -1179,6 +1219,9 @@ __device__ DataBlock* FetchHighestPcReady(
             }
             if (st != B_READY) continue;
             if (blk->pc == INVALID_PC) continue;
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (gs != nullptr) gs->ready_candidates++;
+#endif
             if (!FetchCandidateReady(blk, pool_a, n_a, pool_b, n_b)) continue;
             if (FrontierCandidateOutranks(blk, blk->pc, best, best_pc, policy)) {
                 best = blk;
@@ -1190,8 +1233,14 @@ __device__ DataBlock* FetchHighestPcReady(
             DataBlock* blk = pool_b[i];
             if (blk == nullptr) continue;
             if (already_failed(blk)) continue;     // Fix 6
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (gs != nullptr) gs->blocks_examined++;
+#endif
             if (blk->status.load(cuda::memory_order_acquire) != B_READY) continue;
             if (blk->pc == INVALID_PC) continue;
+#ifdef TAPID_TEST_CORE_PROFILE
+            if (gs != nullptr) gs->ready_candidates++;
+#endif
             if (!FetchCandidateReady(blk, pool_a, n_a, pool_b, n_b)) continue;
             if (FrontierCandidateOutranks(blk, blk->pc, best, best_pc, policy)) {
                 best = blk;
@@ -1200,6 +1249,7 @@ __device__ DataBlock* FetchHighestPcReady(
         }
 
         if (best != nullptr && TryClaimReadyBlock(best)) {
+            GATHER_SCAN_EXIT();
             return best;
         }
         if (best != nullptr) {
@@ -1208,9 +1258,11 @@ __device__ DataBlock* FetchHighestPcReady(
         // #34: a ready cohort / drained window outranks waiting for a new frontier —
         // return to the JobIssuer loop so its window pre-scan can fire.
         if (CombineWindowHasWork()) {
+            GATHER_SCAN_EXIT();
             return nullptr;
         }
     }
+    GATHER_SCAN_EXIT();
     return nullptr;
 }
 
@@ -1732,9 +1784,15 @@ __device__ bool ClaimGatherInputs(DataBlock* first, uint32_t expected, DataBlock
     for (uint32_t i = 1u; i < (uint32_t)MAX_GATHER_INPUTS; i++) inputs[i] = nullptr;
 
     uint32_t got = 1u;
+#ifdef TAPID_TEST_CORE_PROFILE
+    CoreGatherScanProbe* const gsp = GatherScanProbePtr();
+#endif
     for (size_t i = 0; i < d_config.work_pool_size && got < expected; i++) {
         DataBlock* blk = d_config.work_pool[i];
         if (blk == nullptr || blk == first) continue;
+#ifdef TAPID_TEST_CORE_PROFILE
+        if (gsp != nullptr) gsp->claim_slot_loads++;
+#endif
         if (!SameGatherKey(first, blk)) continue;
         BufferStatus st = blk->status.load(cuda::memory_order_acquire);
         if (st != B_READY) continue;
