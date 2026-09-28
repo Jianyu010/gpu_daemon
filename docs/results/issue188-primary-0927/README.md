@@ -254,8 +254,16 @@ the chunk calculation reproduced its saved mixer output **bitwise**, while
 the HF recurrent implementation differed from that output by relative RMS
 1.388e-6 (absolute RMS 4.379e-8; `gdn-chunk-vs-recurrent-34.json`). This
 establishes that the mathematically equivalent update orders have measurably
-different FP32 outputs. It does **not** yet prove how much of TAPID's own
-local error, or the accumulated route flip, comes from that difference.
+different FP32 outputs. A second queued run aligned the HF recurrent-minus-
+chunk difference with TAPID's saved isolated layer-34 mixer error on the same
+input, including the FP32 residual addition (`gdn-chunk-vs-recurrent-residual-align-34.json`,
+exit 0). The saved HF residual was checked bitwise against the reference.
+Across the whole tensor the vectors have cosine 0.598; subtracting the
+recurrent difference leaves 80.3% of TAPID's error RMS. At the first
+route-changing row 147 the cosine is only 0.225 and 97.8% of error RMS
+remains. This demonstrates that the update order is a contributor to local
+numerical error, but cannot alone explain that row's local difference or the
+full-stack route flip. No GDN change is justified by this experiment alone.
 
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert

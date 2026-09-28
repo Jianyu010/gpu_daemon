@@ -50,6 +50,8 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--checkpoint", type=Path, required=True)
     p.add_argument("--reference", type=Path, required=True)
+    p.add_argument("--tapid-capture", type=Path,
+                   help="optional isolated TAPID mixer capture on the same HF input")
     p.add_argument("--layer", type=int, default=34)
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--output", type=Path, required=True)
@@ -67,6 +69,8 @@ def main() -> None:
     with safe_open(str(args.reference), framework="pt", device="cpu") as f:
         inp = f.get_tensor(f"layer.{args.layer}.pre_norm_out").unsqueeze(0)
         golden = f.get_tensor(f"layer.{args.layer}.mixer_out").unsqueeze(0)
+        residual_in = (f.get_tensor(f"layer.{args.layer - 1}.residual_out")
+                       if args.tapid_capture is not None else None)
     if inp.dtype != torch.float32 or golden.dtype != torch.float32:
         raise ValueError("Reference tensors must be FP32")
     with torch.device("meta"):
@@ -109,6 +113,42 @@ def main() -> None:
             for i in (147, 890) if i < inp.shape[1]
         },
     }
+    if args.tapid_capture is not None:
+        with safe_open(str(args.tapid_capture), framework="pt", device="cpu") as f:
+            tapid_mixed = f.get_tensor("mixed")
+            tapid_golden = f.get_tensor("mixgold")
+        if tuple(tapid_mixed.shape) != tuple(chunk.shape[1:]):
+            raise ValueError("TAPID capture shape does not match GDN output")
+        residual_in = residual_in.to(args.device)
+        if not torch.equal(tapid_golden.to(args.device),
+                           residual_in + golden[0]):
+            raise ValueError("TAPID capture golden residual does not match HF reference")
+        tapid_error = (tapid_mixed.to(args.device).double() -
+                       tapid_golden.to(args.device).double())
+        recurrent_delta = ((residual_in + recurrent[0]).double() -
+                           (residual_in + chunk[0]).double())
+
+        def alignment(a: torch.Tensor, b: torch.Tensor) -> dict:
+            av, bv = a.reshape(-1), b.reshape(-1)
+            a_rms = av.square().mean().sqrt()
+            b_rms = bv.square().mean().sqrt()
+            residual_rms = (av - bv).square().mean().sqrt()
+            return {
+                "tapid_error_rms": a_rms.item(),
+                "recurrent_delta_rms": b_rms.item(),
+                "cosine": (torch.dot(av, bv) /
+                           (torch.linalg.vector_norm(av) * torch.linalg.vector_norm(bv))).item(),
+                "tapid_minus_recurrent_delta_rms": residual_rms.item(),
+                "residual_over_tapid_rms": (residual_rms / a_rms).item(),
+                "projection_coefficient": (torch.dot(av, bv) / torch.dot(bv, bv)).item(),
+            }
+
+        report["tapid_capture_sha256"] = sha256(args.tapid_capture)
+        report["tapid_vs_recurrent_delta"] = {
+            "whole": alignment(tapid_error, recurrent_delta),
+            "rows": {str(i): alignment(tapid_error[i], recurrent_delta[i])
+                     for i in (147, 890)},
+        }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
