@@ -98,7 +98,8 @@ def _cross_rank_maps(d, wave_idx):
     w = d["waves"][wave_idx]
     tr = w["trace"]
     rr = [sorted(tr[r]["records"], key=lambda x: x["clock_ns"]) for r in (0, 1)]
-    rank = {r: {"compute": {}, "bcast": {}, "sum": {}, "lastjob": {}} for r in (0, 1)}
+    rank = {r: {"compute": {}, "bcast": {}, "sum": {}, "lastjob": {},
+                "arrive": {}} for r in (0, 1)}
     for r in (0, 1):
         for x in rr[r]:
             e = _ev(x)
@@ -113,6 +114,8 @@ def _cross_rank_maps(d, wave_idx):
                     rank[r]["sum"][key] = x["clock_ns"]
             elif e == "LastJobEnd":
                 rank[r]["lastjob"][key] = x["clock_ns"]
+            elif e == "BoundaryArrive":
+                rank[r]["arrive"][key] = (x["clock_ns"], x["src_device"])
     return rr, rank
 
 
@@ -181,12 +184,14 @@ def attribute(d, wave_idx, top_n=50, thr_us=1e3):
             s0 = _tor0(s, r, off)
             pb0 = _tor0(pb, p, off)
             cc0 = _tor0(pc_, p, off) if pc_ is not None else None
+            ar = rank[r]["arrive"].get((batch, pc))
+            ar0 = (_tor0(ar[0], r, off), ar[1]) if ar is not None else (None, None)
             wait = s0 - a0            # bcast-issue -> sum-issue window
             bcast_lag = pb0 - a0      # partner bcast Issue vs own bcast Issue
             comp_lag = (cc0 - a0) if cc0 is not None else None
             resid = s0 - max(a0, pb0)
             rows.append(dict(r=r, batch=batch & 0xFFFF, pc=pc, wait=wait,
-                             a0=a0, s0=s0, pb0=pb0, cc0=cc0,
+                             a0=a0, s0=s0, pb0=pb0, cc0=cc0, ar0=ar0[0], ar_src=ar0[1],
                              bcast_lag=bcast_lag, comp_lag=comp_lag, resid=resid))
 
     def category(x):
@@ -277,14 +282,20 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     # ---- Task 1: clock offset --------------------------------------------- #
-    print("# 1. per-rank clock offset (o1-o0; rank1 clock - rank0 clock)\n")
+    print("# 1. per-rank clock offset (o1-o0; rank1 clock - rank0 clock)\n"
+          "#    o1-o0 = (min d1 - min d0)/2  where dr = arrive(rank r) - partner event.\n"
+          "#    Uncertainty = half the direction asymmetry (min d0 + min d1)/2 = the\n"
+          "#    residual transfer+claim floor that does not cancel between directions.\n")
     for path in args.k1:
         rep = offset_report(path, args.wave)
         print(f"  {path.name}:")
         for anchor, o in rep.items():
-            print(f"    [{anchor:11s}] o1-o0 = {o['off_ns']/1e6:+.4f} ms  "
+            floor_us = (o["min_d0"] + o["min_d1"]) / 2.0 / 1e3
+            asym_us = abs(o["min_d0"] + o["min_d1"]) / 2.0 / 1e3
+            print(f"    [{anchor:11s}] o1-o0 = {o['off_ns']/1e6:+.4f} ms +/- {asym_us:.1f} us "
                   f"(d0 min {_fmt_us(o['min_d0'])}us n={o['n_rank0']} | "
-                  f"d1 min {_fmt_us(o['min_d1'])}us n={o['n_rank1']})")
+                  f"d1 min {_fmt_us(o['min_d1'])}us n={o['n_rank1']} | "
+                  f"floor {floor_us:.1f}us)")
 
     if args.k16 is None:
         return
@@ -327,16 +338,20 @@ def main(argv=None):
               f"wait={table[-1][3]:8.3f}s ({table[-1][4]:5.1f}% of total)  mean={table[-1][5]:.1f}us")
 
     # ---- Task 2b: top-N reconstruction ------------------------------------ #
-    print(f"\n# 2b. top {len(top)} waits: per-sum timeline (rank0-clock, us)\n")
-    hdr = (f"{'r':>1} {'b':>2} {'pc':>3} {'wait':>9} {'own_bcast':>10} {'own_sum':>10} "
-           f"{'part_bcast':>11} {'part_comp':>11} {'bcast_lag':>10} {'resid':>9}  cat")
+    # timeline is shown relative to the local bcast Issue (t=0, rank0-clock).
+    print(f"\n# 2b. top {len(top)} waits: per-sum timeline, us relative to own bcast Issue "
+          f"(t=0; pc=s: compute=s-2, bcast=s-1, sum=s)\n")
+    hdr = (f"{'r':>1} {'b':>2} {'pc':>3} {'wait':>9} {'p_bcast':>8} {'p_comp':>8} "
+           f"{'arrive':>8} {'src':>3} {'sum':>8}  cat")
     print(hdr)
     for x in top:
         c = category(x)
+        ar = x["ar0"] / 1e3 if x["ar0"] is not None else float("nan")
         print(f"{x['r']:>1} {x['batch']:>2} {x['pc']:>3} {x['wait']/1e3:>9.0f} "
-              f"{x['a0']/1e3:>10.0f} {x['s0']/1e3:>10.0f} "
-              f"{x['pb0']/1e3:>11.0f} {(x['cc0']/1e3 if x['cc0'] is not None else float('nan')):>11.0f} "
-              f"{x['bcast_lag']/1e3:>10.0f} {x['resid']/1e3:>9.0f}  {c[0]}")
+              f"{x['bcast_lag']/1e3:>8.0f} "
+              f"{(x['comp_lag']/1e3 if x['comp_lag'] is not None else float('nan')):>8.0f} "
+              f"{ar:>8.0f} {x['ar_src'] if x['ar_src'] is not None else '':>3} "
+              f"{x['s0']/1e3 - x['a0']/1e3:>8.0f}  {c[0]}")
     topcats = collections.Counter(category(x) for x in top)
     print(f"\n  top-{len(top)} breakdown: " +
           ", ".join(f"{c} n={topcats[c]}" for c in sorted(topcats)))
