@@ -177,6 +177,27 @@ matched all 48 `[feed]` records to contiguous request IDs and the expected
 origin sequence (`redeploy-all-lengths-audit.json`). This is a four-layer
 same-process result, not full48 EP2 or full48 AFD acceptance.
 
+## Full48 AFD capacity preflight
+
+The 8192-slot expert-table change and full48 AFD 2A+2F runner are preparatory;
+the capacity change passed the Python suite but has not yet had a forced C++
+rebuild or GPU acceptance. A primary four-GPU queued HBM probe used the prior
+numerical library (`67c53ba2…`), launched a nine-slab session, and retained
+one expert rank's 128 routed experts per layer. It deliberately did not bind
+the expert table or install a program, so the old 4096-slot limit did not
+affect this measurement (`afd-expert-hbm-9.json`, exit 1).
+
+The expert rank had 94,009.938 MiB free after runtime launch. Each complete
+128-expert layer then consumed about 2,560 MiB, more than the earlier static
+2,304 MiB estimate. After layers 0–32 (4,224 bindings), 9,515.938 MiB
+remained; the probe stopped before layer 33 to preserve its 8,192 MiB reserve.
+All 48 layers would require about 122,880 MiB of expert weights against
+94,010 MiB available after launch, a deficit of about 28,870 MiB even before
+binding/program overhead. Full48 AFD 2A+2F therefore cannot fit in this
+measured nine-slab configuration, and its acceptance runner was not launched.
+The next four-card candidate is one mixer plus three expert ranks; that
+placement needs its own measured preflight before acceptance.
+
 ## Full48/1024 prefix isolation
 
 The complete EP4 output is bitwise identical across 12 runs but misses the
