@@ -346,7 +346,7 @@ def main(argv=None):
     print(hdr)
     for x in top:
         c = category(x)
-        ar = x["ar0"] / 1e3 if x["ar0"] is not None else float("nan")
+        ar = (x["ar0"] - x["a0"]) / 1e3 if x["ar0"] is not None else float("nan")
         print(f"{x['r']:>1} {x['batch']:>2} {x['pc']:>3} {x['wait']/1e3:>9.0f} "
               f"{x['bcast_lag']/1e3:>8.0f} "
               f"{(x['comp_lag']/1e3 if x['comp_lag'] is not None else float('nan')):>8.0f} "
