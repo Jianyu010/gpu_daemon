@@ -319,6 +319,28 @@ drop-in dir) OK. Strict G1.0 (`prefill_core_profile.py --expect-rel-rms strict`,
 `/data/ljy/sb/g10/`): **PASS** on `7fdefa5` and on dev — rel_rms 0.003905662999636448, relative
 delta 0.0, identity ok. Pending: full 4-GPU `run_gates.sh` on `7fdefa5` (`/data/ljy/sb/gates/`, queued).
 
+#### Where T=1/T=4 time goes after v5c (profile build, `/data/ljy/sb/prof/`)
+
+`tp_k1_profile.py` + `tp_k1_decompose.py`, one card, 5 repeats, profile lib of each tree. The
+profile wall is +7% over production for both arms, so the shares carry over.
+
+| ms per request | dev T=1 | v5c T=1 | dev T=4 | v5c T=4 |
+|---|---:|---:|---:|---:|
+| wall (profile build) | 95.9* | 72.4 | 107.4 | 91.9 |
+| compute bodies | 66.4 | 48.9 | 82.7 | 68.0 |
+| worker pickup | 9.2 | 9.1 | 9.7 | 9.4 |
+| boundary gaps | 13.1 | 12.9 | 13.2 | 13.0 |
+| MLP / GDN / FA body per layer (µs) | 614 / 440 / 372 | 406 / 376 / 304 | 731 / 595 / 459 | 545 / 547 / 425 |
+
+\* dev T=1 ran at loadavg 136 (critical-path accounting 92%); T=4 dev ran at 41.
+
+Per-op job means at T=1 (v5c): gate_up 184 µs (68 jobs), down 155 µs (107), gdn_input 128 µs (65),
+qkv 124 µs (56), out_proj / fa_out 60 µs (107), everything else ≤ 16.5 µs. Per layer the stage
+bodies sum well below the SOP body: MLP 16 + 184 + 155 = 355 of 406 µs; GDN ≈ 244 of 376 µs —
+≈ 20–25 µs per intra-SOP stage handoff (≈ 10 ms per request). Remaining T=1 budget (production
+≈ 67 ms): SOP boundaries ≈ 22 ms (≈ 30%), gate_up 11.8, down 9.9, intra-SOP handoffs ≈ 10,
+gdn_input 6.2, out_proj 3.8. Next line: the SOP boundary (line 3).
+
 ### hp-laptop jobs (planned; none dispatched before the H1 verdict)
 
 | job | branch / worktree | what | when |
@@ -347,3 +369,4 @@ delta 0.0, identity ok. Pending: full 4-GPU `run_gates.sh` on `7fdefa5` (`/data/
 | 2026-09-29 | v5c E2E A/B: T=1 −20.5%, T=4 −14.8%, K4@4 +19%, all bit-identical, rest within noise | `7fdefa5` | `/data/ljy/sb/v5c/` |
 | 2026-09-29 | boundary lints OK; G1.0 strict + 4-GPU gates queued | — | `/data/ljy/sb/g10/`, `/data/ljy/sb/gates/` |
 | 2026-09-29 | G1.0 strict PASS on v5c (delta 0.0) | `7fdefa5` | `/data/ljy/sb/g10/` |
+| 2026-09-29 | profile decomposition v5c vs dev (boundaries now 30% of T=1) | `7fdefa5` | `/data/ljy/sb/prof/` |
