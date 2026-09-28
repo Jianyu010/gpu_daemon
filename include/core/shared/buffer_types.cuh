@@ -377,6 +377,12 @@ enum class TraceEvent : uint8_t {
     // record sits in the same globaltimer domain as StampComplete/ParkPublish.
     FirstJobStart,
     LastJobEnd,
+    // sb-issmark (measurement only): JobIssuer / CleanupTail serial-work
+    // checkpoints. pc carries the step's source pc; pc_out carries the
+    // checkpoint id (1..15 + 16+stage for JobIssuer, 100.. for CleanupTail).
+    // Test-only; the whole enum (and every write site) compiles out of the
+    // production lib.
+    IssuerMark,
 };
 
 struct IssueTraceRecord {
