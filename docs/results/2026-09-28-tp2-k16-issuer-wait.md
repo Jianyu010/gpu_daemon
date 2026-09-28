@@ -130,8 +130,8 @@ The evidence chain:
    gets more work; the other rank, whose next sum's partner partial arrives just a little
    sooner, stays busy draining and never falls back. The lead then compounds (rank 0 leads
    b=3 by 1.2 s, b=15 by 5.0 s). This is a timing race, not a tie-break: rank-consistent
-   priority B/C changed the *tie-break* but not this, which is exactly why that experiment
-   was null (§ of `2026-09-28-tp2-rank-consistent-priority.md`).
+priority B/C changed the *tie-break* but not this, which is exactly why that experiment
+    was null (see the verdict of `2026-09-28-tp2-rank-consistent-priority.md`).
 4. **The 5 s waits are the convoy's symptom.** rank 0's first-node sums for the late requests
    wait 1.2–5.0 s for rank 1 to even *start* their compute; those are the top 50 waits (92 %
    category a) and the source of the "few enormous waits" (mean 25 ms ≫ p95 11 ms).
