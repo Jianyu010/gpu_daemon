@@ -353,10 +353,47 @@ __device__ __forceinline__ bool ThinStagedEligible(
     return true;
 }
 
+namespace thin_detail {
+
+// One consumer thread, one column c, RR rows, NW weights over a staged block:
+// acc[r][w] += X[r][k] * W[w][k][c] for k = 0..kb-1 in order. X is read as
+// float4 per 4 k (broadcast), W by a pointer stepped one k-row at a time.
+template <uint32_t RR, uint32_t NW>
+__device__ __forceinline__ void StagedConsumeColumn(
+    const __nv_bfloat16* sW, const float* sX, uint32_t kb, uint32_t cols,
+    uint32_t c, float (&acc)[RR][NW])
+{
+    const __nv_bfloat16* wp = sW + c;
+    const uint32_t w_plane = kb * cols;
+    for (uint32_t k4 = 0u; k4 < kb; k4 += 4u) {
+        float4 xv[RR];
+        #pragma unroll
+        for (uint32_t r = 0u; r < RR; r++)
+            xv[r] = *reinterpret_cast<const float4*>(sX + r * kb + k4);
+        #pragma unroll
+        for (uint32_t d = 0u; d < 4u; d++) {
+            float wv[NW];
+            #pragma unroll
+            for (uint32_t w = 0u; w < NW; w++)
+                wv[w] = __bfloat162float(wp[w * w_plane + d * cols]);
+            #pragma unroll
+            for (uint32_t r = 0u; r < RR; r++) {
+                const float a = d == 0u ? xv[r].x : d == 1u ? xv[r].y
+                              : d == 2u ? xv[r].z : xv[r].w;
+                #pragma unroll
+                for (uint32_t w = 0u; w < NW; w++) acc[r][w] += a * wv[w];
+            }
+        }
+        wp += 4u * cols;
+    }
+}
+
+}  // namespace thin_detail
+
 // emit(r, c, acc) once per valid (row r, col c) of the job, acc[NW] the
 // per-weight dot products; r/c are offsets from row_beg / the first column.
-template <uint32_t NW, typename Emit>
-__device__ __forceinline__ void ThinStagedGemm(
+template <uint32_t RR, uint32_t NW, typename Emit>
+__device__ __forceinline__ void ThinStagedGemmRows(
     const float* X, uint64_t in_stride, uint32_t row_beg, uint32_t rows,
     const __nv_bfloat16* const (&W)[NW], uint64_t w_stride, uint32_t w_col_beg,
     uint32_t cols, uint32_t K, uint32_t linear_id, Emit emit)
@@ -365,7 +402,7 @@ __device__ __forceinline__ void ThinStagedGemm(
     constexpr uint32_t kCons = kThinStagedConsumerThreads;
     constexpr uint32_t kProd = kThreads - kCons;
     constexpr uint32_t kCpt = kThinStagedColsPerThread;
-    constexpr uint32_t kR = kThinStagedMaxRows;
+    constexpr uint32_t kR = RR;   // == rows
     extern __shared__ __align__(16) unsigned char thin_staged_smem[];
     uint64_t* full = reinterpret_cast<uint64_t*>(thin_staged_smem);
     uint64_t* empty = full + kThinStagedMaxSlots;
@@ -440,24 +477,7 @@ __device__ __forceinline__ void ThinStagedGemm(
             for (uint32_t j = 0u; j < kCpt; j++) {
                 const uint32_t c = linear_id + j * kCons;
                 if (c >= cols) break;
-                for (uint32_t k0 = 0u; k0 < kb; k0 += 4u) {
-                    #pragma unroll
-                    for (uint32_t d = 0u; d < 4u; d++) {
-                        const uint32_t k = k0 + d;
-                        float wv[NW];
-                        #pragma unroll
-                        for (uint32_t w = 0u; w < NW; w++)
-                            wv[w] = __bfloat162float(sW[(w * kb + k) * cols + c]);
-                        #pragma unroll
-                        for (uint32_t r = 0u; r < kR; r++) {
-                            if (r < rows) {
-                                const float a = sX[r * kb + k];
-                                #pragma unroll
-                                for (uint32_t w = 0u; w < NW; w++) acc[j][r][w] += a * wv[w];
-                            }
-                        }
-                    }
-                }
+                thin_detail::StagedConsumeColumn<RR, NW>(sW, sX, kb, cols, c, acc[j]);
             }
             thin_detail::MbarArrive(&empty[s]);
         }
@@ -475,10 +495,24 @@ __device__ __forceinline__ void ThinStagedGemm(
             const uint32_t c = linear_id + j * kCons;
             if (c >= cols) break;
             #pragma unroll
-            for (uint32_t r = 0u; r < kR; r++) {
-                if (r < rows) emit(r, c, acc[j][r]);
-            }
+            for (uint32_t r = 0u; r < kR; r++) emit(r, c, acc[j][r]);
         }
+    }
+}
+
+// emit(r, c, acc) once per valid (row r, col c) of the job, acc[NW] the
+// per-weight dot products; r/c are offsets from row_beg / the first column.
+template <uint32_t NW, typename Emit>
+__device__ __forceinline__ void ThinStagedGemm(
+    const float* X, uint64_t in_stride, uint32_t row_beg, uint32_t rows,
+    const __nv_bfloat16* const (&W)[NW], uint64_t w_stride, uint32_t w_col_beg,
+    uint32_t cols, uint32_t K, uint32_t linear_id, Emit emit)
+{
+    switch (rows) {
+    case 1u: ThinStagedGemmRows<1u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit); break;
+    case 2u: ThinStagedGemmRows<2u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit); break;
+    case 3u: ThinStagedGemmRows<3u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit); break;
+    default: ThinStagedGemmRows<4u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit); break;
     }
 }
 
