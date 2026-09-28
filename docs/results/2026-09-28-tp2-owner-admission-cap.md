@@ -121,10 +121,19 @@ which is a scheduling change deliberately **out of scope** for this narrow admis
 ## 6. Gates
 
 `scripts/run_gates.sh --arch sm_89 --build-only`: **build ok (2m51s, 15 targets)** — every gate
-binary links against the fix with no compile errors. CPU-only checks already pass
-(`parallel-strategies-test` 42 passed, `result-store-test` 3 passed). The full 20-gate run needs
-4 GPUs (`sop_test` Gates B/C/D) and is **queued** behind two 4-GPU reservations on a busy box;
-result to be appended when the run lands.
+binary links against the fix with no compile errors. CPU-only checks pass
+(`parallel-strategies-test` 42 passed, `result-store-test` 3 passed).
+
+2-GPU subset (`--gpus "0 1" --skip sop,sop_unsupported,coord,step6p5`) on the fix — all
+2-GPU-capable gates PASS: `datablock` 18, `workerop` 5, `expert_ffn` tol, `model_format` 4,
+`sdk_layer_shape` 14, `sdk_workerop` 6, `sdk_sop` 9, `sdk_coord` 9, `graph_runtime` 3,
+`group_runtime` 3, `pipeline` 18, `denseweight` 19, `sop_gate` 8. `runtime_api` reports
+`gpu id 2 out of range [0,2)` (needs 3 devices) and `wheel`/`movement` print `[SKIP] needs 4
+CUDA devices` — both are GPU-count limitations on a 2-GPU run, not regressions from the fix.
+
+The remaining 4-GPU gates (`sop` Gates B/C/D, `sop_unsupported`, `wheel`, `movement`,
+`runtime_api`, `coord`, `step6p5`) are **queued** (`gpu run --gpus 4`), behind two 4-GPU
+reservations on a busy box; results to be appended when the run lands.
 
 ## Artifacts (gpu_node)
 
