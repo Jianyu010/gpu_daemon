@@ -385,6 +385,18 @@ deterioration beyond spread → H5 NOT acceptable as is.** Hypothesis: the extra
 inlined into every staged body change code generation of the rows ≤ 4 path. Next: H5b (4 consumer warps
 for ≥ 8-row buckets, queued) and then keeping the ≥ 8-row bucket out of line.
 
+#### H5b / H5c
+
+- **H5b** (`e0c5c05`: ≥ 8-row buckets split each column's rows over 2 thread groups = 4 consumer warps, 4 producer
+  warps): op_body_bench down 16×48 384 µs (H5 518), 8×48 289 µs; out_proj 16×48 135 µs. E2E vs v5c
+  (`/data/ljy/sb/h5b/`, all bit-identical): T=1 67.21 / 67.17 vs 67.17 / 67.23 ms (flat), **T=16 173.92 / 173.83 vs
+  202.56 / 202.27 ms (−14.1%)**, T=64 / T=1024 flat, T=4 85.92 / 86.63 vs 85.45 / 85.68 ms (+0.3 to +1.1%, ranges
+  overlap), K=4 T=4 88.0 / 88.3 vs 89.0 / 89.1 tok/s (−0.9%). T=4 borderline → a longer A/B (15 K=1 repeats,
+  3 arms each, `/data/ljy/sb/run_h5b_long.sh`) and full 4-GPU gates on `e0c5c05` (`/data/ljy/sb/gates5/`) queued.
+- **H5c** (`530c0ee`: ≥ 8-row buckets `__noinline__`): **REFUTED** — T=1 69.43 / 69.1 ms (+4%), T=16 183.6 ms,
+  T=64 583 ms (+2.6%) (`/data/ljy/sb/h5c/`). Reverted (`2693dd9`). Code generation of the staged bodies is
+  sensitive: the same rows ≤ 4 path measured T=1 66.8 / 68.6 / 67.2 / 69.4 ms across v5c / H5 / H5b / H5c.
+
 ## Line 3 — SOP boundary
 
 ### sb-issmark (hp-laptop) — where the boundary goes (VERIFIED, spot-checked)
@@ -446,3 +458,5 @@ Prediction: ≥ 30 µs off each of 129 boundaries (≈ 4 ms per T=1 request); re
 | 2026-09-29 | H5 rows ≤ 16: T=16 −6.7% but T=1 +2.7% (deterioration) | `claude/sb-thin-staged16` first commit | `/data/ljy/sb/h5/` |
 | 2026-09-29 | H5b (4 consumer warps for ≥ 8 rows) built + queued | H5b commit | `/data/ljy/sb/h5b/` |
 | 2026-09-29 | sb-issmark done: boundary 190 µs = cleanup 32 + wait 17.5 + issuer 122 + pickup 4 (spot-checked) | `b9a1b18` (claude/sb-issuer-marks) | `/data/ljy/sb-issmark/` |
+| 2026-09-29 | H5b: T=16 −14.1%, T=1 flat, T=4 borderline; long A/B + gates queued | `e0c5c05` | `/data/ljy/sb/h5b/` |
+| 2026-09-29 | H5c refuted (T=1 +4%), reverted | `2693dd9` | `/data/ljy/sb/h5c/` |
