@@ -216,6 +216,21 @@ copies run at the no-consumer rate while the chain runs underneath. Prediction: 
 120 µs per job (vs 352 µs production 1×256), i.e. a one-wave down stage ~3× faster; qkv/gdn_input
 narrow jobs ≈ 90 µs. Refuted if down 1×48 > 200 µs.
 
+#### v3 probe — REFUTED (`/data/ljy/sb/probe2/p89-c{1,107}.log`)
+
+Warp-specialised producer/consumer with per-slot mbarriers (`WsKernel` in stream_probe.cu):
+C=48 best 215.5 µs (7.8 GB/s/CTA, kb 64) vs lock-step ring 228 µs and copy-only ring 101 µs;
+C=96 338 µs, C=128 410 µs. Ring depth (4/8/16) and consumer-warp count (2/4) change nothing;
+7 consumer warps are 2.5× worse. Per block: ≈ 250 ns fixed + ≈ 10 ns (≈ 20 cycles) per k.
+So the limiter is the CONSUMER's serial per-column chain, not the copies: bit-identity pins every
+output to one K-long FMA chain (down: 17408), whose floor is the FMA latency (≈ 4 cycles/k ⇒
+≈ 35 µs), and the current consumer loop runs at ≈ 20 cycles/k.
+
+Next (v4 probe): compile-time kb, float4 X loads, pointer-stepped W, blocks up to 128 k-rows —
+measure consumer cycles/k directly. If it cannot get below ~8 cycles/k (≈ 70 µs for down), the
+bit-identical staged line is capped at ≈ 2–3× per stage and a k-split GEMV (deterministic, but a
+numeric change needing owner approval) becomes the next question.
+
 ### hp-laptop jobs (planned; none dispatched before the H1 verdict)
 
 | job | branch / worktree | what | when |
@@ -236,3 +251,4 @@ narrow jobs ≈ 90 µs. Refuted if down 1×48 > 200 µs.
 | 2026-09-29 | H2 v2 (8 slots, unrolled consumer) built | `d2501a8` | queued `/data/ljy/sb/run_v2.sh` |
 | 2026-09-29 | H2 v2 op_body_bench — refuted; E2E cancelled | `d2501a8` | `/data/ljy/sb/obb/h2v2-*.log` |
 | 2026-09-29 | stream_probe: ring rate depth-independent, lock-step consumer halves it | `stream_probe.cu` commit | `/data/ljy/sb/probe/` |
+| 2026-09-29 | v3 warp-specialised probe — refuted (consumer chain bound) | stream_probe v3 commit | `/data/ljy/sb/probe2/` |
