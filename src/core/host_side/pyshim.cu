@@ -646,8 +646,8 @@ int64_t tapid_fetch_with_token_ids(TapidSession* s, uint64_t request_id,
         std::vector<TokenId> tokens;
         uint32_t rows = 0u, cols = 0u;
         const bool ok = s->sched.FetchResultWithTokenIds(
-            request_id, std::chrono::milliseconds(timeout_ms), payload, tokens,
-            rows, cols);
+            request_id, payload, tokens, rows, cols,
+            std::chrono::milliseconds(timeout_ms));
         if (!ok) {
             SetError("fetch_with_token_ids timed out with nothing queued. For a "
                      "decode slot this usually means the daemon stopped (EOS or "
