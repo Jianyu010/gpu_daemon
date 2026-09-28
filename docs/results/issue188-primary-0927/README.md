@@ -209,6 +209,21 @@ from the RMSNorm scalar. I reran this CPU probe with GPUs hidden and reproduced
 both records. This localizes the route flips to the layer-34 mixer input,
 without yet identifying which earlier operation accumulated the drift.
 
+The queued four-card prefix trace then completed all router boundaries through
+layer 34 (`full48-route-trace-0-34.json`, exit 0, same library SHA-256 as the
+full48 numerical run). The selected expert-ID **sets match HF on every one
+of the 1024 rows at each layer 0–33**. The first set mismatches are at layer
+34, rows 147 and 890, exactly matching the separate actual-carrier capture.
+I independently checked that the layer-34 router carrier's residual payload
+is bitwise equal to the earlier layer-34 mixer capture and that the selected
+IDs agree across both runs. Across all rows, mixer-residual relative RMS is
+1.15e-6 at layer 0, 1.60e-6 at layer 19, 2.91e-6 at layer 27, 5.72e-6 at
+layer 31, and 7.95e-6 at layer 34. This is accumulated numerical drift from
+the beginning of the stack, not an earlier discrete routing mismatch. The
+near-tied layer-34 boundaries are where it first changes the selected set.
+The trace does not identify one erroneous upstream operation, so there is
+still no justified code correction for the full48/1024 gate.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This
