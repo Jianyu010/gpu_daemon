@@ -220,15 +220,18 @@ def _agg(deltas):
     return rows
 
 
-def _print(title, rows, limit=None, do_sum=False):
+def _print(title, rows, limit=None, do_sum=False, n_waves=1):
     print(f"\n## {title}")
-    print(f"{'pair':<36s} {'n':>6s} {'median_us':>10s} {'p90_us':>9s}" +
-          (" {'sum_ms':>9s}" if do_sum else ""))
+    header = f"{'pair':<36s} {'n':>6s} {'median_us':>10s} {'p90_us':>9s}"
+    if do_sum:
+        header += f" {'sum_ms/req':>11s}"
+    print(header)
     for r in rows[:limit]:
         lab = f"{r['s']}->{r['e']}"
         line = f"{lab:<36s} {r['n']:>6d} {r['median']/1e3:>10.2f} {r['p90']/1e3:>9.2f}"
         if do_sum:
-            line += f" {r['sum']/1e6:>9.3f}"
+            per_req = r["median"] * (r["n"] / n_waves) / 1e6
+            line += f" {per_req:>11.3f}"
         print(line)
 
 
@@ -266,8 +269,9 @@ def main(argv=None):
                     if c1 > c0:
                         class_deltas.setdefault(cls, []).append((l0, l1, c1 - c0))
 
-        print(f"\n{'='*82}\n# {Path(p).name}  (T={tokens}, {len(cfg['waves'])} repeats)\n{'='*82}")
-        _print(f"issuer serial per SOP (T={tokens})", _agg(issuer_all), do_sum=True)
+        n_waves = len(cfg["waves"])
+        print(f"\n{'='*82}\n# {Path(p).name}  (T={tokens}, {n_waves} repeats)\n{'='*82}")
+        _print(f"issuer serial per SOP (T={tokens})", _agg(issuer_all), do_sum=True, n_waves=n_waves)
         _print(f"cleanup tail per SOP (T={tokens})", _agg(cleanup_all))
 
         print(f"\n## by node class (issuer pairs, T={tokens}; median>0.3us shown)")
