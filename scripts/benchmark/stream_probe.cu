@@ -124,6 +124,17 @@ __device__ __forceinline__ void MbarWait(unsigned long long* b, unsigned parity)
                      : "=r"(done) : "r"(SmemAddr(b)), "r"(parity) : "memory");
     }
 }
+template <int NS>
+__device__ __forceinline__ void MbarWaitSleep(unsigned long long* b, unsigned parity)
+{
+    unsigned done = 0;
+    while (true) {
+        asm volatile("{ .reg .pred p; mbarrier.test_wait.parity.shared.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }\n"
+                     : "=r"(done) : "r"(SmemAddr(b)), "r"(parity) : "memory");
+        if (done) break;
+        __nanosleep(NS);
+    }
+}
 __device__ __forceinline__ void MbarInval(unsigned long long* b)
 {
     asm volatile("mbarrier.inval.shared.b64 [%0];\n" :: "r"(SmemAddr(b)));
@@ -251,6 +262,58 @@ __global__ void Ws2Kernel(const float* x, const __nv_bfloat16* W, float* y,
         for (int b = 0; b < nb; b++) {
             const int s = b % S;
             MbarWait(&full[s], (b / S) & 1);
+            if (t < C) acc = ConsumeBlock<KB>(ring + (size_t)s * slot, C, t, acc);
+            MbarArrive(&empty[s]);
+        }
+    }
+    __syncthreads();
+    if (t == 0) for (int s = 0; s < S; s++) { MbarInval(&full[s]); MbarInval(&empty[s]); }
+    if (t < C) y[col0 + t] = acc;
+}
+
+template <int S, int KB, int NS>
+__global__ void Ws3Kernel(const float* x, const __nv_bfloat16* W, float* y,
+                          int K, int N, int C, int cons_warps)
+{
+    extern __shared__ __align__(16) unsigned char smem[];
+    unsigned long long* full = (unsigned long long*)smem;
+    unsigned long long* empty = full + S;
+    unsigned char* ring = smem + 256;
+    const int col0 = blockIdx.x * C;
+    const int cpr = C / 8, wch = KB * cpr, xch = KB / 4;
+    const int slot = KB * C * 2 + KB * 4;
+    const int nb = K / KB;
+    const int t = threadIdx.x;
+    const int n_cons = cons_warps * 32;
+    const int n_prod = kThreads - n_cons;
+    if (t == 0) {
+        for (int s = 0; s < S; s++) { MbarInit(&full[s], n_prod); MbarInit(&empty[s], n_cons); }
+    }
+    __syncthreads();
+    float acc = 0.f;
+    if (t >= n_cons) {
+        const int p = t - n_cons;
+        for (int b = 0; b < nb; b++) {
+            const int s = b % S;
+            if (b >= S) MbarWaitSleep<NS>(&empty[s], ((b / S) - 1) & 1);
+            unsigned char* base = ring + (size_t)s * slot;
+            const size_t k0 = (size_t)b * KB;
+            for (int i = p; i < wch + xch; i += n_prod) {
+                if (i < wch) {
+                    const int k = i / cpr, c8 = (i % cpr) * 8;
+                    Cp16(base + ((size_t)k * C + c8) * 2, W + (k0 + k) * N + col0 + c8);
+                } else {
+                    const int k4 = (i - wch) * 4;
+                    Cp16(base + (size_t)KB * C * 2 + k4 * 4, x + k0 + k4);
+                }
+            }
+            MbarCpAsyncArrive(&full[s]);
+        }
+        asm volatile("cp.async.wait_all;\n");
+    } else {
+        for (int b = 0; b < nb; b++) {
+            const int s = b % S;
+            MbarWaitSleep<NS>(&full[s], (b / S) & 1);
             if (t < C) acc = ConsumeBlock<KB>(ring + (size_t)s * slot, C, t, acc);
             MbarArrive(&empty[s]);
         }
@@ -519,6 +582,23 @@ int main(int argc, char** argv)
             TMA(4, 32, 4, "tma_s4"); TMA(8, 32, 4, "tma_s8"); TMA(4, 64, 4, "tma_s4");
             TMA(8, 64, 4, "tma_s8"); TMA(3, 128, 4, "tma_s3"); TMA(16, 32, 4, "tma_s16");
             TMA(6, 64, 4, "tma_s6");
+        }
+#define WS3(S, KB, CW, NS, name)                                                         \
+        {                                                                                \
+            const int slot = KB * C * 2 + KB * 4;                                        \
+            if ((size_t)slot * S + 256 <= 48 * 1024 && K % KB == 0 && C <= CW * 32) {   \
+                auto kern = Ws3Kernel<S, KB, NS>;                                        \
+                CK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize,\
+                                        slot * S + 256));                                \
+                report(name, KB, timeit([&] { kern<<<grid, kThreads, slot * S + 256>>>(  \
+                    x, W, y, K, N, C, CW); }));                                          \
+            }                                                                            \
+        }
+        if (C <= 128) {
+            WS3(3, 128, 4, 32, "ws3_n32"); WS3(3, 128, 4, 128, "ws3_n128"); WS3(3, 128, 4, 512, "ws3_n512");
+            WS3(6, 64, 4, 32, "ws3_n32"); WS3(6, 64, 4, 128, "ws3_n128"); WS3(6, 64, 4, 512, "ws3_n512");
+            WS3(12, 32, 4, 128, "ws3_n128"); WS3(6, 64, 2, 128, "ws3c2_n128"); WS3(6, 64, 1, 128, "ws3c1_n128");
+            WS3(3, 128, 2, 128, "ws3c2_n128");
         }
         if (C <= 128) {
             CONLY(32); CONLY(64); CONLY(128);
