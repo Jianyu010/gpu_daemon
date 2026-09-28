@@ -190,3 +190,23 @@ observed RMS 0.003836738, residual RMS 3.8e-7. This is strong evidence for a
 single routing change, but the running actual-carrier capture is needed to
 confirm the GPU's selected ID. The standalone router agrees with HF on the
 exact HF input, so blaming the router's fixed mapping would be unsupported.
+
+An additional one-card GPU check ran only layer 34's mixer/router on the exact
+HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
+21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This
+points to accumulated pre-layer-34 carrier drift rather than a fixed layer-34
+weight or index mapping. A CPU recomputation from the actual checkpoint makes
+the swap prediction reproducible (`expert-swap-34-147.json`).
+
+HF and TAPID also sum selected experts in different fixed orders. CPU sampling
+on row 147 at layers 0, 2, 23, 31, 33 and 34 measured relative differences
+5.4–7.6e-8 from reordering identical contribution vectors. That is a possible
+small source of cumulative drift, but does **not** by itself establish the
+cause of the layer-34 route flip. No speculative order change was merged.
+
+An attempted one-card replay with one session per layer matched layer 0's
+four-card result exactly, then its second session timed out. A same-session
+one-card replay also completed layer 0 but was stopped because repacking all
+256 experts at every layer could not finish within its scheduled GPU window.
+Neither attempt supplies a layer-34 actual carrier; both are excluded from
+acceptance. The queued four-card capture remains the authoritative next test.
