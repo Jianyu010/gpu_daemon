@@ -180,3 +180,13 @@ An isolated GPU router fed the exact HF mixer output at each of 48 layers
 selected the same expert IDs as HF at all 1024 rows. Thus a fixed wrong
 router mapping is ruled out. A separate run is capturing the router fed by
 TAPID's actual layer-34 mixer output; that result is pending.
+
+The first HF boundary at layer 34/token row 147 is expert 21 versus 249:
+HF logits are -4.3795108795 and -4.3795151711 (gap 4.2915e-6).
+Recomputing the two expert FFNs from the checkpoint and replacing expert 21
+with 249 at HF's eighth-expert weight predicts the observed MoE-output error
+almost exactly: cosine similarity 0.99999988, predicted RMS 0.003836744,
+observed RMS 0.003836738, residual RMS 3.8e-7. This is strong evidence for a
+single routing change, but the running actual-carrier capture is needed to
+confirm the GPU's selected ID. The standalone router agrees with HF on the
+exact HF input, so blaming the router's fixed mapping would be unsupported.
