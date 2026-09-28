@@ -326,6 +326,21 @@ remains. This demonstrates that the update order is a contributor to local
 numerical error, but cannot alone explain that row's local difference or the
 full-stack route flip. No GDN change is justified by this experiment alone.
 
+A further queued one-GPU component test held HF's recurrent GDN output-projection
+input fixed and replayed only the bias-free projection with a CPU ascending-K
+FP32 FMA loop, matching TAPID's documented thin/staged accumulation order
+(`gdn-projection-order-34.json`, exit 0). The HF chunk replay still matched
+the saved reference bitwise, and the TAPID capture's golden residual matched
+the HF residual bitwise. On row 147, the recurrent-only difference left 97.8%
+of TAPID's isolated error RMS; additionally accounting for this projection
+order left 57.3% of the original error RMS. On row 890, it left 22.3%. The
+projection-order vector has cosine 0.817 with the row-147 recurrent-subtracted
+error and 0.956 on row 890. This makes projection order a substantial local
+contributor, but the experiment uses HF's gated input rather than a captured
+TAPID pre-projection tensor. CPU FMA behavior may differ from GPU FTZ handling,
+and the remaining row-147 error is material. Neither a root cause for all
+local error nor a full-stack numerical fix is established.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This

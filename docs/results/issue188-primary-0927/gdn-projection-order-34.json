@@ -1,0 +1,51 @@
+{
+  "schema": "ep188.gdn.output_projection_order_probe.v1",
+  "layer": 34,
+  "rows": [
+    147,
+    890
+  ],
+  "reference_sha256": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+  "tapid_capture_sha256": "cacd053a3e33d3e2e111ae0051c5d29a403ad87753dcf34c382033d0845aaae1",
+  "serial_source_sha256": "4873cb258f393d2ae6419a1dd6d136aeb9b2635806f1fe5230c08962f4c82bff",
+  "hf_chunk_reproduces_reference_bitwise": true,
+  "comparison": {
+    "147": {
+      "tapid_vs_recurrent_delta": {
+        "first_rms": 6.623357105816168e-08,
+        "second_rms": 2.0031119198283164e-08,
+        "cosine": 0.22460681871406576,
+        "difference_rms": 6.47467784041849e-08,
+        "difference_over_first_rms": 0.9775522800564206
+      },
+      "leftover_vs_projection_delta": {
+        "first_rms": 6.47467784041849e-08,
+        "second_rms": 5.962561911917284e-08,
+        "cosine": 0.8168792875860715,
+        "difference_rms": 3.794898864226485e-08,
+        "difference_over_first_rms": 0.5861139284083982
+      },
+      "after_projection_over_tapid_rms": 0.5729570070884553,
+      "projection_delta_rms": 5.962561911917284e-08
+    },
+    "890": {
+      "tapid_vs_recurrent_delta": {
+        "first_rms": 7.649259538485413e-08,
+        "second_rms": 3.595432148571394e-08,
+        "cosine": 0.6904117084747028,
+        "difference_rms": 5.7846654732785716e-08,
+        "difference_over_first_rms": 0.7562386194604087
+      },
+      "leftover_vs_projection_delta": {
+        "first_rms": 5.7846654732785716e-08,
+        "second_rms": 5.708491014821198e-08,
+        "cosine": 0.955891145035887,
+        "difference_rms": 1.70847951690579e-08,
+        "difference_over_first_rms": 0.2953462952694266
+      },
+      "after_projection_over_tapid_rms": 0.22335227459729737,
+      "projection_delta_rms": 5.708491014821198e-08
+    }
+  },
+  "scope": "Only out_proj reduction order changes on HF recurrent gated input; TAPID upstream intermediates are not captured."
+}
