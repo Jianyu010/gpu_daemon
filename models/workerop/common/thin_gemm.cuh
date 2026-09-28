@@ -245,14 +245,14 @@ __device__ __forceinline__ bool ThinGemmColumnTagged(
 // ============================================================================
 
 constexpr uint32_t kThinStagedMaxRows = 4u;
-constexpr uint32_t kThinStagedSlots = 4u;            // ring depth (compile-time wait count)
-constexpr uint32_t kThinStagedSlotBytes = 12u * 1024u;
-constexpr uint32_t kThinStagedMinKb = 16u;
+constexpr uint32_t kThinStagedSlots = 8u;            // ring depth (compile-time wait count)
+constexpr uint32_t kThinStagedSlotBytes = 6u * 1024u;
+constexpr uint32_t kThinStagedMinKb = 8u;
 constexpr uint32_t kThinStagedMaxKb = 256u;
 static_assert(kThinStagedSlots * kThinStagedSlotBytes <= 48u * 1024u,
               "staged thin ring must stay inside the worker smem reservation");
 
-// Largest power-of-two K block in [16, 256] whose slot fits and divides K;
+// Largest power-of-two K block in [8, 256] whose slot fits and divides K;
 // 0 when none does.
 __host__ __device__ inline uint32_t ThinStagedKb(
     uint32_t n_weights, uint32_t rows, uint32_t cols, uint32_t K)
@@ -394,11 +394,17 @@ __device__ __forceinline__ void ThinStagedGemm(
             const uint32_t r = p / cols;
             const uint32_t c = p % cols;
             const float* xr = sX + (uint64_t)r * kb;
-            for (uint32_t k = 0u; k < kb; k++) {
-                const float a = xr[k];
+            // kb is a multiple of 8: unroll so the shared-memory loads of an
+            // 8-k run issue ahead of the (serial, k-ordered) FMA chain.
+            for (uint32_t k0 = 0u; k0 < kb; k0 += 8u) {
                 #pragma unroll
-                for (uint32_t w = 0u; w < NW; w++) {
-                    acc[j][w] += a * __bfloat162float(sW[((uint64_t)w * kb + k) * cols + c]);
+                for (uint32_t d = 0u; d < 8u; d++) {
+                    const uint32_t k = k0 + d;
+                    const float a = xr[k];
+                    #pragma unroll
+                    for (uint32_t w = 0u; w < NW; w++) {
+                        acc[j][w] += a * __bfloat162float(sW[(w * kb + k) * cols + c]);
+                    }
                 }
             }
         }
