@@ -342,6 +342,24 @@ bodies sum well below the SOP body: MLP 16 + 184 + 155 = 355 of 406 µs; GDN ≈
 ≈ 67 ms): SOP boundaries ≈ 22 ms (≈ 30%), gate_up 11.8, down 9.9, intra-SOP handoffs ≈ 10,
 gdn_input 6.2, out_proj 3.8. Next line: the SOP boundary (line 3).
 
+### Per-SM streaming ceiling vs CTA size (probes v8/v9, `/data/ljy/sb/probe{7,8}/`) — VERIFIED
+
+Plain 16-B register loads (`LDG.128`) of a [17408 × C] BF16 slab, per-CTA GB/s (1 CTA; 107 CTAs within 10%):
+
+| C | 256 thr × 4 in flight | 256 × 8 | 256 × 16 | 256 × 32 | 512 × 4 | 1024 × 4 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 48 | 17.0 | 20.5 | 22.2 | 23.4 | 35.7 | **50.1** (107 CTAs: 3.49 TB/s) |
+| 128 | 18.1 | 21.8 | 23.7 | 24.8 | 38.9 | 55.9 |
+
+- The per-SM stream scales with the number of issuing WARPS, far more than with loads in flight
+  per thread: 256 threads saturate at ~24 GB/s whatever the unroll; 1024 threads reach ~50–56 GB/s.
+- TAPID's worker CTA is 256 threads (8 warps), so every body is capped at ≈ 24 GB/s per SM ≈ 2.9 TB/s
+  over 120 workers — the staged v5c down stage (10.8 GB/s per CTA, 1.15 TB/s) and the thin gate_up
+  (26 GB/s per CTA on 68 CTAs, 1.75 TB/s) are within ~2× of that cap, not 3.5×.
+- **Candidate (NOT implemented, needs owner decision):** a larger worker CTA (512 threads) would lift
+  the ceiling toward ~40 GB/s/SM. It is a core-constant change (`N_THREADS_PER_WORKER`) that every
+  body's 16×16 thread layout, `__syncthreads` placement and register budget depends on.
+
 ### hp-laptop jobs (planned; none dispatched before the H1 verdict)
 
 | job | branch / worktree | what | when |
@@ -374,3 +392,5 @@ gdn_input 6.2, out_proj 3.8. Next line: the SOP boundary (line 3).
 | 2026-09-29 | profile decomposition v5c vs dev (boundaries now 30% of T=1) | `7fdefa5` | `/data/ljy/sb/prof/` |
 | 2026-09-29 | dispatched hp-laptop `sb-issmark` (line 3 issuer checkpoint measurement) | — | `~/oc-tasks/sb-issmark/` |
 | 2026-09-29 | full 4-GPU gates ALL PASS 20/20 on v5c | `7fdefa5` | `/data/ljy/sb/gates/gates.log` |
+| 2026-09-29 | PR #196 opened (v5c) — not merged, awaiting owner | `ec79e28`+docs | https://github.com/Jianyu010/gpu_daemon/pull/196 |
+| 2026-09-29 | probes v8/v9: per-SM stream ceiling scales with warps (256 thr ≈ 24 GB/s, 1024 thr ≈ 50) | stream_probe v8/v9 | `/data/ljy/sb/probe{7,8}/` |
