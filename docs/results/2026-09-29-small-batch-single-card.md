@@ -345,7 +345,8 @@ gdn_input 6.2, out_proj 3.8. Next line: the SOP boundary (line 3).
 
 | job | branch / worktree | what | when |
 |---|---|---|---|
-| `sb-thinstage` | `claude/sb-thin-staged` from `claude/small-batch-1c`, `~/wt/sb-thinstage` | op_body_bench-only prototype of a smem-staged thin GEMM body (cp.async W tiles, per-column k-order unchanged); per-CTA GB/s vs cols/stage depth; bit-identity vs current body on random data; CPU build + `gpu run --gpus 1` | after H1 verified |
+| `sb-thinstage` | — | NOT dispatched: the staged-body line needed tight probe/measure iterations and was done directly on `claude/sb-thin-staged` | — |
+| `sb-issmark` | `claude/sb-issuer-marks` from `ec79e28`, `~/wt/sb-issmark`, gpu_node `/data/ljy/worktrees/sb-issmark`, evidence `/data/ljy/sb-issmark/` | line 3 measurement: IssuerMark trace checkpoints across one JobIssuer iteration + CleanupTail, T=1/T=4 profile + production, per-checkpoint cost table (no fixes) | dispatched 2026-09-29 02:47 |
 | `sb-accept` | same branch | the acceptance chain for any candidate: interleaved `sb_bench` dev vs candidate (one `gpu run --gpus 1`), strict G1.0, full 4-GPU `run_gates.sh` | per candidate |
 
 ## 进度记录
@@ -370,3 +371,4 @@ gdn_input 6.2, out_proj 3.8. Next line: the SOP boundary (line 3).
 | 2026-09-29 | boundary lints OK; G1.0 strict + 4-GPU gates queued | — | `/data/ljy/sb/g10/`, `/data/ljy/sb/gates/` |
 | 2026-09-29 | G1.0 strict PASS on v5c (delta 0.0) | `7fdefa5` | `/data/ljy/sb/g10/` |
 | 2026-09-29 | profile decomposition v5c vs dev (boundaries now 30% of T=1) | `7fdefa5` | `/data/ljy/sb/prof/` |
+| 2026-09-29 | dispatched hp-laptop `sb-issmark` (line 3 issuer checkpoint measurement) | — | `~/oc-tasks/sb-issmark/` |
