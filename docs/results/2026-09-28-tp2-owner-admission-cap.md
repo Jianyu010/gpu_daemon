@@ -17,6 +17,10 @@ races ahead, and 88.7% of the TP-sum wait is rank 0 waiting for rank 1 to start 
 not admitted. Fix: admit the next `feed_seq == next_seq` term-in block **eagerly**, before the
 priority scan, so both ranks admit the same requests up-front.
 
+**Caveat (measured):** the fix makes admission flat on both ranks but does **not** recover
+throughput — the K-scan collapse is set by the per-layer cross-rank bcast+sum barrier, not by
+admission. See §5.
+
 ## 1. Evidence re-analysis
 
 Coordinator re-analysis of the existing traces (from `claude/tp-k16-wait`): the
@@ -88,7 +92,31 @@ is a no-op for non-terminal blocks, so mid-pipeline carriers are unaffected.
 
 ## 5. Before/after K-scan
 
-(TBD — filled after the post-fix production re-measure.)
+Production build, policy A, owner 1, warmup 1 + 3 repeats (median of repeats). Correctness
+`True` on every wave (golden + replica checks).
+
+| tokens | K | pre-fix tok/s | post-fix tok/s | admission (post-fix) |
+|---:|---:|---:|---:|---|
+| 4 | 2 | 50.27 | 48.05 / 49.07 / 50.49 | flat |
+| 4 | 4 | 48.95 | 45.04 / 44.95 / 44.83 | flat |
+| 4 | 8 | 26.36 | 27.01 / 25.61 / 26.77 | flat |
+| 4 | 16 | 12.36 | 11.66 / 12.68 / 12.53 | flat |
+| 32 | 8 | 186.53 | 162.63 / 158.91 / 168.31 | flat |
+| 32 | 16 | 87.78 | 75.02 / 85.52 / 80.93 | flat |
+
+The admission table is now flat on **both** ranks at K=16 (max admit0_ms rank0 6.83 / rank1
+6.72, vs 91.8 / 5076.3 pre-fix), and the RED regression passes. **But throughput is unchanged.**
+That is the decisive negative result: the admission cap is a real, owner-specific bug (now fixed),
+but it is a **symptom**, not the cause of the throughput collapse. With flat admission both ranks
+start every request within ~7 ms, yet each request still takes ~350 ms and the wave still takes
+~5.1 s, because the requests are serialized by the cross-rank bcast+sum barrier (~0.76 ms median
+issue gap, ~1.7 ms p50 bcast→sum; 6160 issue steps, 2048 cross-rank boundary arrivals in 5.1 s).
+UCC is 5.6/120 and rank 0's issuer is in `source_poll` ~91 % of the capture — the bottleneck is
+the per-layer cross-rank barrier, not admission. The pre-fix 5.0 s bcast→sum max does shrink to
+4.6 s (the admission-stagger tail), but the throughput is set by the steady-state barrier.
+
+The barrier congestion is the OLD doc's "fix direction 1" (fuse `core_tp_bcast`+`core_tp_sum`),
+which is a scheduling change deliberately **out of scope** for this narrow admission fix.
 
 ## 6. Gates
 
