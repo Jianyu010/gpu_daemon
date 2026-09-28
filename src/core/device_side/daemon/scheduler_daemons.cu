@@ -1062,6 +1062,37 @@ __device__ bool FrontierCandidateOutranks(const DataBlock* cand, uint32_t cand_p
     return cand_pc > best_pc;   // policy 0 (A): historical behaviour
 }
 
+// Issue #187 follow-up (tpsb-admit): eager entry admission. A NEW batch enters
+// through a term_in block whose pc is the program entry (the LOWEST pc), so the
+// historical scan below only admits it as a last-resort fallback when the issuer
+// has no higher-pc work ready. That couples admission to the issuer's idle
+// cadence, which is asymmetric across TP ranks: the residual owner does one extra
+// residual add per partial, so its issuer is always a hair behind and never finds
+// the "nothing ready" moment, while the other rank falls back constantly. The two
+// ranks then diverge at admission (the non-owner admits every request up-front,
+// the owner admits one-per-completion) and throughput collapses. Admit the next
+// feed_seq==next_seq term_in block EAGERLY, before any higher-pc work, so both
+// ranks admit the same requests up-front in the same strict order. EntryAdmissible
+// already enforces the in-flight quota and the strict feed_seq rail, so this only
+// re-orders WHEN the next batch is admitted, never WHICH or HOW MANY.
+__device__ DataBlock* FetchEagerEntry(DataBlock** pool_a, size_t n_a)
+{
+    for (size_t i = 0; i < n_a; i++) {
+        DataBlock* blk = pool_a[i];
+        if (blk == nullptr) continue;
+        BufferStatus st;
+        if (!SubstrateTerminalHintLoad(pool_a, n_a, i, st)) {
+            st = blk->status.load(cuda::memory_order_acquire);
+        }
+        if (st != B_READY) continue;
+        if (blk->pc == INVALID_PC) continue;
+        if (blk->pool_id != POOL_TERMINAL) continue;   // only a NEW batch, never a carrier
+        if (!tapid::ps::EntryAdmissible(blk)) continue;
+        if (TryClaimReadyBlock(blk)) return blk;
+    }
+    return nullptr;
+}
+
 __device__ DataBlock* FetchHighestPcReady(
     DataBlock** pool_a, size_t n_a,
     DataBlock** pool_b, size_t n_b)
@@ -1088,6 +1119,11 @@ __device__ DataBlock* FetchHighestPcReady(
     const uint32_t policy = d_config.rt_cfg->frontier_priority_policy;
 
     while (ShouldRun()) {
+        // Eager entry admission: drain the strict feed_seq rail up-front so both
+        // TP ranks admit the same requests regardless of their idle cadence.
+        DataBlock* eager = FetchEagerEntry(pool_a, n_a);
+        if (eager != nullptr) return eager;
+
         // Fix 2b: periodic authoritative reconciliation of the terminal mirror.
         // The poll-gating below never re-examines authoritative for a slot whose
         // mirror reads not-READY, so a stale-negative mirror (lost host->device
