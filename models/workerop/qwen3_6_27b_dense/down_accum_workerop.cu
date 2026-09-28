@@ -103,6 +103,25 @@ __device__ bool DownAccumMicroBody(tapid::TileCtx& ctx)
     const uint32_t tile_height = ctx.row_end - ctx.row_beg;
     const uint32_t tile_width  = ctx.col_end - ctx.col_beg;
 
+    // Staged thin rows (thin_gemm.cuh ThinStagedGemm): the whole CTA streams
+    // Wd/H k-blocks into shared memory; one accumulator per (row, col) in k
+    // order, bit-identical to the thin and micro-tile paths.
+    if (ctx.in_dtype == DType::F32 && Wd.dtype() == DType::BF16) {
+        const __nv_bfloat16* const w[1] = {Wd.raw_as<__nv_bfloat16>()};
+        const float* x = H.raw_as<float>();
+        if (tapid::ThinStagedEligible<1u>(x, ctx.in_stride, tile_height, w,
+                                          ctx.weight_stride, tile_col, tile_width, K)) {
+            tapid::ThinStagedGemm<1u>(
+                x, ctx.in_stride, tile_row, tile_height, w, ctx.weight_stride,
+                tile_col, tile_width, K, t.linear_id,
+                [&](uint32_t r, uint32_t c, const float* a) {
+                    const uint64_t i = (uint64_t)(tile_row + r) * ctx.out_stride + tile_col + c;
+                    Y[i] = a[0] + (add_res ? res[i] : 0.f);
+                });
+            return true;
+        }
+    }
+
     // Thin rows (models/workerop/common/thin_gemm.cuh): each thread owns one output column and one
     // row chunk (ThinGemmSlotFor), H and Wd streamed directly, no staging or
     // barriers. Bit-identical to the staged micro-tile path below.
