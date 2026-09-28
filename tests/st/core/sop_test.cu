@@ -48,6 +48,7 @@
 #include "core/shared/buffer_types.cuh"
 #include "core/shared/pipeline_validate.cuh"
 #include "core/shared/sop_registry.cuh"     // harness-side probes (the developer TU never includes this)
+#include "core/shared/parallel_strategies.cuh"  // harness-side: admission bookkeeping (issue #187 F1)
 #include "core/device_side/daemon/scheduler_daemons.cuh"  // harness-side: colour-bind unit (Gate B)
 #include "core/shared/device_config.cuh"
 #include "tapid/pipeline.cuh"
@@ -577,6 +578,150 @@ __global__ void EntryReleaseUnit(uint32_t* out) {
     if (free_ctr != nullptr) free_ctr->store(free_before, cuda::memory_order_release);
 }
 
+// Gate B unit — issue #187 F1: a transient post-budget claim failure must not
+// leave admission bookkeeping behind. The JobIssuer reserves the budget AND
+// calls NoteEntryAdmitted (advancing g_next_feed_seq under TP, bumping
+// g_inflight under a quota) before the failure-prone claims (sink, tile plan,
+// scoreboard, BindEntryReservedSet, BindNodeWorkSlabs, fan-out). On 53ec813
+// ReleaseIssueClaims returned the budget but did not undo that bookkeeping, so
+// the retried block was inadmissible forever (TP: feed_seq < g_next_feed_seq)
+// and the quota slot leaked. The fix rolls the bookkeeping back exactly.
+//
+// out[] witnesses (0 = false, 1 = true):
+//   0  TP quota: NoteEntryAdmitted bumped g_inflight to 1
+//   1  TP quota: NoteEntryAdmitted advanced g_next_feed_seq to 1
+//   2  precondition: BindEntryReservedSet bound the source before the failure
+//   3  F1: g_inflight back to 0 after ReleaseIssueClaims
+//   4  F1: g_next_feed_seq back to 0 after ReleaseIssueClaims
+//   5  retry admissible (EntryAdmissible true: feed_seq==next_seq, inflight<quota)
+//   6  budget returned to the free counter
+//   7  quota-only: g_inflight back to 0 after ReleaseIssueClaims
+
+// Device-safe default plan (MakeDefaultPlan is __host__ constexpr, so it cannot
+// run inside a kernel; NormalizePlan is __host__ __device__ and below yields the
+// same single-card plan).
+__device__ tapid::ps::ParallelPlan DefaultPlanDev()
+{
+    return tapid::ps::NormalizePlan(tapid::ps::ParallelPlan{});
+}
+
+__global__ void AdmissionRollbackUnit(uint32_t* out)
+{
+    for (int i = 0; i < 16; i++) out[i] = 0u;
+    ScoreBoard* sb = d_config.sb[0];
+    DataBlock* src = d_config.term_in[0];
+    auto* free_ctr = d_config.work_pool_free;
+    const size_t n_work = d_config.work_pool_size;
+    out[15] = (sb != nullptr && src != nullptr && free_ctr != nullptr &&
+               n_work >= 3u && d_config.term_in_size >= 1u) ? 1u : 0u;
+    if (out[15] == 0u) return;
+    const BufferStatus src_status0 = src->status.load(cuda::memory_order_acquire);
+    for (size_t i = 0; i < n_work; i++) {
+        d_config.work_pool[i]->bound_sb = nullptr;
+        d_config.work_pool[i]->status.store(B_CLEANED, cuda::memory_order_release);
+    }
+    const uint32_t free_before = free_ctr->load(cuda::memory_order_acquire);
+
+    // ---- Case 1: TP plan with an in-flight quota — both counter rails. ----
+    {
+        tapid::ps::ParallelPlan tp = DefaultPlanDev();
+        tp.tp_degree = 2u;
+        tp.tp_group = 0x3u;
+        tp.residual_owner = 0u;
+        tp.inflight_quota = 1u;
+        tapid::ps::g_plan_installed = tp;
+        tapid::ps::ResetEntryAdmission();   // g_inflight=0, g_next_feed_seq=0
+
+        src->feed_seq = 0u;
+        src->status.store(B_INUSE, cuda::memory_order_release);
+        src->bound_sb = nullptr;
+        src->retained_sink = 0u;
+
+        PipelineFrontier fr{};
+        fr.program_path = true;
+        fr.entry_source = true;
+        fr.budget_admitted = true;
+        fr.reserve_peak = 2u;
+        fr.block = src;
+        fr.ref = BlockRef{};
+        fr.step.flags = 0u;   // non-terminal: the sink comes from the work pool
+
+        if (free_ctr != nullptr) free_ctr->fetch_sub(2u, cuda::memory_order_acq_rel);
+        tapid::ps::NoteEntryAdmitted(src);
+        out[0] = (tapid::ps::g_inflight.load(cuda::memory_order_acquire) == 1u) ? 1u : 0u;
+        out[1] = (*reinterpret_cast<volatile uint64_t*>(&tapid::ps::g_next_feed_seq) == 1u)
+                     ? 1u : 0u;
+
+        DataBlock* sink = nullptr;
+        const bool got = ClaimPipelineSink(fr, 1u, &sink, true);
+        const bool bound = got && BindEntryReservedSet(sb, src, sink, 2u);
+        out[2] = (bound && src->bound_sb == sb) ? 1u : 0u;
+
+        ReleaseIssueClaims(fr, sink, sb);
+        out[3] = (tapid::ps::g_inflight.load(cuda::memory_order_acquire) == 0u) ? 1u : 0u;
+        out[4] = (*reinterpret_cast<volatile uint64_t*>(&tapid::ps::g_next_feed_seq) == 0u)
+                     ? 1u : 0u;
+
+        // The retry must be admissible again: feed_seq == next_seq and a free slot.
+        src->status.store(B_INUSE, cuda::memory_order_release);
+        out[5] = tapid::ps::EntryAdmissible(src) ? 1u : 0u;
+        out[6] = (free_ctr == nullptr ||
+                  free_ctr->load(cuda::memory_order_acquire) == free_before) ? 1u : 0u;
+
+        src->bound_sb = nullptr;
+        SubstrateTerminalHintStore(src, src_status0);
+        src->status.store(src_status0, cuda::memory_order_release);
+        ScoreBoardResetter(sb);
+        tapid::ps::ResetEntryAdmission();
+    }
+
+    // ---- Case 2: quota-only plan (no TP) — the in-flight slot leak alone. ----
+    {
+        tapid::ps::ParallelPlan q = DefaultPlanDev();
+        q.inflight_quota = 2u;
+        tapid::ps::g_plan_installed = q;
+        tapid::ps::ResetEntryAdmission();
+
+        src->feed_seq = 0u;
+        src->status.store(B_INUSE, cuda::memory_order_release);
+        src->bound_sb = nullptr;
+        src->retained_sink = 0u;
+
+        PipelineFrontier fr{};
+        fr.program_path = true;
+        fr.entry_source = true;
+        fr.budget_admitted = true;
+        fr.reserve_peak = 2u;
+        fr.block = src;
+        fr.ref = BlockRef{};
+        fr.step.flags = 0u;
+
+        if (free_ctr != nullptr) free_ctr->fetch_sub(2u, cuda::memory_order_acq_rel);
+        tapid::ps::NoteEntryAdmitted(src);   // g_inflight -> 1
+
+        DataBlock* sink = nullptr;
+        const bool got = ClaimPipelineSink(fr, 1u, &sink, true);
+        if (got) BindEntryReservedSet(sb, src, sink, 2u);
+        ReleaseIssueClaims(fr, sink, sb);
+
+        out[7] = (tapid::ps::g_inflight.load(cuda::memory_order_acquire) == 0u) ? 1u : 0u;
+
+        src->bound_sb = nullptr;
+        SubstrateTerminalHintStore(src, src_status0);
+        src->status.store(src_status0, cuda::memory_order_release);
+        ScoreBoardResetter(sb);
+    }
+
+    // Cleanup: restore the launch-time plan and counters, quiesce the pool.
+    tapid::ps::g_plan_installed = DefaultPlanDev();
+    tapid::ps::ResetEntryAdmission();
+    for (size_t i = 0; i < n_work; i++) {
+        d_config.work_pool[i]->bound_sb = nullptr;
+        d_config.work_pool[i]->status.store(B_CLEANED, cuda::memory_order_release);
+    }
+    if (free_ctr != nullptr) free_ctr->store(free_before, cuda::memory_order_release);
+}
+
 static void gate_b_entry_release_unit(int gpu0) {
     cudaSetDevice(gpu0);
     uint32_t* d_out = nullptr;
@@ -603,6 +748,160 @@ static void gate_b_entry_release_unit(int gpu0) {
            h_out[4] == 1u && h_out[5] == 1u && h_out[6] == 1u);
     report("B14 mid-pipeline guard (#44): failed attempt keeps source binding + ledger",
            h_out[7] == 1u && h_out[8] == 1u && h_out[9] == 1u);
+}
+
+static void gate_b_admission_rollback_unit(int gpu0) {
+    cudaSetDevice(gpu0);
+    uint32_t* d_out = nullptr;
+    uint32_t h_out[16] = {};
+    cudaMalloc(&d_out, sizeof(h_out));
+    cudaMemset(d_out, 0xEE, sizeof(h_out));
+    AdmissionRollbackUnit<<<1, 1>>>(d_out);
+    cudaError_t e = cudaDeviceSynchronize();
+    cudaMemcpy(h_out, d_out, sizeof(h_out), cudaMemcpyDeviceToHost);
+    cudaFree(d_out);
+
+    if (e != cudaSuccess || h_out[15] != 1u) {
+        report("B15 admission rollback unit: pool/scoreboard preconditions", false);
+        return;
+    }
+    report("B15 admission (TP quota): NoteEntryAdmitted bumped g_inflight and advanced seq",
+           h_out[0] == 1u && h_out[1] == 1u);
+    report("B16 admission rollback: failed attempt returns g_inflight (TP) and "
+           "re-admits the retry",
+           h_out[2] == 1u && h_out[3] == 1u && h_out[4] == 1u && h_out[5] == 1u &&
+               h_out[6] == 1u);
+    report("B17 admission rollback: quota-only failed attempt returns g_inflight",
+           h_out[7] == 1u);
+}
+
+// Gate B unit — issue #187 F4: reception-ring credit must follow SLOT availability.
+// A masked fan-out claims one ring slot per destination; the receiver releases the
+// slot when the consuming stage completes. Under TP with several requests in flight
+// those completions are out of order: a TP-sum partial stays in its slot until the
+// partner rank's partial lands. On 3460d3c a claim could only use slot
+// (claimed % depth), so one parked partial blocked every later send from that
+// sender even with depth-1 free slots. That is the TP2 K=8 deadlock
+// (`no ring credit dst=0 claimed=149 slot_released=8 want=9` with 13 of 16 slots
+// free, and the parked slot's partner already landed).
+//
+// Runs on the self ring (mask = self), with the daemons not yet launched.
+// out[] witnesses (0 = false, 1 = true):
+//   0  fill: depth claims succeed on distinct slots, sender epoch == slot epoch
+//   1  full ring: the next claim fails (capacity is still enforced)
+//   2  F4: first slot held, every other slot released -> a claim succeeds
+//   3  F4: that claim avoided the held slot
+//   4  F4: its sender epoch equals the chosen slot's epoch (resolve guard holds)
+//   5  after the held slot releases, the next claim succeeds with a matching epoch
+//   15 preconditions
+__global__ void RingCreditUnit(uint32_t* out)
+{
+    for (int i = 0; i < 16; i++) out[i] = 0u;
+    const uint32_t self = d_config.self_device_id;
+    const uint32_t depth = d_config.recv_ring_depth;
+    const uint32_t base = self * depth;
+    auto* released = d_config.peer_recv_released[self];
+    DataBlock* source = d_config.work_pool_size > 0u ? d_config.work_pool[0] : nullptr;
+    out[15] = (released != nullptr && source != nullptr && depth >= 2u &&
+               depth <= (uint32_t)MAX_RECV_RING_DEPTH_CAP &&
+               self < d_config.active_device_count &&
+               d_config.peer_recv_block[self][base] != nullptr &&
+               d_config.peer_recv_block[self][base + depth - 1u] != nullptr) ? 1u : 0u;
+    if (out[15] == 0u) return;
+
+    const uint32_t mask = 1u << self;
+    DataBlock* outputs[MAX_DEVICES];
+    BlockRef refs[MAX_DEVICES];
+    // Receiver-side release of one ring slot, as RecvReleaseSlab does it.
+    auto release_slot = [&](uint32_t slot) {
+        DataBlock* blk = d_config.peer_recv_block[self][base + slot];
+        blk->count.store(0u, cuda::memory_order_release);
+        SubstrateReleaseToCleaned(blk);   // bumps the slot epoch
+        released[base + slot].fetch_add(1u, cuda::memory_order_release);
+    };
+    auto claim = [&](uint32_t* slot_out, bool* epoch_ok) {
+        const bool ok = ClaimMaskedFanoutOutputs(nullptr, source, nullptr, 0u, mask,
+                                                 outputs, refs);
+        if (!ok || outputs[self] == nullptr) return false;
+        *slot_out = refs[self].dblock_id - (uint32_t)d_config.work_slabs - base;
+        *epoch_ok = (refs[self].slot_epoch == outputs[self]->slot_epoch);
+        return *slot_out < depth;
+    };
+
+    // (1) Fill the ring in claim order.
+    uint32_t held[MAX_RECV_RING_DEPTH_CAP];
+    uint32_t n_held = 0u;
+    bool fill_ok = true;
+    for (uint32_t k = 0; k < depth && fill_ok; k++) {
+        uint32_t slot = 0u;
+        bool epoch_ok = false;
+        fill_ok = claim(&slot, &epoch_ok) && epoch_ok;
+        for (uint32_t j = 0; j < n_held && fill_ok; j++) fill_ok = (held[j] != slot);
+        if (fill_ok) held[n_held++] = slot;
+    }
+    out[0] = (fill_ok && n_held == depth) ? 1u : 0u;
+
+    // (2) Every slot is held: no credit.
+    {
+        uint32_t slot = 0u;
+        bool epoch_ok = false;
+        out[1] = claim(&slot, &epoch_ok) ? 0u : 1u;
+    }
+
+    // (3) Out-of-order completion: release every slot except the first one claimed.
+    for (uint32_t j = 1; j < n_held; j++) release_slot(held[j]);
+
+    // (4) A slot is free, so the claim must succeed, and not on the parked slot.
+    uint32_t slot4 = 0u;
+    bool epoch4 = false;
+    const bool got4 = (n_held == depth) && claim(&slot4, &epoch4);
+    out[2] = got4 ? 1u : 0u;
+    out[3] = (got4 && slot4 != held[0]) ? 1u : 0u;
+    out[4] = (got4 && epoch4) ? 1u : 0u;
+
+    // (5) The parked slot completes; claims keep succeeding with matching epochs.
+    uint32_t slot5 = 0u;
+    bool epoch5 = false;
+    bool got5 = false;
+    if (n_held == depth) {
+        release_slot(held[0]);
+        got5 = claim(&slot5, &epoch5);
+    }
+    out[5] = (got5 && epoch5) ? 1u : 0u;
+
+    // Cleanup: release what (4)/(5) claimed so every slot's claims equal its
+    // releases, leaving the rings balanced for the daemon launch.
+    if (got4) release_slot(slot4);
+    if (got5) release_slot(slot5);
+    if (n_held != depth) {
+        for (uint32_t j = 0; j < n_held; j++) release_slot(held[j]);
+    }
+}
+
+static void gate_b_ring_credit_unit(int gpu0) {
+    cudaSetDevice(gpu0);
+    uint32_t* d_out = nullptr;
+    uint32_t h_out[16] = {};
+    cudaMalloc(&d_out, sizeof(h_out));
+    cudaMemset(d_out, 0xEE, sizeof(h_out));
+    RingCreditUnit<<<1, 1>>>(d_out);
+    cudaError_t e = cudaDeviceSynchronize();
+    cudaMemcpy(h_out, d_out, sizeof(h_out), cudaMemcpyDeviceToHost);
+    cudaFree(d_out);
+
+    if (e != cudaSuccess || h_out[15] != 1u) {
+        report("B18 ring credit unit: self reception-ring preconditions", false);
+        return;
+    }
+    report("B18 ring credit: fill claims distinct slots with matching epochs; "
+           "a full ring refuses the next claim",
+           h_out[0] == 1u && h_out[1] == 1u);
+    report("B19 ring credit (F4): one parked slot does not block a claim while "
+           "other slots are free",
+           h_out[2] == 1u && h_out[3] == 1u && h_out[4] == 1u);
+    report("B20 ring credit (F4): claims continue with matching epochs after the "
+           "parked slot releases",
+           h_out[5] == 1u);
 }
 
 // Gate B unit — terminal publish race (the 2026-09-15 first-request hang).
@@ -1135,6 +1434,8 @@ int main(int argc, char** argv) {
             gate_b_scratch_unit(gpu_ids[0]);   // before LaunchAll: pool/ledger quiescent
             gate_b_pinned_unit(gpu_ids[0]);    // before LaunchAll: pool/pinned-registry quiescent
             gate_b_entry_release_unit(gpu_ids[0]);   // before LaunchAll: pool/ledger quiescent
+            gate_b_admission_rollback_unit(gpu_ids[0]);  // before LaunchAll: plan/counters quiescent
+            gate_b_ring_credit_unit(gpu_ids[0]);     // before LaunchAll: reception rings quiescent
             gate_b_publish_race_unit(gpu_ids[0]);    // before LaunchAll: term_in quiescent
             scheduler.LaunchAll();
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
