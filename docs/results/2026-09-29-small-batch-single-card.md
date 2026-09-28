@@ -426,8 +426,10 @@ Prediction: ≥ 30 µs off each of 129 boundaries (≈ 4 ms per T=1 request); re
 | job | branch / worktree | what | when |
 |---|---|---|---|
 | `sb-thinstage` | — | NOT dispatched: the staged-body line needed tight probe/measure iterations and was done directly on `claude/sb-thin-staged` | — |
-| `sb-issmark` | `claude/sb-issuer-marks` from `ec79e28`, `~/wt/sb-issmark`, gpu_node `/data/ljy/worktrees/sb-issmark`, evidence `/data/ljy/sb-issmark/` | line 3 measurement: IssuerMark trace checkpoints across one JobIssuer iteration + CleanupTail, T=1/T=4 profile + production, per-checkpoint cost table (no fixes) | dispatched 2026-09-29 02:47 |
+| `sb-issmark` | `claude/sb-issuer-marks` from `ec79e28`, `~/wt/sb-issmark`, gpu_node `/data/ljy/worktrees/sb-issmark`, evidence `/data/ljy/sb-issmark/` | line 3 measurement: IssuerMark trace checkpoints across one JobIssuer iteration + CleanupTail, T=1/T=4 profile + production, per-checkpoint cost table (no fixes) | done 03:45 (`SB_ISSMARK_END`) |
 | `sb-accept` | same branch | the acceptance chain for any candidate: interleaved `sb_bench` dev vs candidate (one `gpu run --gpus 1`), strict G1.0, full 4-GPU `run_gates.sh` | per candidate |
+
+| `sb-planmemo` | `claude/sb-plan-memo` from `ea7f0c1`, `~/wt/sb-planmemo`, gpu_node `/data/ljy/worktrees/sb-planmemo`, evidence `/data/ljy/sb-planmemo/` | H6 implementation: per-pc issue-plan memo (SOP/tiling lookup, stage extents/tiles/shapes, worker descs, resolved weights), A/B vs H5b, gates | dispatched 2026-09-29 03:49 |
 
 ## 进度记录
 
@@ -460,3 +462,4 @@ Prediction: ≥ 30 µs off each of 129 boundaries (≈ 4 ms per T=1 request); re
 | 2026-09-29 | sb-issmark done: boundary 190 µs = cleanup 32 + wait 17.5 + issuer 122 + pickup 4 (spot-checked) | `b9a1b18` (claude/sb-issuer-marks) | `/data/ljy/sb-issmark/` |
 | 2026-09-29 | H5b: T=16 −14.1%, T=1 flat, T=4 borderline; long A/B + gates queued | `e0c5c05` | `/data/ljy/sb/h5b/` |
 | 2026-09-29 | H5c refuted (T=1 +4%), reverted | `2693dd9` | `/data/ljy/sb/h5c/` |
+| 2026-09-29 | dispatched hp-laptop `sb-planmemo` (H6) | `ea7f0c1` base | `~/oc-tasks/sb-planmemo/` |
