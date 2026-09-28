@@ -75,8 +75,8 @@ def main() -> int:
                         help="Local HF checkpoint dir of Qwen3.6-27B")
     parser.add_argument("--prompt", action="append", default=[],
                         help="Prompt text; repeat for concurrent prompts "
-                             "(up to %d decode slots). Default: the France one."
-                        % N_TERMINAL)
+                             "(bounded by the terminal pool, checked after "
+                             "the device opens). Default: the France one.")
     parser.add_argument("--max-tokens", type=int, default=16,
                         help="Token budget per prompt (device EOS/budget also "
                              "stops a slot earlier)")
@@ -94,11 +94,6 @@ def main() -> int:
     args = parser.parse_args()
 
     prompts = args.prompt or ["The capital of France is"]
-    if len(prompts) > N_TERMINAL:
-        raise SystemExit(
-            f"{len(prompts)} prompts but only {N_TERMINAL} decode slots; "
-            f"drop some --prompt flags"
-        )
     checkpoint = Path(args.checkpoint)
     eos = args.eos if args.eos is not None else resolve_eos(checkpoint)
 
@@ -107,6 +102,14 @@ def main() -> int:
 
     # ---- arm: bind -> launch -> program -> configure (runner order) ----
     session = TapidVllmSession([args.gpu])
+    # N_TERMINAL is an INDEX into the abi sizes table (see _configure_tapid_
+    # decode in the vLLM runner); the pool size is the value stored at it.
+    max_slots = int(session.abi[N_TERMINAL])
+    if len(prompts) > max_slots:
+        raise SystemExit(
+            f"{len(prompts)} prompts but only {max_slots} decode slots; "
+            f"drop some --prompt flags"
+        )
     t0 = time.perf_counter()
     weights = vllm_adapter.load_decoder_weights(checkpoint)
     tail = vllm_adapter.load_decode_tail_weights(checkpoint)
@@ -129,9 +132,9 @@ def main() -> int:
         timeout_ms=600_000,
     )
     vllm_adapter.configure_decode(
-        session, max_slots=N_TERMINAL, max_len=args.max_len, eos_id=eos
+        session, max_slots=max_slots, max_len=args.max_len, eos_id=eos
     )
-    print(f"armed: eos={eos}, slots={N_TERMINAL}, max_len={args.max_len}",
+    print(f"armed: eos={eos}, slots={max_slots}, max_len={args.max_len}",
           flush=True)
 
     # ---- submit every prefill up front: real slot-level concurrency ----
