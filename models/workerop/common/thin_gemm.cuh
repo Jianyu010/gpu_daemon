@@ -225,42 +225,59 @@ __device__ __forceinline__ bool ThinGemmColumnTagged(
 }
 
 // ============================================================================
-// Staged thin GEMM (small-batch H2, docs/results/2026-09-29-small-batch-single-card.md).
+// Staged thin GEMM (small-batch H2 v5, docs/results/2026-09-29-small-batch-single-card.md).
 //
 // The thin body above is latency-bound PER THREAD: a thread walks its column's
 // K chain with U register loads in flight, so a job costs the same whatever its
-// width, and narrow column tiles just idle threads. Here ALL threads of the CTA
-// stream 16-B cp.async chunks of the weight rows (and the X k-block) into a
-// kThinStagedSlots-deep shared-memory ring, and each (row, col) consumer walks K
-// from shared memory. Bytes in flight are bounded by shared memory, not by one
-// thread's registers, so a narrow job keeps its speed and a stage can be tiled
-// across every worker.
+// width and a T<=4 stage cannot use more workers by narrowing its columns.
+// Here the CTA is warp-specialised:
+//   * warps 0..1 CONSUME: thread t owns columns t, t+64, t+128, t+192 of the job,
+//     every row (<= kThinStagedMaxRows) and every weight -- ONE accumulator per
+//     (row, col, weight), zero-initialised, updated acc += x * w in increasing k
+//     with the same operand conversions as Column1/Column2, so outputs are
+//     bit-identical to the thin and micro-tile paths;
+//   * warps 2..7 PRODUCE: 16-B cp.async chunks of the weight k-rows and of the X
+//     k-block into a shared-memory ring; each producer thread signals the slot's
+//     `full` mbarrier with cp.async.mbarrier.arrive.noinc, consumers release the
+//     slot through its `empty` mbarrier.
+// The copy rate scales with the number of issuing warps and the consumer's
+// k-chain (~4.7 cycles/k) hides underneath it (stream_probe v4-v7).
 //
-// Bit-identity: every output is still ONE accumulator per (row, col, weight),
-// zero-initialised, updated acc += x * w in increasing k with the same operand
-// conversions -- the same fused multiply-add sequence as Column1/Column2.
-//
-// Must be called by EVERY thread of the worker CTA (it has __syncthreads), and
-// only when ThinStagedEligible() holds. BF16 weights, F32 activations.
+// Must be called by EVERY thread of the worker CTA, and only when
+// ThinStagedEligible() holds. BF16 weights, F32 activations.
 // ============================================================================
 
 constexpr uint32_t kThinStagedMaxRows = 4u;
-constexpr uint32_t kThinStagedSlots = 8u;            // ring depth (compile-time wait count)
-constexpr uint32_t kThinStagedSlotBytes = 6u * 1024u;
-constexpr uint32_t kThinStagedMinKb = 8u;
+constexpr uint32_t kThinStagedConsumerThreads = 64u;
+constexpr uint32_t kThinStagedColsPerThread = 4u;
+constexpr uint32_t kThinStagedMaxCols =
+    kThinStagedConsumerThreads * kThinStagedColsPerThread;       // 256
+constexpr uint32_t kThinStagedHeaderBytes = 256u;                 // mbarriers
+constexpr uint32_t kThinStagedRingBytes = 48u * 1024u - kThinStagedHeaderBytes;
+constexpr uint32_t kThinStagedMinSlots = 3u;
+constexpr uint32_t kThinStagedMaxSlots = 8u;
+constexpr uint32_t kThinStagedMinKb = 16u;
 constexpr uint32_t kThinStagedMaxKb = 256u;
-static_assert(kThinStagedSlots * kThinStagedSlotBytes <= 48u * 1024u,
+static_assert(kThinStagedHeaderBytes + kThinStagedRingBytes <= 48u * 1024u,
               "staged thin ring must stay inside the worker smem reservation");
+static_assert((uint32_t)N_THREADS_PER_WORKER > kThinStagedConsumerThreads + 32u,
+              "staged thin GEMM needs producer warps");
 
-// Largest power-of-two K block in [8, 256] whose slot fits and divides K;
-// 0 when none does.
+__host__ __device__ inline uint32_t ThinStagedSlotBytes(
+    uint32_t n_weights, uint32_t rows, uint32_t cols, uint32_t kb)
+{
+    return n_weights * kb * cols * 2u + rows * kb * 4u;
+}
+
+// Largest power-of-two K block in [16, 256] that divides K and leaves at least
+// kThinStagedMinSlots slots in the ring; 0 when none does.
 __host__ __device__ inline uint32_t ThinStagedKb(
     uint32_t n_weights, uint32_t rows, uint32_t cols, uint32_t K)
 {
     for (uint32_t kb = kThinStagedMaxKb; kb >= kThinStagedMinKb; kb >>= 1u) {
-        const uint64_t bytes = (uint64_t)n_weights * kb * cols * 2u +
-                               (uint64_t)rows * kb * 4u;
-        if (bytes <= kThinStagedSlotBytes && K % kb == 0u) return kb;
+        if (K % kb != 0u) continue;
+        if (ThinStagedSlotBytes(n_weights, rows, cols, kb) * kThinStagedMinSlots <=
+            kThinStagedRingBytes) return kb;
     }
     return 0u;
 }
@@ -269,27 +286,48 @@ __host__ __device__ inline bool ThinStagedShapeOk(
     uint32_t n_weights, uint32_t rows, uint32_t cols, uint32_t K)
 {
     return rows != 0u && rows <= kThinStagedMaxRows && cols != 0u &&
-           cols <= (uint32_t)N_THREADS_PER_WORKER && cols % 8u == 0u &&
-           rows * cols <= kThinStagedMaxRows * (uint32_t)N_THREADS_PER_WORKER &&
+           cols <= kThinStagedMaxCols && cols % 8u == 0u &&
            ThinStagedKb(n_weights, rows, cols, K) != 0u;
 }
 
 namespace thin_detail {
 
+__device__ __forceinline__ uint32_t SmemU32(const void* p)
+{
+    return (uint32_t)__cvta_generic_to_shared(p);
+}
 __device__ __forceinline__ void CpAsync16(void* smem_dst, const void* gmem_src)
 {
-    const uint32_t s = (uint32_t)__cvta_generic_to_shared(smem_dst);
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" :: "r"(s), "l"(gmem_src));
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n"
+                 :: "r"(SmemU32(smem_dst)), "l"(gmem_src) : "memory");
 }
-__device__ __forceinline__ void CpAsyncCommit()
+__device__ __forceinline__ void MbarInit(uint64_t* b, uint32_t count)
 {
-    asm volatile("cp.async.commit_group;\n" ::);
+    asm volatile("mbarrier.init.shared.b64 [%0], %1;\n" :: "r"(SmemU32(b)), "r"(count) : "memory");
 }
-__device__ __forceinline__ void CpAsyncWaitSlotsMinus2()
+__device__ __forceinline__ void MbarInval(uint64_t* b)
 {
-    asm volatile("cp.async.wait_group %0;\n" :: "n"(kThinStagedSlots - 2u));
+    asm volatile("mbarrier.inval.shared.b64 [%0];\n" :: "r"(SmemU32(b)) : "memory");
 }
-
+__device__ __forceinline__ void MbarArrive(uint64_t* b)
+{
+    asm volatile("{ .reg .b64 st; mbarrier.arrive.shared.b64 st, [%0]; }\n"
+                 :: "r"(SmemU32(b)) : "memory");
+}
+__device__ __forceinline__ void MbarCpAsyncArrive(uint64_t* b)
+{
+    asm volatile("cp.async.mbarrier.arrive.noinc.shared.b64 [%0];\n"
+                 :: "r"(SmemU32(b)) : "memory");
+}
+__device__ __forceinline__ void MbarWait(uint64_t* b, uint32_t parity)
+{
+    uint32_t done = 0u;
+    do {
+        asm volatile("{ .reg .pred p; mbarrier.test_wait.parity.shared.b64 p, [%1], %2;"
+                     " selp.u32 %0, 1, 0, p; }\n"
+                     : "=r"(done) : "r"(SmemU32(b)), "r"(parity) : "memory");
+    } while (done == 0u);
+}
 __device__ __forceinline__ bool Aligned16(const void* p)
 {
     return ((uintptr_t)p & 15u) == 0u;
@@ -324,100 +362,123 @@ __device__ __forceinline__ void ThinStagedGemm(
     uint32_t cols, uint32_t K, uint32_t linear_id, Emit emit)
 {
     constexpr uint32_t kThreads = (uint32_t)N_THREADS_PER_WORKER;
-    constexpr uint32_t kPairsPerThread = kThinStagedMaxRows;   // rows*cols <= 4*threads
+    constexpr uint32_t kCons = kThinStagedConsumerThreads;
+    constexpr uint32_t kProd = kThreads - kCons;
+    constexpr uint32_t kCpt = kThinStagedColsPerThread;
+    constexpr uint32_t kR = kThinStagedMaxRows;
     extern __shared__ __align__(16) unsigned char thin_staged_smem[];
+    uint64_t* full = reinterpret_cast<uint64_t*>(thin_staged_smem);
+    uint64_t* empty = full + kThinStagedMaxSlots;
+    unsigned char* ring = thin_staged_smem + kThinStagedHeaderBytes;
 
     const uint32_t kb = ThinStagedKb(NW, rows, cols, K);
+    const uint32_t slot_bytes = ThinStagedSlotBytes(NW, rows, cols, kb);
+    uint32_t n_slots = kThinStagedRingBytes / slot_bytes;
+    if (n_slots > kThinStagedMaxSlots) n_slots = kThinStagedMaxSlots;
     const uint32_t n_blocks = K / kb;
-    const uint32_t w_chunks_per_row = cols / 8u;             // 16-B chunks per weight k-row
-    const uint32_t w_chunks = NW * kb * w_chunks_per_row;
-    const uint32_t x_chunks_per_row = kb / 4u;
-    const uint32_t x_chunks = rows * x_chunks_per_row;
-    // Slot layout: [NW][kb][cols] bf16, then [rows][kb] f32.
     const uint32_t w_slot_elems = NW * kb * cols;
-    const uint32_t slot_bytes = w_slot_elems * 2u + rows * kb * 4u;
 
-    auto slot_ptr = [&](uint32_t slot) {
-        return thin_staged_smem + (uint64_t)slot * slot_bytes;
-    };
-    auto issue = [&](uint32_t block) {
-        unsigned char* base = slot_ptr(block % kThinStagedSlots);
-        const uint64_t k0 = (uint64_t)block * kb;
-        for (uint32_t i = linear_id; i < w_chunks + x_chunks; i += kThreads) {
-            if (i < w_chunks) {
-                const uint32_t w = i / (kb * w_chunks_per_row);
-                const uint32_t rem = i % (kb * w_chunks_per_row);
-                const uint32_t k = rem / w_chunks_per_row;
-                const uint32_t c8 = (rem % w_chunks_per_row) * 8u;
-                thin_detail::CpAsync16(
-                    base + ((uint64_t)(w * kb + k) * cols + c8) * 2u,
-                    W[w] + (k0 + k) * w_stride + w_col_beg + c8);
-            } else {
-                const uint32_t j = i - w_chunks;
-                const uint32_t r = j / x_chunks_per_row;
-                const uint32_t k4 = (j % x_chunks_per_row) * 4u;
-                thin_detail::CpAsync16(
-                    base + (uint64_t)w_slot_elems * 2u + ((uint64_t)r * kb + k4) * 4u,
-                    X + (uint64_t)(row_beg + r) * in_stride + k0 + k4);
-            }
+    if (linear_id == 0u) {
+        for (uint32_t s = 0u; s < n_slots; s++) {
+            thin_detail::MbarInit(&full[s], kProd);
+            thin_detail::MbarInit(&empty[s], kCons);
         }
-    };
-
-    // Consumer pairs p = linear_id + j*threads, (r, c) = (p / cols, p % cols).
-    const uint32_t n_pairs = rows * cols;
-    float acc[kPairsPerThread][NW];
-    #pragma unroll
-    for (uint32_t j = 0u; j < kPairsPerThread; j++) {
-        #pragma unroll
-        for (uint32_t w = 0u; w < NW; w++) acc[j][w] = 0.f;
     }
+    __syncthreads();
 
+    float acc[kCpt][kR][NW];
     #pragma unroll
-    for (uint32_t s = 0u; s + 1u < kThinStagedSlots; s++) {
-        if (s < n_blocks) issue(s);
-        thin_detail::CpAsyncCommit();
-    }
-    for (uint32_t b = 0u; b < n_blocks; b++) {
-        // Groups committed so far: (slots-1) + b; block b is group b.
-        thin_detail::CpAsyncWaitSlotsMinus2();
-        __syncthreads();   // block b visible to all; everyone is done with block b-1
-        if (b + kThinStagedSlots - 1u < n_blocks) issue(b + kThinStagedSlots - 1u);
-        thin_detail::CpAsyncCommit();
-
-        const unsigned char* base = slot_ptr(b % kThinStagedSlots);
-        const __nv_bfloat16* sW = reinterpret_cast<const __nv_bfloat16*>(base);
-        const float* sX = reinterpret_cast<const float*>(base + (uint64_t)w_slot_elems * 2u);
+    for (uint32_t j = 0u; j < kCpt; j++)
         #pragma unroll
-        for (uint32_t j = 0u; j < kPairsPerThread; j++) {
-            const uint32_t p = linear_id + j * kThreads;
-            if (p >= n_pairs) break;
-            const uint32_t r = p / cols;
-            const uint32_t c = p % cols;
-            const float* xr = sX + (uint64_t)r * kb;
-            // kb is a multiple of 8: unroll so the shared-memory loads of an
-            // 8-k run issue ahead of the (serial, k-ordered) FMA chain.
-            for (uint32_t k0 = 0u; k0 < kb; k0 += 8u) {
-                #pragma unroll
-                for (uint32_t d = 0u; d < 8u; d++) {
-                    const uint32_t k = k0 + d;
-                    const float a = xr[k];
+        for (uint32_t r = 0u; r < kR; r++)
+            #pragma unroll
+            for (uint32_t w = 0u; w < NW; w++) acc[j][r][w] = 0.f;
+
+    if (linear_id >= kCons) {
+        // Producer: chunks of block b into slot b % n_slots.
+        const uint32_t p = linear_id - kCons;
+        const uint32_t w_chunks_per_row = cols / 8u;
+        const uint32_t w_chunks_per_w = kb * w_chunks_per_row;
+        const uint32_t w_chunks = NW * w_chunks_per_w;
+        const uint32_t x_chunks_per_row = kb / 4u;
+        const uint32_t total = w_chunks + rows * x_chunks_per_row;
+        for (uint32_t b = 0u; b < n_blocks; b++) {
+            const uint32_t s = b % n_slots;
+            if (b >= n_slots) thin_detail::MbarWait(&empty[s], ((b / n_slots) - 1u) & 1u);
+            unsigned char* base = ring + (uint64_t)s * slot_bytes;
+            const uint64_t k0 = (uint64_t)b * kb;
+            for (uint32_t i = p; i < total; i += kProd) {
+                if (i < w_chunks) {
+                    const uint32_t w = i / w_chunks_per_w;
+                    const uint32_t rem = i - w * w_chunks_per_w;
+                    const uint32_t k = rem / w_chunks_per_row;
+                    const uint32_t c8 = (rem - k * w_chunks_per_row) * 8u;
+                    thin_detail::CpAsync16(
+                        base + ((uint64_t)(w * kb + k) * cols + c8) * 2u,
+                        W[w] + (k0 + k) * w_stride + w_col_beg + c8);
+                } else {
+                    const uint32_t j = i - w_chunks;
+                    const uint32_t r = j / x_chunks_per_row;
+                    const uint32_t k4 = (j - r * x_chunks_per_row) * 4u;
+                    thin_detail::CpAsync16(
+                        base + (uint64_t)w_slot_elems * 2u + ((uint64_t)r * kb + k4) * 4u,
+                        X + (uint64_t)(row_beg + r) * in_stride + k0 + k4);
+                }
+            }
+            thin_detail::MbarCpAsyncArrive(&full[s]);
+        }
+        asm volatile("cp.async.wait_all;\n" ::: "memory");
+    } else {
+        // Consumer: columns linear_id + j*64, every row, every weight, k order.
+        for (uint32_t b = 0u; b < n_blocks; b++) {
+            const uint32_t s = b % n_slots;
+            thin_detail::MbarWait(&full[s], (b / n_slots) & 1u);
+            const unsigned char* base = ring + (uint64_t)s * slot_bytes;
+            const __nv_bfloat16* sW = reinterpret_cast<const __nv_bfloat16*>(base);
+            const float* sX = reinterpret_cast<const float*>(base + (uint64_t)w_slot_elems * 2u);
+            #pragma unroll
+            for (uint32_t j = 0u; j < kCpt; j++) {
+                const uint32_t c = linear_id + j * kCons;
+                if (c >= cols) break;
+                for (uint32_t k0 = 0u; k0 < kb; k0 += 4u) {
                     #pragma unroll
-                    for (uint32_t w = 0u; w < NW; w++) {
-                        acc[j][w] += a * __bfloat162float(sW[(w * kb + k) * cols + c]);
+                    for (uint32_t d = 0u; d < 4u; d++) {
+                        const uint32_t k = k0 + d;
+                        float wv[NW];
+                        #pragma unroll
+                        for (uint32_t w = 0u; w < NW; w++)
+                            wv[w] = __bfloat162float(sW[(w * kb + k) * cols + c]);
+                        #pragma unroll
+                        for (uint32_t r = 0u; r < kR; r++) {
+                            if (r < rows) {
+                                const float a = sX[r * kb + k];
+                                #pragma unroll
+                                for (uint32_t w = 0u; w < NW; w++) acc[j][r][w] += a * wv[w];
+                            }
+                        }
                     }
                 }
             }
+            thin_detail::MbarArrive(&empty[s]);
         }
     }
-    // Drain (only empty groups can remain) so no copy outlives the body.
-    asm volatile("cp.async.wait_all;\n" ::);
     __syncthreads();
-
-    #pragma unroll
-    for (uint32_t j = 0u; j < kPairsPerThread; j++) {
-        const uint32_t p = linear_id + j * kThreads;
-        if (p >= n_pairs) break;
-        emit(p / cols, p % cols, acc[j]);
+    if (linear_id == 0u) {
+        for (uint32_t s = 0u; s < n_slots; s++) {
+            thin_detail::MbarInval(&full[s]);
+            thin_detail::MbarInval(&empty[s]);
+        }
+    }
+    if (linear_id < kCons) {
+        #pragma unroll
+        for (uint32_t j = 0u; j < kCpt; j++) {
+            const uint32_t c = linear_id + j * kCons;
+            if (c >= cols) break;
+            #pragma unroll
+            for (uint32_t r = 0u; r < kR; r++) {
+                if (r < rows) emit(r, c, acc[j][r]);
+            }
+        }
     }
 }
 
