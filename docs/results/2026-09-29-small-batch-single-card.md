@@ -317,7 +317,8 @@ session baseline within 0.3%.
 staged path). Boundary lints (`core_model_boundary.sh`, `sdk_boundary_lint.sh` incl. the Qwen
 drop-in dir) OK. Strict G1.0 (`prefill_core_profile.py --expect-rel-rms strict`, production lib, 4 tokens, 3 repeats,
 `/data/ljy/sb/g10/`): **PASS** on `7fdefa5` and on dev — rel_rms 0.003905662999636448, relative
-delta 0.0, identity ok. Pending: full 4-GPU `run_gates.sh` on `7fdefa5` (`/data/ljy/sb/gates/`, queued).
+delta 0.0, identity ok. Full 4-GPU `scripts/run_gates.sh --arch sm_89 --gpus "0 1 2 3"` on `7fdefa5`: **ALL GATES PASS** 20/20
+(`/data/ljy/sb/gates/gates.log`, loadavg 28–72). All five acceptance rules met → PR.
 
 #### Where T=1/T=4 time goes after v5c (profile build, `/data/ljy/sb/prof/`)
 
@@ -372,3 +373,4 @@ gdn_input 6.2, out_proj 3.8. Next line: the SOP boundary (line 3).
 | 2026-09-29 | G1.0 strict PASS on v5c (delta 0.0) | `7fdefa5` | `/data/ljy/sb/g10/` |
 | 2026-09-29 | profile decomposition v5c vs dev (boundaries now 30% of T=1) | `7fdefa5` | `/data/ljy/sb/prof/` |
 | 2026-09-29 | dispatched hp-laptop `sb-issmark` (line 3 issuer checkpoint measurement) | — | `~/oc-tasks/sb-issmark/` |
+| 2026-09-29 | full 4-GPU gates ALL PASS 20/20 on v5c | `7fdefa5` | `/data/ljy/sb/gates/gates.log` |
