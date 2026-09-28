@@ -360,6 +360,31 @@ Plain 16-B register loads (`LDG.128`) of a [17408 × C] BF16 slab, per-CTA GB/s 
   the ceiling toward ~40 GB/s/SM. It is a core-constant change (`N_THREADS_PER_WORKER`) that every
   body's 16×16 thread layout, `__syncthreads` placement and register budget depends on.
 
+### H5 — staged path for rows ≤ 16 (branch `claude/sb-thin-staged16`, stacked on PR #196)
+
+T=16 profile (v5c, `/data/ljy/sb/prof/prof-sb-h2v5-T16.json`): down 80 jobs × 696 µs, gate_up 68 × 702 µs,
+gdn_input 260 jobs (3 waves × 247 µs); MLP body 1529 µs. T=64: down runs at ≈ 5.3 TFLOPS (≈ 10% of FP32 SIMT
+peak) — a separate SIMT-efficiency question.
+
+H5: 8- and 16-row consumer buckets (slots reserve the bucket's X rows), tiling rows ≤ 16 → one row tile ×
+48-column tiles. Prediction: down 16×48 ≈ 200 µs; refuted if > 400 µs.
+
+op_body_bench (120 CTAs, `/data/ljy/sb/h5/obb-{dev,h5}.log`): down 16×48 518 µs (dev thin 16×48 1258;
+the production T=16 tile is 4×256 × 80 jobs at 696 µs), 8×48 311 µs; out_proj 16×48 183 µs. **Magnitude
+prediction REFUTED** (518 > 400): consumer-bound, one thread runs 16 k-chains.
+
+E2E A/B vs v5c (`/data/ljy/sb/h5/`, interleaved ×2, all outputs bit-identical, rel_rms delta 0.0):
+
+| K=1 ms | T=1 | T=4 | T=16 | T=64 | T=1024 |
+|---|---:|---:|---:|---:|---:|
+| v5c-2 / v5c-4 | 66.83 / 66.72 | 85.65 / 85.62 | 202.43 / 202.29 | 568.2 / 568.5 | 2926 / 2949 |
+| H5-1 / H5-3 | 68.52 / 68.60 | 86.76 / 86.42 | **188.47 / 189.27** | 574.0 / 577.4 | 2910 / 2918 |
+
+K=4 unchanged within noise. **Verdict: T=16 −6.7% VERIFIED, but T=1 +2.7% / T=4 +1% is a
+deterioration beyond spread → H5 NOT acceptable as is.** Hypothesis: the extra 8/16-row instantiations
+inlined into every staged body change code generation of the rows ≤ 4 path. Next: H5b (4 consumer warps
+for ≥ 8-row buckets, queued) and then keeping the ≥ 8-row bucket out of line.
+
 ### hp-laptop jobs (planned; none dispatched before the H1 verdict)
 
 | job | branch / worktree | what | when |
@@ -394,3 +419,5 @@ Plain 16-B register loads (`LDG.128`) of a [17408 × C] BF16 slab, per-CTA GB/s 
 | 2026-09-29 | full 4-GPU gates ALL PASS 20/20 on v5c | `7fdefa5` | `/data/ljy/sb/gates/gates.log` |
 | 2026-09-29 | PR #196 opened (v5c) — not merged, awaiting owner | `ec79e28`+docs | https://github.com/Jianyu010/gpu_daemon/pull/196 |
 | 2026-09-29 | probes v8/v9: per-SM stream ceiling scales with warps (256 thr ≈ 24 GB/s, 1024 thr ≈ 50) | stream_probe v8/v9 | `/data/ljy/sb/probe{7,8}/` |
+| 2026-09-29 | H5 rows ≤ 16: T=16 −6.7% but T=1 +2.7% (deterioration) | `claude/sb-thin-staged16` first commit | `/data/ljy/sb/h5/` |
+| 2026-09-29 | H5b (4 consumer warps for ≥ 8 rows) built + queued | H5b commit | `/data/ljy/sb/h5b/` |
