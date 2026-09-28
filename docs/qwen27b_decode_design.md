@@ -274,8 +274,9 @@ vLLM 自身(弃用)KV/mamba 池照旧空置共存;decode 步 H2D/D2H 仅 token �
 **云端调试记录**:
 
 1. (2026-09-28)编译两处修正:decode_loop_daemon.cu 的 `TryClaimCleanBlock` 改为对 `d_config.term_in` 逐块 `SubstrateTryClaimStatus(B_CLEANED→B_FILLING)`;pyshim `tapid_fetch_with_token_ids` 实参顺序对齐 `FetchResultWithTokenIds`(timeout 在最后)。
-2. (2026-09-28)设备链路首验通过:prefill(slot 7,5 行)→ head SOP [T,2] → mailbox → runner 排空,**token #1 = 2614 为设备真实采样**。
+2. (2026-09-28)设备链路首验通过:prefill(slot 7,5 行)→ head SOP [T,2] → mailbox → runner 排空,首 token 落地(当时取的是第 0 行,见第 5 条)。
 3. (2026-09-28)首跑 decode 步被误判为"新 prefill"(连续抢槽 6/5,触发 "prefilled twice")。根因在 vLLM 侧:runner 采样旁路跳过了 `postprocess_num_computed_tokens`,`req_states.num_computed_tokens.gpu` 停在 0,`prepare_pos_seq_lens` 算出 `seq_len = 0 + query_len`,而 `_prefill_batch` 恰用 `seq_lens - query_len` 做分类(fresh prefill 时两者相等,首个 prefill 侥幸正确)。修复:runner 覆写 `prepare_attn` 暂存真实步 InputBatch,分类改用其中的 `num_computed_tokens_np`(批序,scheduler→update_requests 刷新)+ "req 已持槽 ⇒ decode 行"的 runner 本地判据(不信任何 GPU 侧簿记)。注:forward context 的 metadata 是后端对象(FlashAttentionMetadata),既无 `seq_lens_cpu_upper_bound` 也不可信 `seq_lens`。
 4. (2026-09-28)**post-arm 禁区新实证:首次执行的 Triton kernel 会挂死**。曾试图在 `_decode_sample_tokens` 里补调 `postprocess_num_computed_tokens` 保持 GPU 侧同步——该 kernel 此前从未跑过(warmup/bench 均旁路),post-arm 首次触发 JIT + `cuModuleLoadData`,module 级加载对 context 隐式同步,与常驻内核互锁,云端实测 JIT 警告后整进程卡死。已撤掉该调用(GPU 侧 computed 无人读);铁律重申:**arm 之前 warmup 没跑过的任何 host 侧操作(含 Triton JIT/模块加载),arm 之后一律不许引入**。
+5. (2026-09-28)**首测输出"乱序"实为 runner 排空错位,设备侧全程正确**。首测 8 token `following of the is Paris.\n\n<think>` 疑似错乱,逐 token 核对:第 2–5 个恰是 prompt 逐位置 argmax("The capital"→of、"…of"→the、"…France"→is、全句→Paris)。根因:head SOP 终态 [T,2] 的 T 行是**逐位置 argmax**(prefill T=prompt 行数,decode T=1),runner `_tapid_fetch_tokens` 把 T 行全当生成 token 排空(#1 取第 0 行,#2–#5 从 pending 弹出)。daemon 的 `done_token` 取最后一行(=第 5 行 " Paris"),故设备真实自环链是 `Paris . \n\n <think>`——正确贪心续写,预填充头、daemon feed、decode 步进全部无误。修复:排空只取最后一行 `payload[(rows-1)*2+1]`,与 `NotifyDecodeLoopTerminal` 同一行。
 
 **内存**(A100 80GB,slot=8,max_len=2048 实测口径):FA 池 16×2048×2048×2B×8 ≈ 1 GiB;GDN 池 48×817152×4B×8 ≈ 1.2 GiB;decode 尾巴权重(norm+lm_head+embed)≈ 4.9 GiB arena 增量。
