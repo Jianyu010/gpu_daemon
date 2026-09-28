@@ -460,3 +460,4 @@ Prediction: ≥ 30 µs off each of 129 boundaries (≈ 4 ms per T=1 request); re
 | 2026-09-29 | sb-issmark done: boundary 190 µs = cleanup 32 + wait 17.5 + issuer 122 + pickup 4 (spot-checked) | `b9a1b18` (claude/sb-issuer-marks) | `/data/ljy/sb-issmark/` |
 | 2026-09-29 | H5b: T=16 −14.1%, T=1 flat, T=4 borderline; long A/B + gates queued | `e0c5c05` | `/data/ljy/sb/h5b/` |
 | 2026-09-29 | H5c refuted (T=1 +4%), reverted | `2693dd9` | `/data/ljy/sb/h5c/` |
+| 2026-09-29 | H6 (sb-plan-memo, branch `claude/sb-plan-memo`): IssuePlanMemo implemented + built + lints OK; A/B queued | `3ec744f` | `/data/ljy/sb-planmemo/build.log` |
