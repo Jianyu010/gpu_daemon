@@ -165,3 +165,18 @@ A second K2 run on this library demonstrates real same-origin overlap for both
 Its additional 64+64 cohort serialized, so its strict aggregate also remains
 failed (`k2-overlap-32-64.json`). No serialized cohort is counted as concurrency
 coverage. The earlier 1024+1024 trace provides the maximum-size overlap witness.
+
+## Full48/1024 prefix isolation
+
+The complete EP4 output is bitwise identical across 12 runs but misses the
+element-wise tolerance at 1024 tokens (relative RMS 0.0207023). The same HF
+reference's embedding and first four layer residuals are byte-identical to the
+previous four-layer reference. A primary queued prefix scan compared each
+mixer and MoE terminal against the 48-layer HF artifact: layers 0–33 and
+layer 34 mixer remain within tolerance; the **first failure is layer 34 MoE,
+row 147** (19 mismatched elements in that prefix, relative RMS 0.001511).
+The preceding layer-34 mixer has relative RMS 7.95e-6 and zero mismatches.
+An isolated GPU router fed the exact HF mixer output at each of 48 layers
+selected the same expert IDs as HF at all 1024 rows. Thus a fixed wrong
+router mapping is ruled out. A separate run is capturing the router fed by
+TAPID's actual layer-34 mixer output; that result is pending.

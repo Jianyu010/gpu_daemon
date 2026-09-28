@@ -67,8 +67,53 @@ def main():
                 key=f'{layer}.{stop}';report['cases'][key]=case
                 print(key,case,flush=True)
                 (args.output_dir/'report.json').write_text(json.dumps(report,indent=2))
+                if layer == 34 and stop == 'mixer':
+                    save_file({'actual':out,'golden':golden},
+                              str(args.output_dir/'34.mixer.safetensors'))
                 if case['mismatched_elements']:
                     save_file({'actual':out,'golden':golden},str(args.output_dir/f'{key}.safetensors'))
+                    if stop == 'moe':
+                        from dataclasses import replace
+                        raw_prefix = prefix(abi, layer, 'moe')
+                        nodes = list(raw_prefix.nodes[:-1])
+                        nodes[-1] = replace(nodes[-1], marks=0)
+                        router_prefix = Pipeline(nodes, abi)
+                        s.load_program(router_prefix.payload(), plan, timeout_ms=120000)
+                        rid = next(multi.REQUEST_IDS)
+                        s.submit(rid, ref['embed_out'], 1024, 3072, dtype=DTYPE_F32)
+                        vals, rows, cols = s.fetch(rid, 1024*6174, timeout_ms=180000)
+                        if (rows, cols) != (1024, 6174):
+                            raise ValueError(f'router carrier shape {(rows, cols)}')
+                        carrier = torch.tensor(vals).reshape(rows, cols)
+                        ids = carrier[:, 6144:6174:3].contiguous().view(torch.int32)[:, :8]
+                        expected_ids = ref[f'layer.{layer}.router_topk_ids'].int()
+                        bad_routes = torch.where(
+                            (ids.sort(-1).values != expected_ids.sort(-1).values).any(-1))[0]
+                        router_w = next(w.data for w in model.dense[0]
+                                        if w.layer_idx == layer and
+                                        w.role == loader.ROLE_ROUTER_WEIGHT)
+                        details = []
+                        for row in bad_routes.tolist()[:20]:
+                            logits64 = carrier[row, :3072].double() @ router_w.double().T
+                            logits32 = carrier[row, :3072] @ router_w.float().T
+                            golden_logits = ref[f'layer.{layer}.router_logits'][row]
+                            def top(x):
+                                t = x.topk(9)
+                                return list(zip(t.indices.tolist(), t.values.tolist()))
+                            details.append({'row': row, 'actual': ids[row].tolist(),
+                                'expected': expected_ids[row].tolist(),
+                                'actual_carrier_fp64': top(logits64),
+                                'actual_carrier_fp32': top(logits32),
+                                'golden_logits': top(golden_logits),
+                                'golden_probability_top9': top(golden_logits.softmax(-1))})
+                        report['router_at_first_failure'] = {
+                            'layer': layer, 'mismatch_rows': bad_routes.tolist(),
+                            'details': details}
+                        save_file({'carrier': carrier,
+                                   'expected_ids': expected_ids},
+                                  str(args.output_dir/f'{layer}.router.safetensors'))
+                        (args.output_dir/'report.json').write_text(json.dumps(report,indent=2))
+                        print('router_mismatch_rows',bad_routes.tolist(),flush=True)
                     print('first failing prefix captured',flush=True)
                     return 1
     return 0
