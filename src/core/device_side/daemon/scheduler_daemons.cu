@@ -48,8 +48,18 @@ __device__ void EmitPipelineTrace(
     __threadfence();
 }
 #define TAPID_TRACE(...) EmitPipelineTrace(__VA_ARGS__)
+// sb-issmark: shorthand for one IssuerMark checkpoint. checkpoint -> pc_out;
+// `in` supplies the step pc / batch_id / source_dblock, `out` the sink_dblock.
+#define ISSUER_MARK(checkpoint, in, out)                                     \
+    TAPID_TRACE(TraceEvent::IssuerMark, 0xFFu, 0xFFu, 0u,                    \
+                ((in) ? (in)->dblock_id : 0xFFFFFFFFu),                     \
+                ((out) ? (out)->dblock_id : 0xFFFFFFFFu),                   \
+                ((in) ? (in)->pc : 0xFFFFFFFFu), (uint32_t)(checkpoint),    \
+                ((in) ? (uint32_t)(in)->request_id : 0u), 0u,               \
+                0xFFFFFFFFu, 0xFFFFFFFFu)
 #else
 #define TAPID_TRACE(...) ((void)0)
+#define ISSUER_MARK(checkpoint, in, out) ((void)0)
 #endif
 
 #if defined(TAPID_TEST_PIPELINE_TRACE) && defined(TAPID_TEST_CORE_PROFILE)
@@ -2268,6 +2278,10 @@ __device__ void JobIssuer()
                 got_source = ClaimPipelineSource(frontier, &input_buf_cursor);
             }
             this_buffer_in = frontier.block;
+            // sb-issmark checkpoint 1: source claimed (got_source).
+            if (got_source && this_buffer_in != nullptr) {
+                ISSUER_MARK(1u, this_buffer_in, this_buffer_out);
+            }
 #ifdef TAPID_TEST_CORE_PROFILE
             if (CoreProfileEnabled(core_profile)) {
                 const uint64_t now = TapidGlobalClockNs();
@@ -2365,6 +2379,11 @@ __device__ void JobIssuer()
                     __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                     b_exit = true;
                 }
+                // sb-issmark checkpoint 2: SopFor / SopTilingFor lookups done
+                // (program path recipe resolved; non-program snapshot read).
+                if (!b_exit) {
+                    ISSUER_MARK(2u, this_buffer_in, this_buffer_out);
+                }
 
                 if (!b_exit && frontier.program_path && sop != nullptr &&
                     sop->fetch == FetchRule::GatherByKeyWindow) {
@@ -2381,6 +2400,10 @@ __device__ void JobIssuer()
                 } else {
                     gather_n_inputs = 1u;
                     gather_inputs[0] = this_buffer_in;
+                }
+                // sb-issmark checkpoint 3: gather source count + inputs bound.
+                if (!b_exit) {
+                    ISSUER_MARK(3u, this_buffer_in, this_buffer_out);
                 }
 
                 // ---- 5a substrate pull-forward (2026-07-07): PINNED held-source lease.
@@ -2404,6 +2427,10 @@ __device__ void JobIssuer()
                     SubstrateTerminalHintStore(this_buffer_in, B_READY);
                     __nanosleep(d_config.rt_cfg->nanosleep_poll_delay_ns);
                     b_exit = true;
+                }
+                // sb-issmark checkpoint 4: pinned-source lease resolved.
+                if (!b_exit) {
+                    ISSUER_MARK(4u, this_buffer_in, this_buffer_out);
                 }
 
                 // EmitPerSequence reuses one stage-0 topology for both firings;
@@ -2494,6 +2521,10 @@ __device__ void JobIssuer()
                             }
                         }
                     }
+                }
+                // sb-issmark checkpoint 5: combine-window recipe resolved.
+                if (!b_exit) {
+                    ISSUER_MARK(5u, this_buffer_in, this_buffer_out);
                 }
 
                 if (!b_exit && frontier.program_path && frontier.entry_source) {
@@ -2586,6 +2617,10 @@ __device__ void JobIssuer()
                     }
 #endif
                 }
+                // sb-issmark checkpoint 6: sink claimed.
+                if (!b_exit) {
+                    ISSUER_MARK(6u, this_buffer_in, this_buffer_out);
+                }
 
                 if (!b_exit) {
                     d_config.ds->status.store(D_READY_TO_ISSUE_JOBS, cuda::memory_order_release);
@@ -2644,6 +2679,8 @@ __device__ void JobIssuer()
                         profile_excluded_ns += elapsed;
                     }
 #endif
+                    // sb-issmark checkpoint 7: scoreboard claimed (before tile plan).
+                    ISSUER_MARK(7u, this_buffer_in, this_buffer_out);
                     n_jobs_total = 0u;
                     for (uint32_t s = 0; s < MAX_PIPELINE_STAGES; s++) {
                         stage_n_tiles[s] = 0u;
@@ -2742,6 +2779,8 @@ __device__ void JobIssuer()
                         stage_n_tiles[s] = runtime_shape.total_jobs;
                         n_jobs_total += stage_n_tiles[s];
                     }
+                    // sb-issmark checkpoint 8: per-stage tile-plan loop done.
+                    ISSUER_MARK(8u, this_buffer_in, this_buffer_out);
 #ifdef TAPID_TEST_CORE_PROFILE
                     if (CoreProfileCaptureActive(core_profile) &&
                         profile_plan_start_ns != 0u) {
@@ -2838,6 +2877,8 @@ __device__ void JobIssuer()
                         } else {
                             fanout_n_outputs = 0u;
                         }
+                        // sb-issmark checkpoint 9: reserved set + node slabs + fanout bound.
+                        ISSUER_MARK(9u, this_buffer_in, this_buffer_out);
                         // ---- #34 window bookkeeping (thread-0 serialized; placement and
                         // cohort stamping happen ONLY once every claim has succeeded, so a
                         // transient failure can never leave phantom arrivals/cohorts). ----
@@ -2961,6 +3002,8 @@ __device__ void JobIssuer()
                                 }
                             }
                         }
+                        // sb-issmark checkpoint 10: Issue emitted (mode L/P bookkeeping done).
+                        ISSUER_MARK(10u, this_buffer_in, this_buffer_out);
                         if (!b_exit) {
                             // EmitPerSequence scans the retained window's full active
                             // range but compacts one selected cohort into the sink, so
@@ -3002,6 +3045,8 @@ __device__ void JobIssuer()
                             }
 #endif
                         }
+                        // sb-issmark checkpoint 11: thread-0 pre-issue serial work done.
+                        ISSUER_MARK(11u, this_buffer_in, this_buffer_out);
                         // Issue #122: InitScoreboard and the ScoreBoard tail writes
                         // moved out of this thread-0 region — the reset is now a
                         // CTA-collective, so it runs past the __syncthreads() below.
@@ -3037,6 +3082,10 @@ __device__ void JobIssuer()
                 now >= preissue_init_start ? now - preissue_init_start : 0u);
         }
 #endif
+        // sb-issmark checkpoint 12: collective InitScoreboard complete.
+        if (t.linear_id == 0) {
+            ISSUER_MARK(12u, this_buffer_in, this_buffer_out);
+        }
 
         // S5: publish everything a worker needs to DERIVE any job of this node.
         // Filled here, once per stage, from exactly the values the stamping
@@ -3116,6 +3165,10 @@ __device__ void JobIssuer()
         // publishes a job, and the stamp loop runs on every thread — order the
         // thread-0 tail ahead of it.
         __syncthreads();
+        // sb-issmark checkpoint 13: NodeRuntime + dynamic graph + input/recv blocks published.
+        if (t.linear_id == 0) {
+            ISSUER_MARK(13u, this_buffer_in, this_buffer_out);
+        }
 
         if (t.linear_id == 0) {
             d_config.ds->status.store(D_ISSUING_JOBS, cuda::memory_order_release);
@@ -3502,6 +3555,10 @@ __device__ void JobIssuer()
                 CoreEnqueueAccumulate(func_profile.enqueue, profile_stage_total);
             }
 #endif
+        // sb-issmark checkpoint 16+stage: one stage's stamp loop done.
+        if (t.linear_id == 0) {
+            ISSUER_MARK(16u + stage, this_buffer_in, this_buffer_out);
+        }
         }
 
         __syncthreads();
@@ -3710,6 +3767,8 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     CoreProfileCaptureActive(d_config.core_profile)
                         ? TapidGlobalClockNs() : 0u;
 #endif
+                // sb-issmark checkpoint 100: completing-worker cleanup tail entered.
+                ISSUER_MARK(100u, sb->input, sb->output);
 #if defined(TAPID_TEST_CORE_PROFILE) && defined(TAPID_TEST_PIPELINE_TRACE)
                 // Issue #172 PR1: the completing CTA publishes this epoch's
                 // first-start / last-end timestamps before any cleanup runs.
@@ -3786,6 +3845,8 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                 if (cleaning_program_path && cleaning_terminal_output) {
                     ReleaseReservedSetToCleaned(sb, true);
                 }
+                // sb-issmark checkpoint 101: recv/ready blocks bound + reserved finalized.
+                ISSUER_MARK(101u, sb->input, cleaning_output);
             }
             __syncthreads();
             if (ShouldZeroCompletedInput(sb)) {
@@ -3794,6 +3855,8 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
             }
             __syncthreads();
             if (t.linear_id == 0) {
+                // sb-issmark checkpoint 102: input zero-out (BufferCleaner) done.
+                ISSUER_MARK(102u, sb->input, cleaning_output);
                 if (!cleaning_program_path) {
                     SubstrateReleaseToCleaned(sb->input);
                     ScoreBoardResetter(sb);
@@ -3913,6 +3976,8 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                             }
                         }
                     }
+                    // sb-issmark checkpoint 103: local release/park/publish done.
+                    ISSUER_MARK(103u, sb->input, cleaning_output);
                     // Step 4.5 (#30/#31/#41): remote publication is the FINAL cleanup
                     // step — after every local release/park/reset — one system fence,
                     // then a remote B_READY store per destination. BoundaryLeave (#32)
@@ -3935,6 +4000,8 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                                                            cuda::memory_order_release);
                         }
                     }
+                    // sb-issmark checkpoint 104: remote flip done (before window handshake).
+                    ISSUER_MARK(104u, sb->input, cleaning_output);
                 }
                 // #34: window handshake — release the in-flight flag LAST, after every
                 // local release/park/reset and remote flip (the #41 ordering rule).
