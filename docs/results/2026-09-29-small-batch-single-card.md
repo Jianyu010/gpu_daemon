@@ -391,8 +391,12 @@ for ≥ 8-row buckets, queued) and then keeping the ≥ 8-row bucket out of line
   warps): op_body_bench down 16×48 384 µs (H5 518), 8×48 289 µs; out_proj 16×48 135 µs. E2E vs v5c
   (`/data/ljy/sb/h5b/`, all bit-identical): T=1 67.21 / 67.17 vs 67.17 / 67.23 ms (flat), **T=16 173.92 / 173.83 vs
   202.56 / 202.27 ms (−14.1%)**, T=64 / T=1024 flat, T=4 85.92 / 86.63 vs 85.45 / 85.68 ms (+0.3 to +1.1%, ranges
-  overlap), K=4 T=4 88.0 / 88.3 vs 89.0 / 89.1 tok/s (−0.9%). T=4 borderline → a longer A/B (15 K=1 repeats,
-  3 arms each, `/data/ljy/sb/run_h5b_long.sh`) and full 4-GPU gates on `e0c5c05` (`/data/ljy/sb/gates5/`) queued.
+  overlap), K=4 T=4 88.0 / 88.3 vs 89.0 / 89.1 tok/s (−0.9%). T=4 borderline → longer A/B, 15 K=1 repeats, 3 arms each (`/data/ljy/sb/h5b_long/`, all bit-identical):
+  T=1 67.40 / 66.89 / 67.06 vs 66.92 / 67.11 / 67.17 ms (flat); **T=4 86.75 / 86.04 / 86.00 vs 85.38 / 85.59 / 85.48 ms
+  (+0.6%, small but consistent)**; T=16 173.82 / 173.27 / 173.70 vs 202.46 / 202.42 / 202.55 ms (−14.2%); K=4 T=4
+  88.25 / 88.15 / 88.11 vs 88.94 / 88.90 / 89.18 tok/s (−0.9%). Full 4-GPU gates on `e0c5c05`: **ALL PASS 20/20**
+  (`/data/ljy/sb/gates5/gates.log`). Verdict: VERIFIED −14% at T=16 for +0.6% at T=4 relative to PR #196; versus
+  the dev baseline every metric is equal or better (T=4 −14.6%) → meets the acceptance rules → stacked PR.
 - **H5c** (`530c0ee`: ≥ 8-row buckets `__noinline__`): **REFUTED** — T=1 69.43 / 69.1 ms (+4%), T=16 183.6 ms,
   T=64 583 ms (+2.6%) (`/data/ljy/sb/h5c/`). Reverted (`2693dd9`). Code generation of the staged bodies is
   sensitive: the same rows ≤ 4 path measured T=1 66.8 / 68.6 / 67.2 / 69.4 ms across v5c / H5 / H5b / H5c.
@@ -463,3 +467,4 @@ Prediction: ≥ 30 µs off each of 129 boundaries (≈ 4 ms per T=1 request); re
 | 2026-09-29 | H5b: T=16 −14.1%, T=1 flat, T=4 borderline; long A/B + gates queued | `e0c5c05` | `/data/ljy/sb/h5b/` |
 | 2026-09-29 | H5c refuted (T=1 +4%), reverted | `2693dd9` | `/data/ljy/sb/h5c/` |
 | 2026-09-29 | dispatched hp-laptop `sb-planmemo` (H6) | `ea7f0c1` base | `~/oc-tasks/sb-planmemo/` |
+| 2026-09-29 | H5b long A/B (T=4 +0.6% vs #196, T=16 −14.2%) + gates 20/20 → stacked PR | `e0c5c05` | `/data/ljy/sb/h5b_long/`, `/data/ljy/sb/gates5/` |
