@@ -508,18 +508,6 @@ __device__ __forceinline__ void ThinStagedGemmRows(
     }
 }
 
-// The >= 8-row buckets (T = 5..16) are kept out of line so their larger
-// bodies do not change code generation of the inlined rows <= 4 path.
-template <uint32_t RR, uint32_t NW, typename Emit>
-__device__ __noinline__ void ThinStagedGemmRowsOutOfLine(
-    const float* X, uint64_t in_stride, uint32_t row_beg, uint32_t rows,
-    const __nv_bfloat16* const (&W)[NW], uint64_t w_stride, uint32_t w_col_beg,
-    uint32_t cols, uint32_t K, uint32_t linear_id, Emit emit)
-{
-    ThinStagedGemmRows<RR, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg,
-                               cols, K, linear_id, emit);
-}
-
 // emit(r, c, acc) once per valid (row r, col c) of the job, acc[NW] the
 // per-weight dot products; r/c are offsets from row_beg / the first column.
 template <uint32_t NW, typename Emit>
@@ -535,8 +523,8 @@ __device__ __forceinline__ void ThinStagedGemm(
     else if (rows == 2u)  ThinStagedGemmRows<2u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
     else if (rows == 3u)  ThinStagedGemmRows<3u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
     else if (rows == 4u)  ThinStagedGemmRows<4u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
-    else if (rows <= 8u)  ThinStagedGemmRowsOutOfLine<8u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
-    else                  ThinStagedGemmRowsOutOfLine<16u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
+    else if (rows <= 8u)  ThinStagedGemmRows<8u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
+    else                  ThinStagedGemmRows<16u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
 }
 
 }  // namespace tapid
