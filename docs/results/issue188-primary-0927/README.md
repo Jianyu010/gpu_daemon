@@ -224,6 +224,13 @@ near-tied layer-34 boundaries are where it first changes the selected set.
 The trace does not identify one erroneous upstream operation, so there is
 still no justified code correction for the full48/1024 gate.
 
+A follow-up isolated-mixer sweep is queued with the same numerical library.
+It feeds each layer 0–34 the exact HF incoming residual and compares that
+layer's mixer output separately, to distinguish a local mixer error from
+amplification of upstream drift. Its pending report is
+`/data/ljy/issue188/primary-0927/full48-isolated-mixer-0-34.json` on
+`gpu_node`; no outcome is counted yet.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This
