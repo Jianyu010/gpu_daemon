@@ -247,7 +247,7 @@ __device__ __forceinline__ bool ThinGemmColumnTagged(
 // ThinStagedEligible() holds. BF16 weights, F32 activations.
 // ============================================================================
 
-constexpr uint32_t kThinStagedMaxRows = 4u;
+constexpr uint32_t kThinStagedMaxRows = 16u;
 constexpr uint32_t kThinStagedConsumerThreads = 64u;
 // One column per consumer thread: per-job time grows with columns per consumer
 // thread (op_body_bench v5b: down 1x48 155 us, 1x120 353 us, 1x256 949 us vs
@@ -266,10 +266,18 @@ static_assert(kThinStagedHeaderBytes + kThinStagedRingBytes <= 48u * 1024u,
 static_assert((uint32_t)N_THREADS_PER_WORKER > kThinStagedConsumerThreads + 32u,
               "staged thin GEMM needs producer warps");
 
+// Consumer template bucket for a job's row count (1, 2, 3, 4, 8, 16). A slot
+// reserves X space for the whole bucket so a bucket row past `rows` reads
+// (unused) ring bytes inside its own slot.
+__host__ __device__ inline uint32_t ThinStagedRowBucket(uint32_t rows)
+{
+    return rows <= 4u ? rows : (rows <= 8u ? 8u : 16u);
+}
+
 __host__ __device__ inline uint32_t ThinStagedSlotBytes(
     uint32_t n_weights, uint32_t rows, uint32_t cols, uint32_t kb)
 {
-    return n_weights * kb * cols * 2u + rows * kb * 4u;
+    return n_weights * kb * cols * 2u + ThinStagedRowBucket(rows) * kb * 4u;
 }
 
 // Largest power-of-two K block in [16, 256] that divides K and leaves at least
@@ -405,7 +413,7 @@ __device__ __forceinline__ void ThinStagedGemmRows(
     constexpr uint32_t kCons = kThinStagedConsumerThreads;
     constexpr uint32_t kProd = kThreads - kCons;
     constexpr uint32_t kCpt = kThinStagedColsPerThread;
-    constexpr uint32_t kR = RR;   // == rows
+    constexpr uint32_t kR = RR;   // >= rows (template bucket)
     extern __shared__ __align__(16) unsigned char thin_staged_smem[];
     uint64_t* full = reinterpret_cast<uint64_t*>(thin_staged_smem);
     uint64_t* empty = full + kThinStagedMaxSlots;
@@ -498,7 +506,9 @@ __device__ __forceinline__ void ThinStagedGemmRows(
             const uint32_t c = linear_id + j * kCons;
             if (c >= cols) break;
             #pragma unroll
-            for (uint32_t r = 0u; r < kR; r++) emit(r, c, acc[j][r]);
+            for (uint32_t r = 0u; r < kR; r++) {
+                if (r < rows) emit(r, c, acc[j][r]);
+            }
         }
     }
 }
@@ -511,12 +521,15 @@ __device__ __forceinline__ void ThinStagedGemm(
     const __nv_bfloat16* const (&W)[NW], uint64_t w_stride, uint32_t w_col_beg,
     uint32_t cols, uint32_t K, uint32_t linear_id, Emit emit)
 {
-    switch (rows) {
-    case 1u: ThinStagedGemmRows<1u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit); break;
-    case 2u: ThinStagedGemmRows<2u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit); break;
-    case 3u: ThinStagedGemmRows<3u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit); break;
-    default: ThinStagedGemmRows<4u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit); break;
-    }
+    // Row count as a template for the consumer's float4 X loads. Rows 5..8 and
+    // 9..16 run the 8-/16-row body: slots past `rows` read unstaged ring bytes
+    // into accumulators that are never emitted.
+    if (rows == 1u)       ThinStagedGemmRows<1u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
+    else if (rows == 2u)  ThinStagedGemmRows<2u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
+    else if (rows == 3u)  ThinStagedGemmRows<3u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
+    else if (rows == 4u)  ThinStagedGemmRows<4u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
+    else if (rows <= 8u)  ThinStagedGemmRows<8u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
+    else                  ThinStagedGemmRows<16u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
 }
 
 }  // namespace tapid
