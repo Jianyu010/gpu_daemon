@@ -1,0 +1,9 @@
+{
+  "library_sha256": "16ad2fd96ce4470dd2583b9d644dbe04fb1294231a4f57c0a6709848a264e023",
+  "counts_bound": [
+    4128,
+    8192
+  ],
+  "cleared_between_binds": true,
+  "one_past_rejected": true
+}

@@ -1,0 +1,50 @@
+Reserved 1 GPU(s): [0] for command execution (timeout: 0h 20m 0s)
+Released automatically if no GPU usage is detected for 30m
+script_sha256=b01af9d5ead11400823eca9f3a12e90e0a8e1ddc07969dc615ae242138b41a05  tests/st/real_weights/qwen35_122b_expert_table_8192_smoke.py
+lib_sha256=16ad2fd96ce4470dd2583b9d644dbe04fb1294231a4f57c0a6709848a264e023  build/libtapid_py.so
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (1 local slabs + 4 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+{
+  "library_sha256": "16ad2fd96ce4470dd2583b9d644dbe04fb1294231a4f57c0a6709848a264e023",
+  "counts_bound": [
+    4128,
+    8192
+  ],
+  "cleared_between_binds": true,
+  "one_past_rejected": true
+}
+[Scheduler] no execution plan installed; awaiting set_program or set_pipeline
+[Scheduler] shared ExpertRouterMap allocated and initialized
+[Scheduler] expert weight pool UNBOUND on all 1 device(s) — waiting for a client to call BindExpertPool. Tokens submitted before that will fail weight resolution.
+[Scheduler] DeviceConfig uploaded to logical gpu 0 (physical 0)
+[Host] entered destructor
+[Host] current device: 0 (error: no error)
+[Host] expected device: 0
+[Host] data substrate arenas/pools freed

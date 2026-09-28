@@ -189,8 +189,12 @@ the build exited 0 and produced library SHA-256
 (`cap-build-0929.log`). The five EP-specific CPU test modules passed 59/59
 with GPUs hidden. The broad Python run reported 301 pass and two failures:
 those two `test_bench_abi.py` cases expect Qwen27 example operators absent
-from this Qwen3.5-specific build. They are not counted as passes. The capacity
-change still lacks a GPU binding/acceptance check. A primary four-GPU queued
+from this Qwen3.5-specific build. They are not counted as passes. A separate
+queued one-GPU check on this rebuilt library bound and cleared 4,128 and
+8,192 distinct table keys, then rejected 8,193 (`cap-bind-0929.json`, exit 0;
+script and log retained). Every key pointed to the same two tiny BF16 tensors,
+so this verifies the real-device table bind/clear capacity path, not model
+inference or actual-weight HBM fit. A primary four-GPU queued
 HBM probe used the prior
 numerical library (`67c53ba2…`), launched a nine-slab session, and retained
 one expert rank's 128 routed experts per layer. It deliberately did not bind
