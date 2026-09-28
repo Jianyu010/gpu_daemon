@@ -2116,6 +2116,11 @@ struct IssuePlanMemoEntry {
 };
 
 __device__ IssuePlanMemoEntry g_issue_plan_memo[MAX_PROGRAM_STEPS];
+// Diagnostics: per-device hit/miss counts of memo-eligible single-card program
+// issues. Written only by the JobIssuer's thread 0 (one writer), so plain
+// globals suffice. Reported once at daemon shutdown.
+__device__ uint32_t g_issue_plan_memo_hits = 0u;
+__device__ uint32_t g_issue_plan_memo_misses = 0u;
 #endif
 
 __device__ void JobIssuer()
@@ -2480,6 +2485,9 @@ __device__ void JobIssuer()
                 // emit grid_rows are per-request.
                 if (!b_exit && memo_eligible && sop != nullptr && sop->has_combine != 0u) {
                     memo_eligible = false;
+                }
+                if (memo_eligible) {
+                    if (memo_hit) g_issue_plan_memo_hits++; else g_issue_plan_memo_misses++;
                 }
 #endif
 
@@ -3768,6 +3776,14 @@ __device__ void JobIssuer()
 
     if (t.linear_id == 0) {
         if (d_config.ds->return_code.load(cuda::memory_order_acquire) == D_NULL) {
+#if TAPID_ISSUE_PLAN_MEMO
+            static __device__ uint32_t s_memo_reported = 0u;
+            if (s_memo_reported++ == 0u) {
+                printf("[gpu%u] IssuePlanMemo hits=%u misses=%u\n",
+                       d_config.self_device_id, g_issue_plan_memo_hits,
+                       g_issue_plan_memo_misses);
+            }
+#endif
             Termination(nullptr, D_RETURNED, D_END_BY_HOST);
         }
     }
