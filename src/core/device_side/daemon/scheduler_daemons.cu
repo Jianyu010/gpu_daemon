@@ -57,9 +57,19 @@ __device__ void EmitPipelineTrace(
                 ((in) ? (in)->pc : 0xFFFFFFFFu), (uint32_t)(checkpoint),    \
                 ((in) ? (uint32_t)(in)->request_id : 0u), 0u,               \
                 0xFFFFFFFFu, 0xFFFFFFFFu)
+// sb-issmark: CleanupTail variant. The completing worker mutates sb->input->pc
+// (source spare-ify) mid-cleanup, so the step pc / batch are captured once into
+// __shared__ locals before the first mark and reused for every cleanup mark.
+#define CLEANUP_MARK(checkpoint, in, out)                                    \
+    TAPID_TRACE(TraceEvent::IssuerMark, 0xFFu, 0xFFu, 0u,                    \
+                ((in) ? (in)->dblock_id : 0xFFFFFFFFu),                     \
+                ((out) ? (out)->dblock_id : 0xFFFFFFFFu),                   \
+                cleaning_step_pc, (uint32_t)(checkpoint),                   \
+                cleaning_batch_id, 0u, 0xFFFFFFFFu, 0xFFFFFFFFu)
 #else
 #define TAPID_TRACE(...) ((void)0)
 #define ISSUER_MARK(checkpoint, in, out) ((void)0)
+#define CLEANUP_MARK(checkpoint, in, out) ((void)0)
 #endif
 
 #if defined(TAPID_TEST_PIPELINE_TRACE) && defined(TAPID_TEST_CORE_PROFILE)
@@ -3760,6 +3770,10 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
 #ifdef TAPID_TEST_CORE_PROFILE
     __shared__ uint64_t profile_cleanup_start_ns;
 #endif
+#ifdef TAPID_TEST_PIPELINE_TRACE
+    __shared__ uint32_t cleaning_step_pc;
+    __shared__ uint32_t cleaning_batch_id;
+#endif
 
             if (t.linear_id == 0) {
 #ifdef TAPID_TEST_CORE_PROFILE
@@ -3767,8 +3781,15 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     CoreProfileCaptureActive(d_config.core_profile)
                         ? TapidGlobalClockNs() : 0u;
 #endif
+#ifdef TAPID_TEST_PIPELINE_TRACE
+                // Capture the step identity BEFORE the source block is spare-ified
+                // (its pc -> INVALID_PC) partway through the cleanup below.
+                cleaning_step_pc = (sb->input != nullptr) ? sb->input->pc : 0xFFFFFFFFu;
+                cleaning_batch_id = (sb->input != nullptr)
+                                        ? (uint32_t)sb->input->request_id : 0u;
+#endif
                 // sb-issmark checkpoint 100: completing-worker cleanup tail entered.
-                ISSUER_MARK(100u, sb->input, sb->output);
+                CLEANUP_MARK(100u, sb->input, sb->output);
 #if defined(TAPID_TEST_CORE_PROFILE) && defined(TAPID_TEST_PIPELINE_TRACE)
                 // Issue #172 PR1: the completing CTA publishes this epoch's
                 // first-start / last-end timestamps before any cleanup runs.
@@ -3846,7 +3867,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     ReleaseReservedSetToCleaned(sb, true);
                 }
                 // sb-issmark checkpoint 101: recv/ready blocks bound + reserved finalized.
-                ISSUER_MARK(101u, sb->input, cleaning_output);
+                CLEANUP_MARK(101u, sb->input, cleaning_output);
             }
             __syncthreads();
             if (ShouldZeroCompletedInput(sb)) {
@@ -3856,7 +3877,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
             __syncthreads();
             if (t.linear_id == 0) {
                 // sb-issmark checkpoint 102: input zero-out (BufferCleaner) done.
-                ISSUER_MARK(102u, sb->input, cleaning_output);
+                CLEANUP_MARK(102u, sb->input, cleaning_output);
                 if (!cleaning_program_path) {
                     SubstrateReleaseToCleaned(sb->input);
                     ScoreBoardResetter(sb);
@@ -3977,7 +3998,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         }
                     }
                     // sb-issmark checkpoint 103: local release/park/publish done.
-                    ISSUER_MARK(103u, sb->input, cleaning_output);
+                    CLEANUP_MARK(103u, sb->input, cleaning_output);
                     // Step 4.5 (#30/#31/#41): remote publication is the FINAL cleanup
                     // step — after every local release/park/reset — one system fence,
                     // then a remote B_READY store per destination. BoundaryLeave (#32)
@@ -4001,7 +4022,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         }
                     }
                     // sb-issmark checkpoint 104: remote flip done (before window handshake).
-                    ISSUER_MARK(104u, sb->input, cleaning_output);
+                    CLEANUP_MARK(104u, sb->input, cleaning_output);
                 }
                 // #34: window handshake — release the in-flight flag LAST, after every
                 // local release/park/reset and remote flip (the #41 ordering rule).
