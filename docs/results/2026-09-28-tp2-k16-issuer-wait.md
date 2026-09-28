@@ -207,4 +207,34 @@ is the null: it has no cross-rank barrier, so no admission convoy.
 | 2026-09-28 | attribution (Task 2) | `49eb75f` | K=16 wave 0: wait p50 1.23 ms / max 5.02 s; (a) 11 % sums = 88.7 % wait; top 50 = 92 % (a). Stable across waves 1/2 (88.8 %). |
 | 2026-09-28 | mechanism (Task 3/4) | this commit | both issuers idle together 99.1 %; admission stagger rank 1 b=3..15 at 1.26..5.13 s vs rank 0 ≤111 ms; claim latency p50 1.28 ms, 60.5 % >1 ms |
 
+## Correction (2026-09-28)
+
+The admission-stagger mechanism above is **wrong**. The stagger is not a timing race
+on the issuer's idle cadence; it is a **deterministic per-rank capacity cap on the
+residual owner**, tracked in
+[`2026-09-28-tp2-owner-admission-cap.md`](2026-09-28-tp2-owner-admission-cap.md).
+
+The two decisive facts (discriminating runs, branch `claude/tp-admit-cap`):
+
+1. **Admission frees only on completion, and it is the owner that is capped.** Per rank,
+   per request, BudgetAdmit at pc=0 vs the request's last Issue: rank 0 admits all K
+   requests back-to-back within ~90 ms, while rank 1 (owner) admits requests 3..15
+   exactly one-at-a-time, each right after an older request *finishes* (lag of ~2), with
+   `free_before` 58-62 of 66 at every rank-1 admission — i.e. the work budget is **not**
+   the limit, and there are **0 IssueFail**.
+2. **The cap follows the owner, and is not replica-related.** With `--owner 0` the cap
+   moves to rank 0 (rank 1 then races ahead); with `VERIFY_REPLICAS` off (`flags=0`) the
+   cap is unchanged. Host-feed tracing (`TAPID_HOST_FEED_DEBUG`) shows both ranks publish
+   all 16 requests `B_READY` into their term_in pools within ~1 ms — the feeder is not
+   blocked, and the `g_inflight` quota (K) is never approached.
+
+That pins the cause to the ranking in which the single JobIssuer admits a new batch, not to
+any admission *gate*, and not to rank-consistent priority (the tpsb-order A/B/C result
+stands, but it changed the wrong thing). The exact mechanism and the fix are in the linked
+doc: new-request admission is the lowest-priority fallback of `FetchHighestPcReady`, so the
+rank whose issuer is always a hair behind (the residual owner, one extra residual add per
+partial) never falls back, while the other rank falls back constantly and admits everything.
+That is why this doc's "fix direction 1" (fuse bcast+sum) and "fix direction 3" (index the
+gather) are off-target — they do not touch the admission ordering.
+
 (End of file)

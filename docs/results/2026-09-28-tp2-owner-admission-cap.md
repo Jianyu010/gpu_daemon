@@ -6,7 +6,16 @@ requests are in flight (K >= 8).
 
 ## TL;DR
 
-(TBD — filled after the discriminating runs and the fix.)
+The TP2 4-token K-scan collapse (K=2/4 flat, K=8 halves, K=16 quarters) is a **deterministic
+admission cap on the residual owner**. New-request admission is the *lowest-priority* fallback
+in `FetchHighestPcReady`: a fresh batch (pc = entry, the smallest pc) is only admitted when the
+single JobIssuer has no higher-pc work ready. The residual owner does one extra residual add per
+partial (`ctx.adds_residual()`), so its issuer is always a hair behind and never hits the
+"nothing ready" moment, while the other rank's issuer falls back constantly and admits every
+request up-front. The owner then admits one new request only when an older one completes, rank 0
+races ahead, and 88.7% of the TP-sum wait is rank 0 waiting for rank 1 to start requests it has
+not admitted. Fix: admit the next `feed_seq == next_seq` term-in block **eagerly**, before the
+priority scan, so both ranks admit the same requests up-front.
 
 ## 1. Evidence re-analysis
 
@@ -23,21 +32,63 @@ VERIFY_REPLICAS on):
   right after each older request finishes (lag of ~2). Work budget is NOT the limit
   (free_before 58-62 of 66 at every rank-1 admission); 0 IssueFail.
 
-## 2. Discriminating experiments
+## 2. Discriminating experiments (Task 1)
 
-(TBD — results of owner=0 / flags=0 / host-feed trace.)
+One `gpu run --gpus 2` script, profile build, 4 tokens, K=8 and K=16, fresh process each.
+Table is max `admit0_ms` (BudgetAdmit at pc=0) per rank, i.e. how late each rank finishes
+admitting the whole wave; the *capped* rank is the one whose admission is serialized on
+completion.
+
+| arm | owner | flags | K | rank0 max admit0_ms | rank1 max admit0_ms | tok/s | capped rank |
+|---|---:|---:|---:|---:|---:|---:|---|
+| baseline | 1 | 1 | 8 | 21.1 | 957.3 | 23.58 | rank 1 (owner) |
+| baseline | 1 | 1 | 16 | 91.8 | 5076.3 | 11.76 | rank 1 (owner) |
+| owner=0 | 0 | 1 | 8 | 976.7 | 25.9 | 23.52 | rank 0 (owner) |
+| owner=0 | 0 | 1 | 16 | 4985.0 | 87.5 | 11.99 | rank 0 (owner) |
+| VERIFY off | 1 | 0 | 8 | 17.6 | 887.4 | 24.29 | rank 1 (owner) |
+| VERIFY off | 1 | 0 | 16 | 127.7 | 5146.6 | 11.72 | rank 1 (owner) |
+
+The cap follows the residual owner (`--owner 0` flips it to rank 0), and is unchanged when
+`VERIFY_REPLICAS` is off. `TAPID_HOST_FEED_DEBUG` (host-feed trace) shows both ranks publish
+all 16 requests `B_READY` into their term_in pools within ~1.3 ms of each other — the feeder is
+not blocked and every term-in block is B_READY. So candidates (1) host-feeder block, (2)
+`g_inflight` quota asymmetry, and (3) stale term-in mirror are all **refuted**; the cap is not a
+resource, it is the admission *ordering*.
 
 ## 3. Root cause
 
-(TBD.)
+`src/core/device_side/daemon/scheduler_daemons.cu` — `FetchHighestPcReady` scans the ready
+frontier and elects the **highest-pc** block (`FrontierCandidateOutranks`, policy A =
+`cand_pc > best_pc`). A new batch lives in the term_in pool at pc = program entry (the lowest
+pc), so it is only elected as a last-resort fallback when nothing higher-pc is ready. Admission
+is therefore coupled to the issuer's idle cadence.
+
+The idle cadence is **deterministically asymmetric** across TP ranks: the residual owner is the
+only rank with `adds_residual() == true` (`include/tapid/worker_op.cuh:490`), so each of its
+partials costs one extra residual read+add. Its issuer is consequently always a hair behind —
+it always has a higher-pc block becoming ready just in time — and never falls back. The other
+rank's issuer, whose requests are blocked waiting on the owner's slightly-late partials, finds
+"nothing ready" and falls back, admitting the next request (and then the next, …). The lead
+compounds: the non-owner admits every request up-front, the owner admits one-per-completion.
+
+Evidence line that pins it (admit0_ms per rank, K=16 baseline): rank 0 `{0.0, 0.3, 0.7, 17.2,
+22.3, …, 91.8}`, rank 1 `{0.0, 0.3, 0.7, 1298.1, 1834.2, …, 5076.3}` — rank 1's request N is
+admitted exactly when request N−2's last Issue fires (e.g. req 3 at 1298.1 vs req 1 last issue
+1293.7). Full tables in `/data/ljy/tpsb-admit/discriminate.log` / `tp2_admit_cap.py` output.
 
 ## 4. Fix
 
-(TBD.)
+`src/core/device_side/daemon/scheduler_daemons.cu` — add `FetchEagerEntry` and call it at the
+top of `FetchHighestPcReady`'s poll loop, before the reconcile pass and the priority scan. It
+scans the term_in pool for the next `feed_seq == next_seq` block (`tapid::ps::EntryAdmissible`)
+and claims it immediately. Admission still honors the in-flight quota and the strict feed_seq
+rail (both enforced inside `EntryAdmissible`); the change only re-orders **when** the next batch
+is admitted (eagerly, before higher-pc work), never **which** or **how many**. `EntryAdmissible`
+is a no-op for non-terminal blocks, so mid-pipeline carriers are unaffected.
 
 ## 5. Before/after K-scan
 
-(TBD.)
+(TBD — filled after the post-fix production re-measure.)
 
 ## 6. Gates
 
@@ -55,3 +106,6 @@ VERIFY_REPLICAS on):
 | 2026-09-28 | harness: --flags + host-feed trace + admission dump | `de7a8e0` | `tp2_inflight_profile.py --flags`; `qwen36_tp2_benchmark.make_tp2_benchmark_deployment(flags=)`; env-gated `TAPID_HOST_FEED_DEBUG` in `io_interface.cu`; `ReadInflight/ReadNextFeedSeq` + DebugDump |
 | 2026-09-28 | analysis script | `d93c17b` | `scripts/benchmark/tp2_admit_cap.py` (per-rank admit0/free_before/inflight table) |
 | 2026-09-28 | build | `d93c17b` | gpu_node `make ARCH=sm_89 -j32 tapid-pyshim tapid-profile-pyshim` BUILD_RC=0; `parallel-strategies-test` 42 passed, `result-store-test` 3 passed |
+| 2026-09-28 | discriminating runs (Task 1) | `d93c17b` | `run_discriminate.sh` 7 arms rc=0; cap follows owner (owner=0 → rank 0 capped), VERIFY off unchanged; host-feed trace shows all 16 B_READY both ranks |
+| 2026-09-28 | fix (Task 3) | `01e7995` | `FetchEagerEntry` + eager call in `FetchHighestPcReady`; build BUILD_RC=0 |
+| 2026-09-28 | RED regression (Task 3) | `a305f9f` | `scripts/benchmark/tp2_admit_regression.py` (profile K=16, asserts both ranks admit < 2000 ms) |
