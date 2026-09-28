@@ -356,6 +356,22 @@ def main(argv=None):
     print(f"\n  top-{len(top)} breakdown: " +
           ", ".join(f"{c} n={topcats[c]}" for c in sorted(topcats)))
 
+    # ---- startup stagger (evidence for the admission convoy) --------------- #
+    print(f"\n# 2c. request admission stagger (first Issue per request, rank0-clock, us)")
+    print("     batch  rank0  rank1   rank1-rank0")
+    first = {r: {} for r in (0, 1)}
+    tr = w["trace"]
+    for r in (0, 1):
+        for x in sorted(tr[r]["records"], key=lambda x: x["clock_ns"]):
+            if _ev(x) == "Issue":
+                b = x["batch_id"] & 0xFFFF
+                first[r].setdefault(b, _tor0(x["clock_ns"], r, off))
+    batches = sorted(set(first[0]) & set(first[1]))
+    base = min(first[0].values())
+    for b in batches:
+        print(f"     {b:>5}  {(first[0][b]-base)/1e3:6.0f}  {(first[1][b]-base)/1e3:6.0f}  "
+              f"{(first[1][b]-first[0][b])/1e3:9.0f}")
+
     # ---- Task 3: convoy --------------------------------------------------- #
     cs = convoy_stats(d, args.wave, off)
     span = cs["span"]
