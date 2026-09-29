@@ -447,6 +447,30 @@ is small but its gate-normalized contribution is material; both inputs
 matter. No production change follows without locating a concrete defect
 and re-running full48/1024 acceptance.
 
+A third diagnostic-only library exposes stage 3's prepared
+`[q_norm|k_norm|v|z|g|beta|dims]` before the scan. Seven debug terminal copies
+were added by `gdn-stage3-direct-on-stage4.patch` after the prior two debug
+patches. The separate `/data/ljy/worktrees/ep188-gdn-stage3-0929` library was
+force-built with CUDA 13.0/sm_89 (exit 0, SHA-256
+`cf48ccbf64541df7af82af6b91a5780cb3ef8de8ad5d6db65d98150d17aedd55`).
+The single-GPU job was queued through `gpu run` and exited 0 after fetching
+all seven 1024-row slices (`gdn-stage3-direct-34.log`,
+`gdn-stage3-direct-34.json`). HF chunk replay matched the saved mixer golden
+bitwise; HF chunk and recurrent inputs at this boundary were bitwise equal.
+I audited every saved F32 field's shape/finiteness and independently
+recomputed all twelve reported RMS values. The stage-3 z vector is also
+**bitwise identical** to the earlier TAPID stage-4 z capture. Raw file:
+`/data/ljy/issue188/primary-0927/gdn-stage3-direct-34/gdn-stage3-direct-rows.safetensors`,
+SHA-256 `56c09e92fba1df5f3823166dafa80d4eaf1eb5303da002723639bcee43b6dadb`.
+
+On rows 147/890, TAPID versus HF RMS is q 2.539e-8/1.914e-8,
+k 2.486e-8/1.608e-8, v 9.441e-9/7.556e-9, z 3.525e-7/2.605e-7,
+g 3.322e-7/1.546e-7, beta 2.811e-7/2.254e-7. These differences already
+exist in the prepared inputs, before the stage-4 recurrence. The result does
+not separate stage-3 preparation arithmetic from differences inherited from
+earlier norm, projection, or convolution stages. No production fix is
+justified from this boundary comparison alone.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This

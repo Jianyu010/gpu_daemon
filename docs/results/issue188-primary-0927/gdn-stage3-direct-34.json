@@ -1,0 +1,80 @@
+{
+  "schema": "ep188.gdn.stage3_direct_no_residual.v1",
+  "layer": 34,
+  "rows": [
+    147,
+    890
+  ],
+  "reference_sha256": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+  "library_sha256": "cf48ccbf64541df7af82af6b91a5780cb3ef8de8ad5d6db65d98150d17aedd55",
+  "hf_chunk_mixer_replays_reference_bitwise": true,
+  "hf_chunk_recurrent_stage3_inputs_bitwise_equal": true,
+  "stage3_z_equals_prior_stage4_bitwise": true,
+  "method": "debug-only terminal copies raw stage3 [q_norm|k_norm|v|z|g|beta|dims] scratch",
+  "per_row": {
+    "147": {
+      "q": {
+        "rms": 2.5386609772772184e-08,
+        "max_abs": 3.2782554626464844e-07,
+        "rel_rms": 2.8721716101981064e-07
+      },
+      "k": {
+        "rms": 2.4859000915410795e-08,
+        "max_abs": 3.5762786865234375e-07,
+        "rel_rms": 2.812489924920457e-07
+      },
+      "v": {
+        "rms": 9.441349767180265e-09,
+        "max_abs": 7.152557373046875e-07,
+        "rel_rms": 1.495840913467133e-07
+      },
+      "z": {
+        "rms": 3.5245306608355293e-07,
+        "max_abs": 2.384185791015625e-06,
+        "rel_rms": 2.592703096745015e-07
+      },
+      "g": {
+        "rms": 3.321976670398445e-07,
+        "max_abs": 2.384185791015625e-06,
+        "rel_rms": 1.2956124347925555e-06
+      },
+      "beta": {
+        "rms": 2.811309326005055e-07,
+        "max_abs": 6.109476089477539e-07,
+        "rel_rms": 6.313311202379292e-07
+      }
+    },
+    "890": {
+      "q": {
+        "rms": 1.913787233821931e-08,
+        "max_abs": 2.682209014892578e-07,
+        "rel_rms": 2.1652097041805643e-07
+      },
+      "k": {
+        "rms": 1.6078436995338192e-08,
+        "max_abs": 1.7881393432617188e-07,
+        "rel_rms": 1.8190769667797436e-07
+      },
+      "v": {
+        "rms": 7.555785127945431e-09,
+        "max_abs": 4.76837158203125e-07,
+        "rel_rms": 1.0636095165325611e-07
+      },
+      "z": {
+        "rms": 2.604804756654081e-07,
+        "max_abs": 2.384185791015625e-06,
+        "rel_rms": 1.8787155638938508e-07
+      },
+      "g": {
+        "rms": 1.5464476775254552e-07,
+        "max_abs": 8.642673492431641e-07,
+        "rel_rms": 8.430830290421285e-07
+      },
+      "beta": {
+        "rms": 2.2537366643732006e-07,
+        "max_abs": 6.183981895446777e-07,
+        "rel_rms": 5.72070072401618e-07
+      }
+    }
+  }
+}
