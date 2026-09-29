@@ -360,13 +360,106 @@ Plain 16-B register loads (`LDG.128`) of a [17408 × C] BF16 slab, per-CTA GB/s 
   the ceiling toward ~40 GB/s/SM. It is a core-constant change (`N_THREADS_PER_WORKER`) that every
   body's 16×16 thread layout, `__syncthreads` placement and register budget depends on.
 
+### H5 — staged path for rows ≤ 16 (branch `claude/sb-thin-staged16`, stacked on PR #196)
+
+T=16 profile (v5c, `/data/ljy/sb/prof/prof-sb-h2v5-T16.json`): down 80 jobs × 696 µs, gate_up 68 × 702 µs,
+gdn_input 260 jobs (3 waves × 247 µs); MLP body 1529 µs. T=64: down runs at ≈ 5.3 TFLOPS (≈ 10% of FP32 SIMT
+peak) — a separate SIMT-efficiency question.
+
+H5: 8- and 16-row consumer buckets (slots reserve the bucket's X rows), tiling rows ≤ 16 → one row tile ×
+48-column tiles. Prediction: down 16×48 ≈ 200 µs; refuted if > 400 µs.
+
+op_body_bench (120 CTAs, `/data/ljy/sb/h5/obb-{dev,h5}.log`): down 16×48 518 µs (dev thin 16×48 1258;
+the production T=16 tile is 4×256 × 80 jobs at 696 µs), 8×48 311 µs; out_proj 16×48 183 µs. **Magnitude
+prediction REFUTED** (518 > 400): consumer-bound, one thread runs 16 k-chains.
+
+E2E A/B vs v5c (`/data/ljy/sb/h5/`, interleaved ×2, all outputs bit-identical, rel_rms delta 0.0):
+
+| K=1 ms | T=1 | T=4 | T=16 | T=64 | T=1024 |
+|---|---:|---:|---:|---:|---:|
+| v5c-2 / v5c-4 | 66.83 / 66.72 | 85.65 / 85.62 | 202.43 / 202.29 | 568.2 / 568.5 | 2926 / 2949 |
+| H5-1 / H5-3 | 68.52 / 68.60 | 86.76 / 86.42 | **188.47 / 189.27** | 574.0 / 577.4 | 2910 / 2918 |
+
+K=4 unchanged within noise. **Verdict: T=16 −6.7% VERIFIED, but T=1 +2.7% / T=4 +1% is a
+deterioration beyond spread → H5 NOT acceptable as is.** Hypothesis: the extra 8/16-row instantiations
+inlined into every staged body change code generation of the rows ≤ 4 path. Next: H5b (4 consumer warps
+for ≥ 8-row buckets, queued) and then keeping the ≥ 8-row bucket out of line.
+
+#### H5b / H5c
+
+- **H5b** (`e0c5c05`: ≥ 8-row buckets split each column's rows over 2 thread groups = 4 consumer warps, 4 producer
+  warps): op_body_bench down 16×48 384 µs (H5 518), 8×48 289 µs; out_proj 16×48 135 µs. E2E vs v5c
+  (`/data/ljy/sb/h5b/`, all bit-identical): T=1 67.21 / 67.17 vs 67.17 / 67.23 ms (flat), **T=16 173.92 / 173.83 vs
+  202.56 / 202.27 ms (−14.1%)**, T=64 / T=1024 flat, T=4 85.92 / 86.63 vs 85.45 / 85.68 ms (+0.3 to +1.1%, ranges
+  overlap), K=4 T=4 88.0 / 88.3 vs 89.0 / 89.1 tok/s (−0.9%). T=4 borderline → longer A/B, 15 K=1 repeats, 3 arms each (`/data/ljy/sb/h5b_long/`, all bit-identical):
+  T=1 67.40 / 66.89 / 67.06 vs 66.92 / 67.11 / 67.17 ms (flat); **T=4 86.75 / 86.04 / 86.00 vs 85.38 / 85.59 / 85.48 ms
+  (+0.6%, small but consistent)**; T=16 173.82 / 173.27 / 173.70 vs 202.46 / 202.42 / 202.55 ms (−14.2%); K=4 T=4
+  88.25 / 88.15 / 88.11 vs 88.94 / 88.90 / 89.18 tok/s (−0.9%). Full 4-GPU gates on `e0c5c05`: **ALL PASS 20/20**
+  (`/data/ljy/sb/gates5/gates.log`). Verdict: VERIFIED −14% at T=16 for +0.6% at T=4 relative to PR #196; versus
+  the dev baseline every metric is equal or better (T=4 −14.6%) → meets the acceptance rules → stacked PR.
+- **H5c** (`530c0ee`: ≥ 8-row buckets `__noinline__`): **REFUTED** — T=1 69.43 / 69.1 ms (+4%), T=16 183.6 ms,
+  T=64 583 ms (+2.6%) (`/data/ljy/sb/h5c/`). Reverted (`2693dd9`). Code generation of the staged bodies is
+  sensitive: the same rows ≤ 4 path measured T=1 66.8 / 68.6 / 67.2 / 69.4 ms across v5c / H5 / H5b / H5c.
+
+## Line 3 — SOP boundary
+
+### sb-issmark (hp-laptop) — where the boundary goes (VERIFIED, spot-checked)
+
+Branch `claude/sb-issuer-marks`, doc `docs/results/2026-09-29-sb-issuer-marks.md`, evidence
+`/data/ljy/sb-issmark/`. 20 `IssuerMark` trace checkpoints (profile build, +8% over production). I re-derived
+one block from the raw JSON (tile-plan loop: 15.78 µs vs the agent's 15.71 µs median over 129 SOPs).
+
+T=1 boundary `LastJobEnd(n) → FirstJobStart(n+1)` = **190 µs** median, 100% accounted:
+CleanupTail 31.8 + issuer source-wait 17.5 + **issuer serial 122.4** + pickup 4.2. The issuer's 122 µs is spread
+over many thread-0 blocks, none dominant: per-stage prototype stamps ≈ 38 µs per SOP (15.3 for stage 0,
+7–8 per further stage: `DecodeStageJob`, operand binding, `WorkerDescFor`, `ResolveWeight` per weight),
+tile-plan loop 15.7, `InitDynamicBatch` graph publish 15.2, reserved/slab/fanout bind 12.7, sink claim 12.2,
+scoreboard claim 8.9, SOP/tiling lookups 4.8. T=4 identical within 3%.
+
+### H6 (next) — precompute the successor's static plan while the issuer idles
+
+At K=1 the issuer sits in source-poll for the whole predecessor body (≈ 427 µs mean per SOP at T=1) while the
+successor's pc (`frontier.step.next_pc`), node kind, layer and row count are already known. Everything that
+does not depend on the successor's buffers — SOP/tiling lookup, stage extents + tile choice + runtime shape,
+worker descriptors, `ResolveWeight` results — can be computed then and cached in the issuer's shared memory
+keyed by (pc, rows, program epoch); the issue path uses the cache on a key hit and the current code on a miss.
+Prediction: ≥ 30 µs off each of 129 boundaries (≈ 4 ms per T=1 request); refuted if T=1 improves < 2 ms.
+
+### H6 verdict — REFUTED as specified (small real gain; branch `claude/sb-plan-memo`, not PR'd)
+
+hp-laptop `sb-planmemo` implemented a device-global one-entry-per-pc `IssuePlanMemo` (key pc, rows, cols, program
+version, weight desc_epoch; caches SOP/tiling resolution, stage extents/tiles/shapes, DenseWeight `ResolveWeight`
+results). Doc `docs/results/2026-09-29-sb-plan-memo.md`, evidence `/data/ljy/sb-planmemo/`. Correctness VERIFIED:
+every output bit-identical; full 4-GPU gates on `7f0d720` ALL PASS 20/20.
+
+- Its A/B (interleaved-T `sb_bench`) showed no gain (T=1 +1.1%). VERIFIED cause (counters, `diag-k1.log`):
+  hits 0 / misses 2580 — round-robin T makes a single entry per pc thrash; K=4 hits 46% but off the critical path.
+- My warm single-T A/B (`/data/ljy/sb/h6warm/`, T=1 only, 15 repeats, arms ×3 interleaved, hits 2967 / misses 258
+  per process, all bit-identical): memo 65.40 / 64.94 / 64.85 ms vs H5b 66.88 / 66.94 / 67.01 ms → **−1.9 ms
+  (−2.8%) ≈ 15 µs per SOP**, below the pre-stated 2 ms bar and half the ≥ 30 µs/SOP prediction. The hit path
+  copies a ~700 B entry with thread 0 alone and the remaining 100+ µs per boundary (claims, binds, graph
+  publish, stamps, CleanupTail) is untouched.
+- Not pursued further: a multi-way, warp-parallel memo might reach ~3 ms (≈ 4%) for a core-scheduler change.
+
+### Line 3 recommendation (for the owner, not implemented)
+
+The boundary is ~190 µs of SERIAL single-CTA work that runs strictly after the predecessor's last job, while the
+issuer sits idle for the whole predecessor body (≈ 427 µs per SOP at T=1). Shaving individual blocks buys a few
+µs each (H6: 15 µs). Hiding the boundary needs the successor to be issued BEFORE the predecessor finishes —
+its jobs gated on the predecessor's completion (a cross-SOP dependency, the "SOP = device boundary" /
+ahead-of-time graph direction), with CleanupTail's publish becoming the release of already-stamped jobs. Upper
+bound at T=1: ≈ 129 × (122 + 17.5) µs ≈ 18 ms of the current 67 ms (≈ 27%). That is an architectural change to
+issue/park ownership and needs an owner decision before any code.
+
 ### hp-laptop jobs (planned; none dispatched before the H1 verdict)
 
 | job | branch / worktree | what | when |
 |---|---|---|---|
 | `sb-thinstage` | — | NOT dispatched: the staged-body line needed tight probe/measure iterations and was done directly on `claude/sb-thin-staged` | — |
-| `sb-issmark` | `claude/sb-issuer-marks` from `ec79e28`, `~/wt/sb-issmark`, gpu_node `/data/ljy/worktrees/sb-issmark`, evidence `/data/ljy/sb-issmark/` | line 3 measurement: IssuerMark trace checkpoints across one JobIssuer iteration + CleanupTail, T=1/T=4 profile + production, per-checkpoint cost table (no fixes) | dispatched 2026-09-29 02:47 |
+| `sb-issmark` | `claude/sb-issuer-marks` from `ec79e28`, `~/wt/sb-issmark`, gpu_node `/data/ljy/worktrees/sb-issmark`, evidence `/data/ljy/sb-issmark/` | line 3 measurement: IssuerMark trace checkpoints across one JobIssuer iteration + CleanupTail, T=1/T=4 profile + production, per-checkpoint cost table (no fixes) | done 03:45 (`SB_ISSMARK_END`) |
 | `sb-accept` | same branch | the acceptance chain for any candidate: interleaved `sb_bench` dev vs candidate (one `gpu run --gpus 1`), strict G1.0, full 4-GPU `run_gates.sh` | per candidate |
+
+| `sb-planmemo` | `claude/sb-plan-memo` from `ea7f0c1`, `~/wt/sb-planmemo`, gpu_node `/data/ljy/worktrees/sb-planmemo`, evidence `/data/ljy/sb-planmemo/` | H6 implementation: per-pc issue-plan memo (SOP/tiling lookup, stage extents/tiles/shapes, worker descs, resolved weights), A/B vs H5b, gates | done 05:05 (`SB_PLANMEMO_END`) |
 
 ## 进度记录
 
@@ -394,3 +487,12 @@ Plain 16-B register loads (`LDG.128`) of a [17408 × C] BF16 slab, per-CTA GB/s 
 | 2026-09-29 | full 4-GPU gates ALL PASS 20/20 on v5c | `7fdefa5` | `/data/ljy/sb/gates/gates.log` |
 | 2026-09-29 | PR #196 opened (v5c) — not merged, awaiting owner | `ec79e28`+docs | https://github.com/Jianyu010/gpu_daemon/pull/196 |
 | 2026-09-29 | probes v8/v9: per-SM stream ceiling scales with warps (256 thr ≈ 24 GB/s, 1024 thr ≈ 50) | stream_probe v8/v9 | `/data/ljy/sb/probe{7,8}/` |
+| 2026-09-29 | H5 rows ≤ 16: T=16 −6.7% but T=1 +2.7% (deterioration) | `claude/sb-thin-staged16` first commit | `/data/ljy/sb/h5/` |
+| 2026-09-29 | H5b (4 consumer warps for ≥ 8 rows) built + queued | H5b commit | `/data/ljy/sb/h5b/` |
+| 2026-09-29 | sb-issmark done: boundary 190 µs = cleanup 32 + wait 17.5 + issuer 122 + pickup 4 (spot-checked) | `b9a1b18` (claude/sb-issuer-marks) | `/data/ljy/sb-issmark/` |
+| 2026-09-29 | H5b: T=16 −14.1%, T=1 flat, T=4 borderline; long A/B + gates queued | `e0c5c05` | `/data/ljy/sb/h5b/` |
+| 2026-09-29 | H5c refuted (T=1 +4%), reverted | `2693dd9` | `/data/ljy/sb/h5c/` |
+| 2026-09-29 | dispatched hp-laptop `sb-planmemo` (H6) | `ea7f0c1` base | `~/oc-tasks/sb-planmemo/` |
+| 2026-09-29 | H5b long A/B (T=4 +0.6% vs #196, T=16 −14.2%) + gates 20/20 → stacked PR | `e0c5c05` | `/data/ljy/sb/h5b_long/`, `/data/ljy/sb/gates5/` |
+| 2026-09-29 | sb-planmemo done: bit-identical, gates 20/20, no gain in interleaved A/B (thrash) | `45017f8` (claude/sb-plan-memo) | `/data/ljy/sb-planmemo/` |
+| 2026-09-29 | H6 warm single-T A/B: −1.9 ms at T=1 (< 2 ms bar) → refuted as specified | `7f0d720` | `/data/ljy/sb/h6warm/` |

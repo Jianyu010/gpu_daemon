@@ -247,14 +247,14 @@ __device__ __forceinline__ bool ThinGemmColumnTagged(
 // ThinStagedEligible() holds. BF16 weights, F32 activations.
 // ============================================================================
 
-constexpr uint32_t kThinStagedMaxRows = 4u;
+constexpr uint32_t kThinStagedMaxRows = 16u;
 constexpr uint32_t kThinStagedConsumerThreads = 64u;
 // One column per consumer thread: per-job time grows with columns per consumer
 // thread (op_body_bench v5b: down 1x48 155 us, 1x120 353 us, 1x256 949 us vs
 // thin 352 us), so the staged path only pays for jobs <= 64 columns wide.
 constexpr uint32_t kThinStagedColsPerThread = 1u;
 constexpr uint32_t kThinStagedMaxCols =
-    kThinStagedConsumerThreads * kThinStagedColsPerThread;       // 256
+    kThinStagedConsumerThreads * kThinStagedColsPerThread;       // 64
 constexpr uint32_t kThinStagedHeaderBytes = 256u;                 // mbarriers
 constexpr uint32_t kThinStagedRingBytes = 48u * 1024u - kThinStagedHeaderBytes;
 constexpr uint32_t kThinStagedMinSlots = 3u;
@@ -266,10 +266,18 @@ static_assert(kThinStagedHeaderBytes + kThinStagedRingBytes <= 48u * 1024u,
 static_assert((uint32_t)N_THREADS_PER_WORKER > kThinStagedConsumerThreads + 32u,
               "staged thin GEMM needs producer warps");
 
+// Consumer template bucket for a job's row count (1, 2, 3, 4, 8, 16). A slot
+// reserves X space for the whole bucket so a bucket row past `rows` reads
+// (unused) ring bytes inside its own slot.
+__host__ __device__ inline uint32_t ThinStagedRowBucket(uint32_t rows)
+{
+    return rows <= 4u ? rows : (rows <= 8u ? 8u : 16u);
+}
+
 __host__ __device__ inline uint32_t ThinStagedSlotBytes(
     uint32_t n_weights, uint32_t rows, uint32_t cols, uint32_t kb)
 {
-    return n_weights * kb * cols * 2u + rows * kb * 4u;
+    return n_weights * kb * cols * 2u + ThinStagedRowBucket(rows) * kb * 4u;
 }
 
 // Largest power-of-two K block in [16, 256] that divides K and leaves at least
@@ -402,10 +410,13 @@ __device__ __forceinline__ void ThinStagedGemmRows(
     uint32_t cols, uint32_t K, uint32_t linear_id, Emit emit)
 {
     constexpr uint32_t kThreads = (uint32_t)N_THREADS_PER_WORKER;
-    constexpr uint32_t kCons = kThinStagedConsumerThreads;
+    // Buckets of >= 8 rows split each column's rows over two consumer thread
+    // groups (4 consumer warps), halving the per-thread k-chain work.
+    constexpr uint32_t kRowGroups = RR >= 8u ? 2u : 1u;
+    constexpr uint32_t kCons = kThinStagedConsumerThreads * kRowGroups;
     constexpr uint32_t kProd = kThreads - kCons;
-    constexpr uint32_t kCpt = kThinStagedColsPerThread;
-    constexpr uint32_t kR = RR;   // == rows
+    constexpr uint32_t kR = RR / kRowGroups;   // rows per consumer thread
+    static_assert(kThinStagedColsPerThread == 1u, "one column per consumer thread");
     extern __shared__ __align__(16) unsigned char thin_staged_smem[];
     uint64_t* full = reinterpret_cast<uint64_t*>(thin_staged_smem);
     uint64_t* empty = full + kThinStagedMaxSlots;
@@ -426,13 +437,14 @@ __device__ __forceinline__ void ThinStagedGemmRows(
     }
     __syncthreads();
 
-    float acc[kCpt][kR][NW];
+    // Consumer thread -> (column c, row group g): rows [g*kR, g*kR + kR).
+    const uint32_t c = linear_id % kThinStagedConsumerThreads;
+    const uint32_t r_off = (linear_id / kThinStagedConsumerThreads) * kR;
+    float acc[kR][NW];
     #pragma unroll
-    for (uint32_t j = 0u; j < kCpt; j++)
+    for (uint32_t r = 0u; r < kR; r++)
         #pragma unroll
-        for (uint32_t r = 0u; r < kR; r++)
-            #pragma unroll
-            for (uint32_t w = 0u; w < NW; w++) acc[j][r][w] = 0.f;
+        for (uint32_t w = 0u; w < NW; w++) acc[r][w] = 0.f;
 
     if (linear_id >= kCons) {
         // Producer: chunks of block b into slot b % n_slots.
@@ -469,19 +481,15 @@ __device__ __forceinline__ void ThinStagedGemmRows(
         }
         asm volatile("cp.async.wait_all;\n" ::: "memory");
     } else {
-        // Consumer: columns linear_id + j*64, every row, every weight, k order.
+        // Consumer: column c, rows r_off.., every weight, k order.
         for (uint32_t b = 0u; b < n_blocks; b++) {
             const uint32_t s = b % n_slots;
             thin_detail::MbarWait(&full[s], (b / n_slots) & 1u);
             const unsigned char* base = ring + (uint64_t)s * slot_bytes;
             const __nv_bfloat16* sW = reinterpret_cast<const __nv_bfloat16*>(base);
             const float* sX = reinterpret_cast<const float*>(base + (uint64_t)w_slot_elems * 2u);
-            #pragma unroll
-            for (uint32_t j = 0u; j < kCpt; j++) {
-                const uint32_t c = linear_id + j * kCons;
-                if (c >= cols) break;
-                thin_detail::StagedConsumeColumn<RR, NW>(sW, sX, kb, cols, c, acc[j]);
-            }
+            if (c < cols)
+                thin_detail::StagedConsumeColumn<kR, NW>(sW, sX + r_off * kb, kb, cols, c, acc);
             thin_detail::MbarArrive(&empty[s]);
         }
     }
@@ -492,13 +500,10 @@ __device__ __forceinline__ void ThinStagedGemmRows(
             thin_detail::MbarInval(&empty[s]);
         }
     }
-    if (linear_id < kCons) {
+    if (linear_id < kCons && c < cols) {
         #pragma unroll
-        for (uint32_t j = 0u; j < kCpt; j++) {
-            const uint32_t c = linear_id + j * kCons;
-            if (c >= cols) break;
-            #pragma unroll
-            for (uint32_t r = 0u; r < kR; r++) emit(r, c, acc[j][r]);
+        for (uint32_t r = 0u; r < kR; r++) {
+            if (r_off + r < rows) emit(r_off + r, c, acc[r]);
         }
     }
 }
@@ -511,12 +516,15 @@ __device__ __forceinline__ void ThinStagedGemm(
     const __nv_bfloat16* const (&W)[NW], uint64_t w_stride, uint32_t w_col_beg,
     uint32_t cols, uint32_t K, uint32_t linear_id, Emit emit)
 {
-    switch (rows) {
-    case 1u: ThinStagedGemmRows<1u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit); break;
-    case 2u: ThinStagedGemmRows<2u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit); break;
-    case 3u: ThinStagedGemmRows<3u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit); break;
-    default: ThinStagedGemmRows<4u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit); break;
-    }
+    // Row count as a template for the consumer's float4 X loads. Rows 5..8 and
+    // 9..16 run the 8-/16-row body: slots past `rows` read unstaged ring bytes
+    // into accumulators that are never emitted.
+    if (rows == 1u)       ThinStagedGemmRows<1u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
+    else if (rows == 2u)  ThinStagedGemmRows<2u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
+    else if (rows == 3u)  ThinStagedGemmRows<3u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
+    else if (rows == 4u)  ThinStagedGemmRows<4u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
+    else if (rows <= 8u)  ThinStagedGemmRows<8u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
+    else                  ThinStagedGemmRows<16u, NW>(X, in_stride, row_beg, rows, W, w_stride, w_col_beg, cols, K, linear_id, emit);
 }
 
 }  // namespace tapid
