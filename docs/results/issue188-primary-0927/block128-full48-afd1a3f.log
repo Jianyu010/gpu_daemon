@@ -1,0 +1,509 @@
+Reserved 4 GPU(s): [1 2 6 7] for command execution (timeout: 3h 0m 0s)
+source_commit=21b101a492c0ff198dac4ae3ef0d5439201281a1
+library_sha256=2a79ed8bbbd7555a70babd28ef18d558554c90595c73fa091b1e47618d8c1af4  build/libtapid_py.so
+runner_sha256=41efc8dde5a129a1d9a8eaa357f3d8285b7e5e6178eed7d07ec26c4ab8cd315b  tests/st/real_weights/qwen35_122b_full48_afd1a3f.py
+reference_manifest_sha256=8ed658f5e15e612ba8d35a2e53896e1278db260062d6c6cc5cad1fd250fb4e93  /data/ljy/issue188/primary-0927/stream48/manifest.json
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (9 local slabs + 16 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (9 local slabs + 16 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (9 local slabs + 16 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (9 local slabs + 16 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+[Scheduler] no execution plan installed; awaiting set_program or set_pipeline
+[Scheduler] peer access gpu0->gpu1 enabled
+[Scheduler] peer access gpu0->gpu2 enabled
+[Scheduler] peer access gpu0->gpu3 enabled
+[Scheduler] peer access gpu1->gpu0 enabled
+[Scheduler] peer access gpu1->gpu2 enabled
+[Scheduler] peer access gpu1->gpu3 enabled
+[Scheduler] peer access gpu2->gpu0 enabled
+[Scheduler] peer access gpu2->gpu1 enabled
+[Scheduler] peer access gpu2->gpu3 enabled
+[Scheduler] peer access gpu3->gpu0 enabled
+[Scheduler] peer access gpu3->gpu1 enabled
+[Scheduler] peer access gpu3->gpu2 enabled
+[Scheduler] shared ExpertRouterMap allocated and initialized
+[Scheduler] expert weight pool UNBOUND on all 4 device(s) — waiting for a client to call BindExpertPool. Tokens submitted before that will fail weight resolution.
+[Scheduler] DeviceConfig uploaded to logical gpu 0 (physical 0)
+[Scheduler] DeviceConfig uploaded to logical gpu 1 (physical 1)
+[Scheduler] DeviceConfig uploaded to logical gpu 2 (physical 2)
+[Scheduler] DeviceConfig uploaded to logical gpu 3 (physical 3)
+[Scheduler] ActionMonitor started for logical gpu 0
+[Scheduler] ActionMonitor started for logical gpu 1
+[Scheduler] ActionMonitor started for logical gpu 2
+[Scheduler] ActionMonitor started for logical gpu 3
+[Scheduler] physical gpu 0 (logical 0) launched
+MoveOut thread started
+[Scheduler] physical gpu 1 (logical 1) launched
+MoveOut thread started
+[Scheduler] physical gpu 2 (logical 2) launched
+MoveOut thread started
+[Scheduler] physical gpu 3 (logical 3) launched
+MoveOut thread started
+[feed] request=1660944384 origin=0 mixer_mask=1
+[gpu0] win pc=5 consumed req=1660944384 rows=7 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win gate: pc=5 win=0x7f1499c19800 inflight=1 nseq=1 emitted=0 free=8
+[gpu0] win pc=5 consumed req=1660944384 rows=8 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=5 consumed req=1660944384 rows=12 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=5 consumed req=1660944384 rows=13 -> nseqs=1 [seq 1660944384 ready 4/4]
+[gpu0] win pc=11 consumed req=1660944384 rows=8 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=11 consumed req=1660944384 rows=9 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=11 consumed req=1660944384 rows=14 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=11 consumed req=1660944384 rows=9 -> nseqs=1 [seq 1660944384 ready 4/4]
+[gpu0] win pc=101 consumed req=1660944384 rows=8 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=101 consumed req=1660944384 rows=8 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=101 consumed req=1660944384 rows=8 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=101 consumed req=1660944384 rows=16 -> nseqs=1 [seq 1660944384 ready 4/4]
+[gpu0] win pc=107 consumed req=1660944384 rows=5 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=107 consumed req=1660944384 rows=8 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=107 consumed req=1660944384 rows=15 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=107 consumed req=1660944384 rows=12 -> nseqs=1 [seq 1660944384 ready 4/4]
+[gpu0] win pc=197 consumed req=1660944384 rows=8 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=197 consumed req=1660944384 rows=9 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=197 consumed req=1660944384 rows=10 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=197 consumed req=1660944384 rows=13 -> nseqs=1 [seq 1660944384 ready 4/4]
+[gpu0] win pc=203 consumed req=1660944384 rows=8 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=203 consumed req=1660944384 rows=9 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=203 consumed req=1660944384 rows=10 -> nseqs=1 [seq 1660944384 ready 0/4]
+[gpu0] win pc=203 consumed req=1660944384 rows=13 -> nseqs=1 [seq 1660944384 ready 4/4]
+[runner] fetched rid=0x63000000 rows=4 cols=3072
+[feed] request=1660944385 origin=0 mixer_mask=1
+[gpu0] win pc=5 consumed req=1660944385 rows=8 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=5 consumed req=1660944385 rows=7 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=5 consumed req=1660944385 rows=12 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=5 consumed req=1660944385 rows=13 -> nseqs=1 [seq 1660944385 ready 4/4]
+[gpu0] win pc=11 consumed req=1660944385 rows=8 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=11 consumed req=1660944385 rows=9 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=11 consumed req=1660944385 rows=14 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=11 consumed req=1660944385 rows=9 -> nseqs=1 [seq 1660944385 ready 4/4]
+[gpu0] watchdog: stalled_sb=0x00000001 list=0 worst=2038ms leaked_sb=0x00000000
+[gpu0] win pc=101 consumed req=1660944385 rows=8 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=101 consumed req=1660944385 rows=8 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=101 consumed req=1660944385 rows=8 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=101 consumed req=1660944385 rows=16 -> nseqs=1 [seq 1660944385 ready 4/4]
+[gpu0] win pc=107 consumed req=1660944385 rows=5 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=107 consumed req=1660944385 rows=8 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=107 consumed req=1660944385 rows=15 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=107 consumed req=1660944385 rows=12 -> nseqs=1 [seq 1660944385 ready 4/4]
+[gpu0] win pc=197 consumed req=1660944385 rows=8 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=197 consumed req=1660944385 rows=9 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=197 consumed req=1660944385 rows=10 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=197 consumed req=1660944385 rows=13 -> nseqs=1 [seq 1660944385 ready 4/4]
+[gpu0] win pc=203 consumed req=1660944385 rows=8 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=203 consumed req=1660944385 rows=9 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=203 consumed req=1660944385 rows=10 -> nseqs=1 [seq 1660944385 ready 0/4]
+[gpu0] win pc=203 consumed req=1660944385 rows=13 -> nseqs=1 [seq 1660944385 ready 4/4]
+[runner] fetched rid=0x63000001 rows=4 cols=3072
+[feed] request=1660944386 origin=0 mixer_mask=1
+[gpu0] win pc=5 consumed req=1660944386 rows=8 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=5 consumed req=1660944386 rows=7 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=5 consumed req=1660944386 rows=12 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=5 consumed req=1660944386 rows=13 -> nseqs=1 [seq 1660944386 ready 4/4]
+[gpu0] win pc=11 consumed req=1660944386 rows=8 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=11 consumed req=1660944386 rows=9 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=11 consumed req=1660944386 rows=14 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=11 consumed req=1660944386 rows=9 -> nseqs=1 [seq 1660944386 ready 4/4]
+[gpu0] win pc=101 consumed req=1660944386 rows=8 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=101 consumed req=1660944386 rows=8 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=101 consumed req=1660944386 rows=8 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=101 consumed req=1660944386 rows=16 -> nseqs=1 [seq 1660944386 ready 4/4]
+[gpu0] win pc=107 consumed req=1660944386 rows=5 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=107 consumed req=1660944386 rows=8 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=107 consumed req=1660944386 rows=15 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=107 consumed req=1660944386 rows=12 -> nseqs=1 [seq 1660944386 ready 4/4]
+[gpu0] win pc=197 consumed req=1660944386 rows=8 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=197 consumed req=1660944386 rows=9 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=197 consumed req=1660944386 rows=10 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=197 consumed req=1660944386 rows=13 -> nseqs=1 [seq 1660944386 ready 4/4]
+[gpu0] win pc=203 consumed req=1660944386 rows=8 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=203 consumed req=1660944386 rows=9 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=203 consumed req=1660944386 rows=10 -> nseqs=1 [seq 1660944386 ready 0/4]
+[gpu0] win pc=203 consumed req=1660944386 rows=13 -> nseqs=1 [seq 1660944386 ready 4/4]
+[runner] fetched rid=0x63000002 rows=4 cols=3072
+4 True
+[feed] request=1660944387 origin=0 mixer_mask=1
+[gpu0] win pc=5 consumed req=1660944387 rows=64 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=5 consumed req=1660944387 rows=66 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=5 consumed req=1660944387 rows=88 -> nseqs=1 [seq 1660944387 ready 2/32]
+[gpu0] win pc=5 consumed req=1660944387 rows=102 -> nseqs=1 [seq 1660944387 ready 32/32]
+[gpu0] win pc=11 consumed req=1660944387 rows=64 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=11 consumed req=1660944387 rows=73 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=11 consumed req=1660944387 rows=87 -> nseqs=1 [seq 1660944387 ready 1/32]
+[gpu0] win pc=11 consumed req=1660944387 rows=96 -> nseqs=1 [seq 1660944387 ready 32/32]
+[gpu0] win pc=101 consumed req=1660944387 rows=57 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=101 consumed req=1660944387 rows=64 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=101 consumed req=1660944387 rows=53 -> nseqs=1 [seq 1660944387 ready 1/32]
+[gpu0] win pc=101 consumed req=1660944387 rows=146 -> nseqs=1 [seq 1660944387 ready 32/32]
+[gpu0] win pc=107 consumed req=1660944387 rows=49 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=107 consumed req=1660944387 rows=64 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=107 consumed req=1660944387 rows=82 -> nseqs=1 [seq 1660944387 ready 1/32]
+[gpu0] win pc=107 consumed req=1660944387 rows=125 -> nseqs=1 [seq 1660944387 ready 32/32]
+[gpu0] win pc=197 consumed req=1660944387 rows=71 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=197 consumed req=1660944387 rows=64 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=197 consumed req=1660944387 rows=82 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=197 consumed req=1660944387 rows=103 -> nseqs=1 [seq 1660944387 ready 32/32]
+[gpu0] win pc=203 consumed req=1660944387 rows=55 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=203 consumed req=1660944387 rows=64 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=203 consumed req=1660944387 rows=74 -> nseqs=1 [seq 1660944387 ready 0/32]
+[gpu0] win pc=203 consumed req=1660944387 rows=127 -> nseqs=1 [seq 1660944387 ready 32/32]
+[runner] fetched rid=0x63000003 rows=32 cols=3072
+[feed] request=1660944388 origin=0 mixer_mask=1
+[gpu0] win pc=5 consumed req=1660944388 rows=64 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=5 consumed req=1660944388 rows=66 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=5 consumed req=1660944388 rows=88 -> nseqs=1 [seq 1660944388 ready 2/32]
+[gpu0] win pc=5 consumed req=1660944388 rows=102 -> nseqs=1 [seq 1660944388 ready 32/32]
+[gpu0] win pc=11 consumed req=1660944388 rows=64 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=11 consumed req=1660944388 rows=73 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=11 consumed req=1660944388 rows=87 -> nseqs=1 [seq 1660944388 ready 1/32]
+[gpu0] win pc=11 consumed req=1660944388 rows=96 -> nseqs=1 [seq 1660944388 ready 32/32]
+[gpu0] win pc=101 consumed req=1660944388 rows=57 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=101 consumed req=1660944388 rows=64 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=101 consumed req=1660944388 rows=53 -> nseqs=1 [seq 1660944388 ready 1/32]
+[gpu0] win pc=101 consumed req=1660944388 rows=146 -> nseqs=1 [seq 1660944388 ready 32/32]
+[gpu0] win pc=107 consumed req=1660944388 rows=49 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=107 consumed req=1660944388 rows=64 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=107 consumed req=1660944388 rows=82 -> nseqs=1 [seq 1660944388 ready 1/32]
+[gpu0] win pc=107 consumed req=1660944388 rows=125 -> nseqs=1 [seq 1660944388 ready 32/32]
+[gpu0] win pc=197 consumed req=1660944388 rows=71 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=197 consumed req=1660944388 rows=64 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=197 consumed req=1660944388 rows=82 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=197 consumed req=1660944388 rows=103 -> nseqs=1 [seq 1660944388 ready 32/32]
+[gpu0] win pc=203 consumed req=1660944388 rows=55 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=203 consumed req=1660944388 rows=64 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=203 consumed req=1660944388 rows=74 -> nseqs=1 [seq 1660944388 ready 0/32]
+[gpu0] win pc=203 consumed req=1660944388 rows=127 -> nseqs=1 [seq 1660944388 ready 32/32]
+[runner] fetched rid=0x63000004 rows=32 cols=3072
+[feed] request=1660944389 origin=0 mixer_mask=1
+[gpu0] win pc=5 consumed req=1660944389 rows=64 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=5 consumed req=1660944389 rows=66 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=5 consumed req=1660944389 rows=88 -> nseqs=1 [seq 1660944389 ready 2/32]
+[gpu0] win pc=5 consumed req=1660944389 rows=102 -> nseqs=1 [seq 1660944389 ready 32/32]
+[gpu0] win pc=11 consumed req=1660944389 rows=64 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=11 consumed req=1660944389 rows=73 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=11 consumed req=1660944389 rows=87 -> nseqs=1 [seq 1660944389 ready 1/32]
+[gpu0] win pc=11 consumed req=1660944389 rows=96 -> nseqs=1 [seq 1660944389 ready 32/32]
+[gpu0] win pc=101 consumed req=1660944389 rows=57 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=101 consumed req=1660944389 rows=64 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=101 consumed req=1660944389 rows=53 -> nseqs=1 [seq 1660944389 ready 1/32]
+[gpu0] win pc=101 consumed req=1660944389 rows=146 -> nseqs=1 [seq 1660944389 ready 32/32]
+[gpu0] win pc=107 consumed req=1660944389 rows=49 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=107 consumed req=1660944389 rows=64 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=107 consumed req=1660944389 rows=82 -> nseqs=1 [seq 1660944389 ready 1/32]
+[gpu0] win pc=107 consumed req=1660944389 rows=125 -> nseqs=1 [seq 1660944389 ready 32/32]
+[gpu0] win pc=197 consumed req=1660944389 rows=71 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=197 consumed req=1660944389 rows=64 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=197 consumed req=1660944389 rows=82 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=197 consumed req=1660944389 rows=103 -> nseqs=1 [seq 1660944389 ready 32/32]
+[gpu0] win pc=203 consumed req=1660944389 rows=55 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=203 consumed req=1660944389 rows=64 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=203 consumed req=1660944389 rows=74 -> nseqs=1 [seq 1660944389 ready 0/32]
+[gpu0] win pc=203 consumed req=1660944389 rows=127 -> nseqs=1 [seq 1660944389 ready 32/32]
+[runner] fetched rid=0x63000005 rows=32 cols=3072
+32 True
+[feed] request=1660944390 origin=0 mixer_mask=1
+[gpu0] win pc=5 consumed req=1660944390 rows=128 -> nseqs=1 [seq 1660944390 ready 0/64]
+[gpu0] win pc=5 consumed req=1660944390 rows=141 -> nseqs=1 [seq 1660944390 ready 0/64]
+[gpu0] win pc=5 consumed req=1660944390 rows=175 -> nseqs=1 [seq 1660944390 ready 3/64]
+[gpu0] win pc=5 consumed req=1660944390 rows=196 -> nseqs=1 [seq 1660944390 ready 64/64]
+[gpu0] win pc=11 consumed req=1660944390 rows=128 -> nseqs=1 [seq 1660944390 ready 0/64]
+[gpu0] win pc=11 consumed req=1660944390 rows=142 -> nseqs=1 [seq 1660944390 ready 0/64]
+[gpu0] win pc=11 consumed req=1660944390 rows=186 -> nseqs=1 [seq 1660944390 ready 2/64]
+[gpu0] win pc=11 consumed req=1660944390 rows=184 -> nseqs=1 [seq 1660944390 ready 64/64]
+[gpu0] win pc=101 consumed req=1660944390 rows=128 -> nseqs=1 [seq 1660944390 ready 0/64]
+[gpu0] win pc=101 consumed req=1660944390 rows=131 -> nseqs=1 [seq 1660944390 ready 0/64]
+[gpu0] win pc=101 consumed req=1660944390 rows=118 -> nseqs=1 [seq 1660944390 ready 2/64]
+[gpu0] win pc=101 consumed req=1660944390 rows=263 -> nseqs=1 [seq 1660944390 ready 64/64]
+[gpu0] win pc=107 consumed req=1660944390 rows=128 -> nseqs=1 [seq 1660944390 ready 0/64]
+[gpu0] win pc=107 consumed req=1660944390 rows=106 -> nseqs=1 [seq 1660944390 ready 0/64]
+[gpu0] win pc=107 consumed req=1660944390 rows=172 -> nseqs=1 [seq 1660944390 ready 2/64]
+[gpu0] win pc=107 consumed req=1660944390 rows=234 -> nseqs=1 [seq 1660944390 ready 64/64]
+[gpu0] win pc=197 consumed req=1660944390 rows=128 -> nseqs=1 [seq 1660944390 ready 0/64]
+[gpu0] win pc=197 consumed req=1660944390 rows=175 -> nseqs=1 [seq 1660944390 ready 0/64]
+[gpu0] win pc=197 consumed req=1660944390 rows=157 -> nseqs=1 [seq 1660944390 ready 0/64]
+[gpu0] win pc=197 consumed req=1660944390 rows=180 -> nseqs=1 [seq 1660944390 ready 64/64]
+[gpu0] win pc=203 consumed req=1660944390 rows=128 -> nseqs=1 [seq 1660944390 ready 0/64]
+[gpu0] win pc=203 consumed req=1660944390 rows=116 -> nseqs=1 [seq 1660944390 ready 0/64]
+[gpu0] win pc=203 consumed req=1660944390 rows=168 -> nseqs=1 [seq 1660944390 ready 1/64]
+[gpu0] win pc=203 consumed req=1660944390 rows=228 -> nseqs=1 [seq 1660944390 ready 64/64]
+[runner] fetched rid=0x63000006 rows=64 cols=3072
+[feed] request=1660944391 origin=0 mixer_mask=1
+[gpu0] win pc=5 consumed req=1660944391 rows=128 -> nseqs=1 [seq 1660944391 ready 0/64]
+[gpu0] win pc=5 consumed req=1660944391 rows=141 -> nseqs=1 [seq 1660944391 ready 0/64]
+[gpu0] win pc=5 consumed req=1660944391 rows=175 -> nseqs=1 [seq 1660944391 ready 3/64]
+[gpu0] win pc=5 consumed req=1660944391 rows=196 -> nseqs=1 [seq 1660944391 ready 64/64]
+[gpu0] win pc=11 consumed req=1660944391 rows=128 -> nseqs=1 [seq 1660944391 ready 0/64]
+[gpu0] win pc=11 consumed req=1660944391 rows=142 -> nseqs=1 [seq 1660944391 ready 0/64]
+[gpu0] win pc=11 consumed req=1660944391 rows=186 -> nseqs=1 [seq 1660944391 ready 2/64]
+[gpu0] win pc=11 consumed req=1660944391 rows=184 -> nseqs=1 [seq 1660944391 ready 64/64]
+[gpu0] win pc=101 consumed req=1660944391 rows=128 -> nseqs=1 [seq 1660944391 ready 0/64]
+[gpu0] win pc=101 consumed req=1660944391 rows=131 -> nseqs=1 [seq 1660944391 ready 0/64]
+[gpu0] win pc=101 consumed req=1660944391 rows=118 -> nseqs=1 [seq 1660944391 ready 2/64]
+[gpu0] win pc=101 consumed req=1660944391 rows=263 -> nseqs=1 [seq 1660944391 ready 64/64]
+[gpu0] win pc=107 consumed req=1660944391 rows=128 -> nseqs=1 [seq 1660944391 ready 0/64]
+[gpu0] win pc=107 consumed req=1660944391 rows=106 -> nseqs=1 [seq 1660944391 ready 0/64]
+[gpu0] win pc=107 consumed req=1660944391 rows=172 -> nseqs=1 [seq 1660944391 ready 2/64]
+[gpu0] win pc=107 consumed req=1660944391 rows=234 -> nseqs=1 [seq 1660944391 ready 64/64]
+[gpu0] win pc=197 consumed req=1660944391 rows=128 -> nseqs=1 [seq 1660944391 ready 0/64]
+[gpu0] win pc=197 consumed req=1660944391 rows=175 -> nseqs=1 [seq 1660944391 ready 0/64]
+[gpu0] win pc=197 consumed req=1660944391 rows=157 -> nseqs=1 [seq 1660944391 ready 0/64]
+[gpu0] win pc=197 consumed req=1660944391 rows=180 -> nseqs=1 [seq 1660944391 ready 64/64]
+[gpu0] win pc=203 consumed req=1660944391 rows=128 -> nseqs=1 [seq 1660944391 ready 0/64]
+[gpu0] win pc=203 consumed req=1660944391 rows=116 -> nseqs=1 [seq 1660944391 ready 0/64]
+[gpu0] win pc=203 consumed req=1660944391 rows=168 -> nseqs=1 [seq 1660944391 ready 1/64]
+[gpu0] win pc=203 consumed req=1660944391 rows=228 -> nseqs=1 [seq 1660944391 ready 64/64]
+[runner] fetched rid=0x63000007 rows=64 cols=3072
+[feed] request=1660944392 origin=0 mixer_mask=1
+[gpu0] win pc=5 consumed req=1660944392 rows=128 -> nseqs=1 [seq 1660944392 ready 0/64]
+[gpu0] win pc=5 consumed req=1660944392 rows=141 -> nseqs=1 [seq 1660944392 ready 0/64]
+[gpu0] win pc=5 consumed req=1660944392 rows=175 -> nseqs=1 [seq 1660944392 ready 3/64]
+[gpu0] win pc=5 consumed req=1660944392 rows=196 -> nseqs=1 [seq 1660944392 ready 64/64]
+[gpu0] win pc=11 consumed req=1660944392 rows=128 -> nseqs=1 [seq 1660944392 ready 0/64]
+[gpu0] win pc=11 consumed req=1660944392 rows=142 -> nseqs=1 [seq 1660944392 ready 0/64]
+[gpu0] win pc=11 consumed req=1660944392 rows=186 -> nseqs=1 [seq 1660944392 ready 2/64]
+[gpu0] win pc=11 consumed req=1660944392 rows=184 -> nseqs=1 [seq 1660944392 ready 64/64]
+[gpu0] win pc=101 consumed req=1660944392 rows=128 -> nseqs=1 [seq 1660944392 ready 0/64]
+[gpu0] win pc=101 consumed req=1660944392 rows=131 -> nseqs=1 [seq 1660944392 ready 0/64]
+[gpu0] win pc=101 consumed req=1660944392 rows=118 -> nseqs=1 [seq 1660944392 ready 2/64]
+[gpu0] win pc=101 consumed req=1660944392 rows=263 -> nseqs=1 [seq 1660944392 ready 64/64]
+[gpu0] win pc=107 consumed req=1660944392 rows=128 -> nseqs=1 [seq 1660944392 ready 0/64]
+[gpu0] win pc=107 consumed req=1660944392 rows=106 -> nseqs=1 [seq 1660944392 ready 0/64]
+[gpu0] win pc=107 consumed req=1660944392 rows=172 -> nseqs=1 [seq 1660944392 ready 2/64]
+[gpu0] win pc=107 consumed req=1660944392 rows=234 -> nseqs=1 [seq 1660944392 ready 64/64]
+[gpu0] win pc=197 consumed req=1660944392 rows=128 -> nseqs=1 [seq 1660944392 ready 0/64]
+[gpu0] win pc=197 consumed req=1660944392 rows=175 -> nseqs=1 [seq 1660944392 ready 0/64]
+[gpu0] win pc=197 consumed req=1660944392 rows=157 -> nseqs=1 [seq 1660944392 ready 0/64]
+[gpu0] win pc=197 consumed req=1660944392 rows=180 -> nseqs=1 [seq 1660944392 ready 64/64]
+[gpu0] win pc=203 consumed req=1660944392 rows=128 -> nseqs=1 [seq 1660944392 ready 0/64]
+[gpu0] win pc=203 consumed req=1660944392 rows=116 -> nseqs=1 [seq 1660944392 ready 0/64]
+[gpu0] win pc=203 consumed req=1660944392 rows=168 -> nseqs=1 [seq 1660944392 ready 1/64]
+[gpu0] win pc=203 consumed req=1660944392 rows=228 -> nseqs=1 [seq 1660944392 ready 64/64]
+[runner] fetched rid=0x63000008 rows=64 cols=3072
+64 True
+[feed] request=1660944393 origin=0 mixer_mask=1
+[gpu3] watchdog: stalled_sb=0x00000001 list=0 worst=19195ms leaked_sb=0x00000000
+[gpu0] win pc=5 consumed req=1660944393 rows=2048 -> nseqs=1 [seq 1660944393 ready 0/1024]
+[gpu0] win pc=5 consumed req=1660944393 rows=2319 -> nseqs=1 [seq 1660944393 ready 0/1024]
+[gpu0] win pc=5 consumed req=1660944393 rows=2707 -> nseqs=1 [seq 1660944393 ready 47/1024]
+[gpu0] win pc=5 consumed req=1660944393 rows=3166 -> nseqs=1 [seq 1660944393 ready 1024/1024]
+[gpu0] win pc=11 consumed req=1660944393 rows=2048 -> nseqs=1 [seq 1660944393 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944393 rows=2250 -> nseqs=1 [seq 1660944393 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944393 rows=2622 -> nseqs=1 [seq 1660944393 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944393 rows=3320 -> nseqs=1 [seq 1660944393 ready 1024/1024]
+[gpu2] watchdog: stalled_sb=0x00000001 list=0 worst=19378ms leaked_sb=0x00000000
+[gpu1] watchdog: stalled_sb=0x00000001 list=0 worst=20575ms leaked_sb=0x00000000
+[gpu0] win pc=101 consumed req=1660944393 rows=2048 -> nseqs=1 [seq 1660944393 ready 0/1024]
+[gpu0] win pc=101 consumed req=1660944393 rows=1388 -> nseqs=1 [seq 1660944393 ready 3/1024]
+[gpu0] win pc=101 consumed req=1660944393 rows=3177 -> nseqs=1 [seq 1660944393 ready 13/1024]
+[gpu0] win pc=101 consumed req=1660944393 rows=3627 -> nseqs=1 [seq 1660944393 ready 1024/1024]
+[gpu0] win pc=107 consumed req=1660944393 rows=2048 -> nseqs=1 [seq 1660944393 ready 0/1024]
+[gpu0] win pc=107 consumed req=1660944393 rows=1760 -> nseqs=1 [seq 1660944393 ready 0/1024]
+[gpu0] win pc=107 consumed req=1660944393 rows=2866 -> nseqs=1 [seq 1660944393 ready 2/1024]
+[gpu0] win pc=107 consumed req=1660944393 rows=3566 -> nseqs=1 [seq 1660944393 ready 1024/1024]
+[gpu0] win pc=197 consumed req=1660944393 rows=2048 -> nseqs=1 [seq 1660944393 ready 0/1024]
+[gpu0] win pc=197 consumed req=1660944393 rows=2583 -> nseqs=1 [seq 1660944393 ready 0/1024]
+[gpu0] win pc=197 consumed req=1660944393 rows=3034 -> nseqs=1 [seq 1660944393 ready 40/1024]
+[gpu0] win pc=197 consumed req=1660944393 rows=2575 -> nseqs=1 [seq 1660944393 ready 1024/1024]
+[gpu0] win pc=203 consumed req=1660944393 rows=2048 -> nseqs=1 [seq 1660944393 ready 0/1024]
+[gpu0] win pc=203 consumed req=1660944393 rows=2221 -> nseqs=1 [seq 1660944393 ready 0/1024]
+[gpu0] win pc=203 consumed req=1660944393 rows=2391 -> nseqs=1 [seq 1660944393 ready 14/1024]
+[gpu0] win pc=203 consumed req=1660944393 rows=3580 -> nseqs=1 [seq 1660944393 ready 1024/1024]
+[runner] fetched rid=0x63000009 rows=1024 cols=3072
+[feed] request=1660944394 origin=0 mixer_mask=1
+[gpu0] win pc=5 consumed req=1660944394 rows=2048 -> nseqs=1 [seq 1660944394 ready 0/1024]
+[gpu0] win pc=5 consumed req=1660944394 rows=2319 -> nseqs=1 [seq 1660944394 ready 0/1024]
+[gpu0] win pc=5 consumed req=1660944394 rows=2707 -> nseqs=1 [seq 1660944394 ready 47/1024]
+[gpu0] win pc=5 consumed req=1660944394 rows=3166 -> nseqs=1 [seq 1660944394 ready 1024/1024]
+[gpu0] win pc=11 consumed req=1660944394 rows=2048 -> nseqs=1 [seq 1660944394 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944394 rows=2250 -> nseqs=1 [seq 1660944394 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944394 rows=2622 -> nseqs=1 [seq 1660944394 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944394 rows=3320 -> nseqs=1 [seq 1660944394 ready 1024/1024]
+[gpu0] win pc=101 consumed req=1660944394 rows=2048 -> nseqs=1 [seq 1660944394 ready 0/1024]
+[gpu0] win pc=101 consumed req=1660944394 rows=1388 -> nseqs=1 [seq 1660944394 ready 3/1024]
+[gpu0] win pc=101 consumed req=1660944394 rows=3177 -> nseqs=1 [seq 1660944394 ready 13/1024]
+[gpu0] win pc=101 consumed req=1660944394 rows=3627 -> nseqs=1 [seq 1660944394 ready 1024/1024]
+[gpu0] win pc=107 consumed req=1660944394 rows=2048 -> nseqs=1 [seq 1660944394 ready 0/1024]
+[gpu0] win pc=107 consumed req=1660944394 rows=1760 -> nseqs=1 [seq 1660944394 ready 0/1024]
+[gpu0] win pc=107 consumed req=1660944394 rows=2866 -> nseqs=1 [seq 1660944394 ready 2/1024]
+[gpu0] win pc=107 consumed req=1660944394 rows=3566 -> nseqs=1 [seq 1660944394 ready 1024/1024]
+[gpu0] win pc=197 consumed req=1660944394 rows=2048 -> nseqs=1 [seq 1660944394 ready 0/1024]
+[gpu0] win pc=197 consumed req=1660944394 rows=2583 -> nseqs=1 [seq 1660944394 ready 0/1024]
+[gpu0] win pc=197 consumed req=1660944394 rows=3034 -> nseqs=1 [seq 1660944394 ready 40/1024]
+[gpu0] win pc=197 consumed req=1660944394 rows=2575 -> nseqs=1 [seq 1660944394 ready 1024/1024]
+[gpu0] win pc=203 consumed req=1660944394 rows=2048 -> nseqs=1 [seq 1660944394 ready 0/1024]
+[gpu0] win pc=203 consumed req=1660944394 rows=2221 -> nseqs=1 [seq 1660944394 ready 0/1024]
+[gpu0] win pc=203 consumed req=1660944394 rows=2391 -> nseqs=1 [seq 1660944394 ready 14/1024]
+[gpu0] win pc=203 consumed req=1660944394 rows=3580 -> nseqs=1 [seq 1660944394 ready 1024/1024]
+[runner] fetched rid=0x6300000a rows=1024 cols=3072
+[feed] request=1660944395 origin=0 mixer_mask=1
+[gpu0] win pc=5 consumed req=1660944395 rows=2048 -> nseqs=1 [seq 1660944395 ready 0/1024]
+[gpu0] win pc=5 consumed req=1660944395 rows=2319 -> nseqs=1 [seq 1660944395 ready 0/1024]
+[gpu0] win pc=5 consumed req=1660944395 rows=2707 -> nseqs=1 [seq 1660944395 ready 47/1024]
+[gpu0] win pc=5 consumed req=1660944395 rows=3166 -> nseqs=1 [seq 1660944395 ready 1024/1024]
+[gpu0] win pc=11 consumed req=1660944395 rows=2048 -> nseqs=1 [seq 1660944395 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944395 rows=2250 -> nseqs=1 [seq 1660944395 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944395 rows=2622 -> nseqs=1 [seq 1660944395 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944395 rows=3320 -> nseqs=1 [seq 1660944395 ready 1024/1024]
+[gpu0] win pc=101 consumed req=1660944395 rows=2048 -> nseqs=1 [seq 1660944395 ready 0/1024]
+[gpu0] win pc=101 consumed req=1660944395 rows=1388 -> nseqs=1 [seq 1660944395 ready 3/1024]
+[gpu0] win pc=101 consumed req=1660944395 rows=3177 -> nseqs=1 [seq 1660944395 ready 13/1024]
+[gpu0] win pc=101 consumed req=1660944395 rows=3627 -> nseqs=1 [seq 1660944395 ready 1024/1024]
+[gpu0] win pc=107 consumed req=1660944395 rows=2048 -> nseqs=1 [seq 1660944395 ready 0/1024]
+[gpu0] win pc=107 consumed req=1660944395 rows=1760 -> nseqs=1 [seq 1660944395 ready 0/1024]
+[gpu0] win pc=107 consumed req=1660944395 rows=2866 -> nseqs=1 [seq 1660944395 ready 2/1024]
+[gpu0] win pc=107 consumed req=1660944395 rows=3566 -> nseqs=1 [seq 1660944395 ready 1024/1024]
+[gpu0] win pc=197 consumed req=1660944395 rows=2048 -> nseqs=1 [seq 1660944395 ready 0/1024]
+[gpu0] win pc=197 consumed req=1660944395 rows=2583 -> nseqs=1 [seq 1660944395 ready 0/1024]
+[gpu0] win pc=197 consumed req=1660944395 rows=3034 -> nseqs=1 [seq 1660944395 ready 40/1024]
+[gpu0] win pc=197 consumed req=1660944395 rows=2575 -> nseqs=1 [seq 1660944395 ready 1024/1024]
+[gpu0] win pc=203 consumed req=1660944395 rows=2048 -> nseqs=1 [seq 1660944395 ready 0/1024]
+[gpu0] win pc=203 consumed req=1660944395 rows=2221 -> nseqs=1 [seq 1660944395 ready 0/1024]
+[gpu0] win pc=203 consumed req=1660944395 rows=2391 -> nseqs=1 [seq 1660944395 ready 14/1024]
+[gpu0] win pc=203 consumed req=1660944395 rows=3580 -> nseqs=1 [seq 1660944395 ready 1024/1024]
+[runner] fetched rid=0x6300000b rows=1024 cols=3072
+1024 False
+MoveOut thread stopping
+MoveOut thread stopping
+[ActionMonitor] gpu 0 exiting
+ActionMonitor thread joined
+MoveIn thread joined
+[ActionMonitor] gpu 1 exiting
+MoveOut thread stopping
+MoveOut thread stopping
+MoveOut thread joined
+ActionMonitor thread joined
+MoveIn thread joined
+[ActionMonitor] gpu 2 exiting
+MoveOut thread joined
+ActionMonitor thread joined
+MoveIn thread joined
+MoveOut thread joined
+[ActionMonitor] gpu 3 exiting
+ActionMonitor thread joined
+MoveIn thread joined
+MoveOut thread joined
+[Host] entered destructor
+[Host] current device: 0 (error: no error)
+[Host] expected device: 0
+[Host] data substrate arenas/pools freed
+[Host] entered destructor
+[Host] current device: 1 (error: no error)
+[Host] expected device: 1
+[Host] data substrate arenas/pools freed
+[Host] entered destructor
+[Host] current device: 2 (error: no error)
+[Host] expected device: 2
+[Host] data substrate arenas/pools freed
+[Host] entered destructor
+[Host] current device: 3 (error: no error)
+[Host] expected device: 3
+[Host] data substrate arenas/pools freed

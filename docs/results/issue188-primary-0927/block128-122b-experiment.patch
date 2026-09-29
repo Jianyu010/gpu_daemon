@@ -1,0 +1,268 @@
+--- a/models/workerop/common/thin_gemm.cuh
++++ b/models/workerop/common/thin_gemm.cuh
+@@ -124,6 +124,48 @@
+     }
+ }
+ 
++// Opt-in fixed-block reduction for the GDN output projection. Each output
++// retains ascending-K FMA order within a 128-term block; block sums are added
++// in ascending order. The existing Column1 callers keep their original math.
++template <uint32_t RCap, uint32_t U, typename TX, typename TW, typename Emit>
++__device__ __forceinline__ void Column1Block128(
++    const TX* X, uint64_t in_stride, uint32_t row_beg, uint32_t rows,
++    const TW* W, uint64_t w_stride, uint32_t w_col, uint32_t K, Emit& emit)
++{
++    static_assert(128u % U == 0u, "thin load depth must divide reduction block");
++    uint64_t xoff[RCap];
++    #pragma unroll
++    for (uint32_t r = 0u; r < RCap; r++) {
++        xoff[r] = (uint64_t)(r < rows ? row_beg + r : row_beg) * in_stride;
++    }
++    float total[RCap] = {};
++    float partial[RCap] = {};
++    auto step = [&](uint32_t k) {
++        const float w = Load(W, (uint64_t)k * w_stride + w_col);
++        #pragma unroll
++        for (uint32_t r = 0u; r < RCap; r++)
++            partial[r] += Load(X, xoff[r] + k) * w;
++    };
++    uint32_t k = 0u;
++    while (k < K) {
++        const uint32_t end = K - k < 128u ? K : k + 128u;
++        for (; k + U <= end; k += U) {
++            #pragma unroll
++            for (uint32_t d = 0u; d < U; d++) step(k + d);
++        }
++        for (; k < end; k++) step(k);
++        #pragma unroll
++        for (uint32_t r = 0u; r < RCap; r++) {
++            total[r] += partial[r];
++            partial[r] = 0.f;
++        }
++    }
++    #pragma unroll
++    for (uint32_t r = 0u; r < RCap; r++) {
++        if (r < rows) emit(r, total[r]);
++    }
++}
++
+ // Two weights sharing the column (GateUp): acc0/acc1 against W0/W1.
+ template <uint32_t RCap, uint32_t U, typename TX, typename TW0, typename TW1, typename Emit>
+ __device__ __forceinline__ void Column2(
+@@ -183,6 +225,26 @@
+     }
+ }
+ 
++// Same scheduling and dtype support as ThinGemmColumn, with opt-in 128-term
++// ordered blocks for GDN output projection only.
++template <typename TX, typename TW, typename Emit>
++__device__ void ThinGemmColumnBlock128(
++    const TX* X, uint64_t in_stride, uint32_t row_beg, uint32_t rows,
++    const TW* W, uint64_t w_stride, uint32_t w_col, uint32_t K, Emit emit)
++{
++    if (rows <= 1u) {
++        thin_detail::Column1Block128<1u, kThinGemmU1>(X, in_stride, row_beg, rows, W, w_stride, w_col, K, emit);
++    } else if (rows <= 2u) {
++        thin_detail::Column1Block128<2u, kThinGemmU2>(X, in_stride, row_beg, rows, W, w_stride, w_col, K, emit);
++    } else if (rows <= 4u) {
++        thin_detail::Column1Block128<4u, kThinGemmU4>(X, in_stride, row_beg, rows, W, w_stride, w_col, K, emit);
++    } else if (rows <= 8u) {
++        thin_detail::Column1Block128<8u, kThinGemmU8>(X, in_stride, row_beg, rows, W, w_stride, w_col, K, emit);
++    } else {
++        thin_detail::Column1Block128<16u, kThinGemmU16>(X, in_stride, row_beg, rows, W, w_stride, w_col, K, emit);
++    }
++}
++
+ // emit(r, acc0, acc1) once per valid row r.
+ template <typename TX, typename TW0, typename TW1, typename Emit>
+ __device__ void ThinGemmColumn2(
+@@ -224,6 +286,27 @@
+     return false;
+ }
+ 
++template <typename Emit>
++__device__ __forceinline__ bool ThinGemmColumnBlock128Tagged(
++    const float* X, uint64_t in_stride, uint32_t row_beg, uint32_t rows,
++    const void* W, DType w_dtype, uint64_t w_stride, uint32_t w_col, uint32_t K,
++    Emit emit)
++{
++    if (w_dtype == DType::BF16) {
++        ThinGemmColumnBlock128(X, in_stride, row_beg, rows,
++                               static_cast<const __nv_bfloat16*>(W),
++                               w_stride, w_col, K, emit);
++        return true;
++    }
++    if (w_dtype == DType::F32) {
++        ThinGemmColumnBlock128(X, in_stride, row_beg, rows,
++                               static_cast<const float*>(W),
++                               w_stride, w_col, K, emit);
++        return true;
++    }
++    return false;
++}
++
+ }  // namespace tapid
+ 
+ #endif  // TAPID_THIN_GEMM_CUH
+--- a/models/workerop/qwen3_6_27b_dense/gdn_out_proj_accum.cu
++++ b/models/workerop/qwen3_6_27b_dense/gdn_out_proj_accum.cu
+@@ -14,6 +14,15 @@
+ namespace {
+ 
+ static constexpr uint32_t BK = 16u;
++static constexpr uint32_t kReductionBlockK = 128u;
++static_assert(kReductionBlockK % BK == 0u,
++              "GDN reduction block must align with staged K tiles");
++// The 122B GDN stage has these dimensions. The shared 27B GDN op keeps its
++// original serial reduction through a separate compile-time specialization.
++static constexpr uint32_t kEpValueDim = 8192u;
++static constexpr uint32_t kEpHiddenDim = 3072u;
++static_assert(kEpHiddenDim != qwen27b::kHidden,
++              "27B GDN must retain its serial output-projection reduction");
+ 
+ // Shared K-tiles, each TRIPLE-BUFFERED (3 * BK * 128 elements per operand):
+ // sA holds the input tile in its storage dtype, sB the weight tile in its
+@@ -41,6 +50,7 @@
+ static_assert(ROW_DIM_PER_THREAD == 8u && COL_DIM_PER_THREAD == 8u,
+               "the fragment loads are written for the 8x8 micro-tile");
+ 
++template <bool Block128>
+ __device__ bool GdnOutProjAccumMicroBody(tapid::TileCtx& ctx)
+ {
+     const bool encoded =
+@@ -70,30 +80,37 @@
+ 
+     // Thin rows (models/workerop/common/thin_gemm.cuh): each thread owns one output column and one
+     // row chunk (ThinGemmSlotFor), input and weight streamed directly, residual
+-    // added at commit. Bit-identical to the staged micro-tile path below.
++    // added at commit. The blocked specialization has the same fixed K-block
++    // reduction in both thin and staged paths.
+     if (ctx.in_dtype == DType::F32 && tapid::ThinGemmEligible(tile_h, tile_w)) {
+         const tapid::ThinGemmSlot s =
+             tapid::ThinGemmSlotFor(t.linear_id, row_beg, row_end, col_beg, col_end);
+         if (!s.active) return true;
+-        return tapid::ThinGemmColumnTagged(
+-            input.raw_as<float>(), ctx.in_stride, s.row_beg, s.rows, ctx.wt_[0],
+-            w_out.dtype(), N, s.col, K,
+-            [&](uint32_t r, float a) {
+-                const uint64_t gr = s.row_beg + r;
+-                output[gr * ctx.out_stride + s.col] =
+-                    a + (add_res ? residual[gr * residual_stride + s.col] : 0.f);
+-            });
++        auto emit = [&](uint32_t r, float a) {
++            const uint64_t gr = s.row_beg + r;
++            output[gr * ctx.out_stride + s.col] =
++                a + (add_res ? residual[gr * residual_stride + s.col] : 0.f);
++        };
++        if constexpr (Block128)
++            return tapid::ThinGemmColumnBlock128Tagged(
++                input.raw_as<float>(), ctx.in_stride, s.row_beg, s.rows,
++                ctx.wt_[0], w_out.dtype(), N, s.col, K, emit);
++        else
++            return tapid::ThinGemmColumnTagged(
++                input.raw_as<float>(), ctx.in_stride, s.row_beg, s.rows,
++                ctx.wt_[0], w_out.dtype(), N, s.col, K, emit);
+     }
+ 
+     float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
++    float block_total[Block128 ? ROW_DIM_PER_THREAD : 1u]
++                     [Block128 ? COL_DIM_PER_THREAD : 1u] = {};
+ 
+     // K-loop pipelining (same scheme as down_accum_workerop.cu): sA (input
+     // dtype) keeps source order ([row][k] — cp.async cannot transpose) and sB
+     // (weight dtype) is [k][col]; all TRIPLE-BUFFERED — K-blocks j and j+1
+     // stay in flight while block j accumulates, and block j+2 is issued at the
+     // top of iteration j into the buffer block j-1 just vacated. K-block order
+-    // and per-thread FMA order are unchanged, so the result is bitwise
+-    // identical to the sync loop.
++    // and per-thread FMA order are unchanged within each reduction block.
+     extern __shared__ float smem[];
+     char* sA = reinterpret_cast<char*>(smem);
+     char* sB = sA + 3u * kAElements * (input.dtype() == DType::F32 ? 4u : 2u);
+@@ -216,7 +233,7 @@
+         // exposed every iteration. stage_a/stage_b each commit one cp.async
+         // group per call, so two groups are in flight per K-block and the
+         // wait prior counts them. K-block order and per-thread FMA order are
+-        // unchanged, so the result is bitwise identical to the sync loop.
++        // unchanged within each reduction block.
+         const uint32_t n_blocks = (K + BK - 1u) / BK;
+         stage_a(0u, 0u);
+         stage_b(0u, 0u);
+@@ -290,9 +307,32 @@
+                 }
+             }
+ 
++            if constexpr (Block128) {
++                if ((j + 1u) % (kReductionBlockK / BK) == 0u) {
++                    #pragma unroll
++                    for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
++                        #pragma unroll
++                        for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
++                            block_total[r][c] += acc[r][c];
++                            acc[r][c] = 0.f;
++                        }
++                    }
++                }
++            }
++
+             // All warps done with buffer j%3 — iteration j+1 re-fills it with
+             // K-block j+3.
+             __syncthreads();
++        }
++    }
++    if constexpr (Block128) {
++        if (K % kReductionBlockK != 0u) {
++            #pragma unroll
++            for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
++                #pragma unroll
++                for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++)
++                    block_total[r][c] += acc[r][c];
++            }
+         }
+     }
+ 
+@@ -305,20 +345,23 @@
+         for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++) {
+             uint32_t gc = col_beg + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c;
+             if (gc >= col_end) continue;
++            float projected = acc[r][c];
++            if constexpr (Block128) projected = block_total[r][c];
+             output[(uint64_t)gr * ctx.out_stride + gc] =
+-                acc[r][c] + (add_res ? residual[(uint64_t)gr * residual_stride + gc] : 0.f);
++                projected + (add_res ? residual[(uint64_t)gr * residual_stride + gc] : 0.f);
+         }
+     }
+     return true;
+ }
+ 
+-__device__ bool GdnOutProjAccumBody(tapid::TileCtx& ctx)
++template <bool Block128>
++__device__ bool GdnOutProjAccumBodyImpl(tapid::TileCtx& ctx)
+ {
+     // A thin rectangle streams whole; only the staged path is bounded by the
+     // 128-column shared-memory micro-tile.
+     if (ctx.in_dtype == DType::F32 &&
+         tapid::ThinGemmEligible(ctx.row_end - ctx.row_beg, ctx.col_end - ctx.col_beg)) {
+-        return GdnOutProjAccumMicroBody(ctx);
++        return GdnOutProjAccumMicroBody<Block128>(ctx);
+     }
+     bool ok = true;
+     for (uint32_t cb = ctx.col_beg; cb < ctx.col_end;
+@@ -326,9 +369,16 @@
+         tapid::TileCtx tile = ctx;
+         tile.col_beg = cb;
+         tile.col_end = min(cb + (uint32_t)COL_DIM_PER_BLOCK, ctx.col_end);
+-        ok = GdnOutProjAccumMicroBody(tile) && ok;
++        ok = GdnOutProjAccumMicroBody<Block128>(tile) && ok;
+     }
+     return ok;
++}
++
++__device__ bool GdnOutProjAccumBody(tapid::TileCtx& ctx)
++{
++    if (ctx.K == kEpValueDim && ctx.N == kEpHiddenDim)
++        return GdnOutProjAccumBodyImpl<true>(ctx);
++    return GdnOutProjAccumBodyImpl<false>(ctx);
+ }
+ 
+ constexpr tapid::KernelDescriptor GDN_OUT_PROJ_ACCUM_DESC = qwen27b::desc::OutProjAccum;

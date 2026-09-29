@@ -434,6 +434,52 @@ and the report is `layer0-projection-reductions.json`
 These sampled values support evaluating a fixed grouped reduction in the
 production mixer; they do not establish a 1024-token fix.
 
+I tested that reduction in an **isolated experiment**, without adding the
+kernel change to PR #193. The patch `block128-122b-experiment.patch` (SHA-256
+`2e9519f6a9e27a61e20d07c60f5f09c4c89ef7dd20310bf0984bd1e1e88f6124`)
+selects ordered 128-term FP32 blocks only for the 122B GDN dimensions
+`K=8192, N=3072`; the shared 27B kernel retains its serial specialization.
+Source commit `21b101a492c0ff198dac4ae3ef0d5439201281a1` was rebuilt under
+queued `gpu run` with CUDA 13.0, producing library SHA-256
+`2a79ed8bbbd7555a70babd28ef18d558554c90595c73fa091b1e47618d8c1af4`.
+`cuobjdump` reported `REG:254, LOCAL:0` for the serial microbody and
+`REG:255, LOCAL:0` for the block microbody. This does not measure latency.
+The first four-layer attempt requested four launch slabs and stopped at
+admission before inference (minimum six); the corrected nine-slab run is
+the numerical evidence below.
+
+The corrected one-GPU four-layer run passed the 4/32/64/1024 final golden
+and all eight mixer/MoE prefix cases per length. Five repeats were byte-
+identical for all 36 cases. I independently verified the hashes and sizes
+of all 180 raw F32 captures against `block128-fourlayer-9.json` (SHA-256
+`6bc855c2984d3c8683354360925416f7fa382aa24924888461de30494cdf77a5`).
+The 1024-token final relative RMS improved from `2.080e-6` in the accepted
+serial build to `1.794e-6` here, with zero element-wise mismatches.
+
+The decisive queued four-card full48 1A+3F run **still fails at 1024**.
+It completed 12 requests and exited 1 for the numerical gate. Three repeats
+per length were byte-identical and finite. The independent CPU auditor
+rehashed every raw output, recomputed every golden mismatch count, and
+verified all 12 actual `[feed]` origins as 0 (`block128-full48-afd1a3f-audit.json`,
+SHA-256 `4c38086b0558d1fa47629a2958a69a52276460cee7d996ab8f7b9770c1d36807`).
+
+| Tokens | Accepted serial full48 relRMS / mismatches | Block128 full48 relRMS / mismatches |
+|---:|---:|---:|
+| 4 | `4.431e-6` / 0 | `6.795e-6` / 0 |
+| 32 | `3.273e-6` / 0 | `3.325e-6` / 0 |
+| 64 | `3.077e-6` / 0 | `3.211e-6` / 0 |
+| 1024 | `0.0207023` / 426,953 | `0.0208773` / 427,803 |
+
+For both builds, the first final-output tolerance failure is token 147 and
+852 of 1024 tokens fail. This does not identify the experimental run's first
+router-ID divergence, which was not captured. The result rules out this
+block128 projection change **alone** as the 1024-token accuracy fix; it will
+not be promoted into the production PR. Full report:
+`block128-full48-afd1a3f.json` (SHA-256
+`640345dbda3a9f7b97ac2879bd1ebacb5e67a1f14186f3bdb93b69bd355ae259`);
+full log: `block128-full48-afd1a3f.log` (SHA-256
+`5162b16c809dbf279e3ee4239de952e7e2760eb812b37914825437c42291d91a`).
+
 A follow-up isolated-mixer sweep completed with the same numerical library
 (`full48-isolated-mixer-0-34.json`, exit 0). It fed each layer 0–34 the exact
 HF incoming residual and compared that layer's mixer output separately.
