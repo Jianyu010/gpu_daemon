@@ -412,6 +412,28 @@ It does not show that a particular replacement reduction will match HF or
 pass full48/1024; that requires controlled numerical comparison and a
 production-build/full-model acceptance run.
 
+A CPU-only reduction study held those captured stage-5 rows, the exact
+checkpoint weight matrix, and the HF chunk reference fixed. Its original
+ascending-K serial implementation matched the independent serial source on
+all eight input rows and reproduced the four isolated TAPID h1 rows bitwise.
+Against HF's output projection on the **same HF stage-5 values**, the
+four-row/12,288-element RMS error fell from `6.559e-8` for serial FP32 FMA
+to `3.158e-9` for serial FP64 accumulation rounded to FP32, `4.396e-9`
+for eight interleaved FP32 accumulators, and `3.140e-9` for 128-term FP32
+block sums. On TAPID stage-5 values after the exact FP32 residual add, the
+same four-row error fell from `6.668e-8` to `4.474e-9`, `4.926e-9`, and
+`4.589e-9`, respectively. None of these alternatives matched HF bitwise;
+they cover four selected rows, not a full matrix or full-model run. The
+CPU-only driver is
+`tests/st/real_weights/qwen35_122b_layer0_projection_reductions.py`
+(SHA-256 `70028a7462ec7cd2f7331b97ce521a31ea076b1d6d1b7d9eced7e58c2259abe0`),
+the C++ methods are `layer0-projection-reductions.cc`
+(SHA-256 `5670a5f4a1362eb1973dce25b822f4e06785af916682c1e82cc027d1f4b690af`),
+and the report is `layer0-projection-reductions.json`
+(SHA-256 `5e33731256fb7de4e839d508a81296edbf27ffc624ba5d0e876f5479714e1277`).
+These sampled values support evaluating a fixed grouped reduction in the
+production mixer; they do not establish a 1024-token fix.
+
 A follow-up isolated-mixer sweep completed with the same numerical library
 (`full48-isolated-mixer-0-34.json`, exit 0). It fed each layer 0–34 the exact
 HF incoming residual and compared that layer's mixer output separately.
