@@ -157,6 +157,53 @@ Readings:
   sets = 128 registers of accumulators alone). Any one-grid design at ≤ 128 regs/thread must rewrite it (and
   re-check down/qkv micro, +7–22%) or T ≥ 64 regresses by ~45–52%.
 
+### Step 2b — op_body_bench dev vs split at caps 255 / 128 (MEASURED, `/data/ljy/ws/w1b/`)
+
+`/data/ljy/ws/run_w1b.sh`, one `gpu run` (GPU 7, 2026-09-30 00:37–01:06, loadavg 11–21), arms interleaved
+dev255 → split255 → dev128 → split128 × 2, 120 CTAs, 3 rounds each; µs/job, median of the two processes
+[each process] (`/data/ljy/ws/w1b/summary.md`). Decode rows only; full table incl. 64×128 in the file.
+
+| op / shape | path | dev255 | split255 | dev128 | split128 |
+|---|---|---:|---:|---:|---:|
+| gate_up 1×256 | thin (T=1 tile) | 192.3 | 197.9 (+3%) | 294.6 (**+53%**) | 221.6 (+15%) |
+| gate_up 4×256 | thin (T=4) | 290.6 | 333.5 (+15%) | 428.6 (**+47%**) | 368.7 (+27%) |
+| gate_up 16×256 | thin (T=16) | 710.0 | 2016 (**+184%**) | 2244 (**+216%**) | 2197 (+209%) |
+| down_accum 1×256 / 16×256 | thin | 352.5 / 3500 | 403 / 5963 | 456 (+29%) / 6775 (+94%) | 432 / 6862 |
+| out_proj_accum 1×256 / 4×256 | thin | 128.9 / 258.7 | 152 / 350 | 161 (+25%) / 343 (+33%) | 165 / 344 |
+| gdn_input_proj 1×256 / 4×256 | thin (T=1/T=4 tile) | 133.9 / 261.0 | 139 / 295 | 149 (+11%) / 269 (+3%) | 146 / 295 |
+| qkv_proj 1×256 / 4×256 | thin (T=1/T=4 tile) | 128.8 / 256.4 | 142 / 246 | 146 (+13%) / 266 (+4%) | 152 / 305 |
+| down_accum 1×48 / 4×48 / 16×48 | staged (T=1/4/16 tile) | 153.3 / 193.0 / 384.4 | 151 / 184 / 375 | 156 (+2%) / 193 (0%) / 375 (−2%) | 158 / 200 / 386 |
+| out_proj_accum 1×48 / 4×48 / 16×48 | staged | 56.7 / 72.0 / 134.7 | 57 / 70 / 135 | 61 (+7%) / 75 (+4%) / 141 (+4%) | 62 / 77 / 140 |
+| gate_up / qkv / gdn_input 1×48 | staged (not the prod. tile) | 111.2 / 52.3 / 55.8 | 102 / 49 / 48 | 110 / 55 / 57 (−1…+6%) | 105 / 51 / 52 |
+| gate_up 128×128 | micro | 1346 | 1317 | 9139 (**×6.8**) | 9047 |
+| down / out_proj / qkv / gdn_input 128×128 | micro | 2421 / 846 / 699 / 701 | +2…+5% | +7% / +12% / +23% / +23% | +12…+25% |
+
+### W1 verdict — REFUTED (the decode path does NOT fit 128 registers for free); split not landed
+
+- **What needs > 128 registers on the decode path is the THIN register-chain body**, not the staged body. At
+  cap 128 (dev128) the thin jobs cost +11–53% at 1 row, +3–47% at 4 rows and +24–216% at 16 rows; the staged
+  jobs (cp.async into smem, one accumulator per consumer thread) cost −2…+7% at every row count. That matches
+  the design: the thin body buys bytes in flight with registers (U = 64 loads per thread; `Column2` holds
+  2 × U weights), the staged body buys them with shared memory.
+- The micro-tile path at 128 registers: gate_up ×6.8 (two 8×8 accumulator sets = 128 registers before any
+  fragment), qkv / gdn_input +23%, down / out_proj +7–12%. This is the T ≥ 64 regression (+45%).
+- **The split is not a neutral measurement device** (P2 refuted, and now attributed): with the micro path out
+  of line the THIN path of the same function gets slower at cap 255 (gate_up 16×256 710 → 2016 µs, down 16×256
+  3500 → 5963, out_proj 4×256 +35%) while the staged path gets slightly faster (−2…−13%). Same codegen
+  sensitivity as H5c. It cannot land as a refactor; reverted on this branch (`git revert 3eb0271`).
+- E2E, same reservation: dev128 = +11.3% / +12.0% / +65% / +45% at T = 1 / 4 / 16 / 64 vs dev255, K=4 T=4
+  −12.3% (reproduces `/data/ljy/sb/reg128/`). split128 halves the T=1 penalty (+5.2%) only because the split
+  moves work between paths, not because the decode path fits.
+
+What this means for W2 (2 × 256-thread CTAs per SM ⇒ ≤ 128 registers for the whole megakernel):
+the price is ≈ +11% at T ≤ 4 as the bodies stand (every T ≤ 4 stage except down/out_proj runs a thin
+256-column job), +65% at T=16 and +45% at T=64. That price can only be cut by redesigning bodies for
+128 registers — thin → staged (register-light) for the wide stages, and a gate_up micro path with fewer
+accumulators per thread — each of which is its own measured change. W2 is therefore measured first as the
+**worker-count effect at equal register cap**: 240 workers × 2 CTAs/SM vs dev128 (120 workers, 1 CTA/SM,
+same 128-register code), with dev255 as the production reference. If 240 workers do not beat dev128 by
+clearly more than the +11% cap penalty at T ≤ 4, the whole line stops there.
+
 ## 进度记录
 
 | date | step | commit | evidence |
@@ -166,3 +213,4 @@ Readings:
 | 2026-09-29 | W1 Step 0: per-function regs/spills at caps 255/128/64 (only gate_up spills heavily at 128: ~20 KB) | this commit | `/data/ljy/ws/step0-regs.md`, `build0-c*.log` |
 | 2026-09-29 | W1 Step 1: micro path `__noinline__` (`3eb0271`); per-function table: P1 refuted as stated, gate_up spill 22.5 KB → 0.9 KB at cap 128; Step 2 A/B running (GPU 2) | `3eb0271` + this commit | `/data/ljy/ws/step1-regs.md`, `/data/ljy/ws/run_w1.sh` |
 | 2026-09-30 | W1 Step 2 E2E+obb: all bit-identical; P2 refuted (split255 T=16 +53%, T=64 +21%), P3 refuted (split128 vs split255 T=1 +4%, T=4 +5%); step 2b (dev obb) queued | `sb_summary.py` commit | `/data/ljy/ws/w1/`, `/data/ljy/ws/run_w1b.sh` |
+| 2026-09-30 | W1 step 2b dev-vs-split obb; **W1 verdict REFUTED**: thin register-chain bodies need > 128 regs (+11–53% at 1 row), staged fit (≤ +7%), gate_up micro ×6.8; split not neutral → reverted (`2f9898c`) | `2f9898c` + this commit | `/data/ljy/ws/w1b/summary.md` |
