@@ -615,6 +615,31 @@ inspected rows; it does not
 establish that a b/a projection change would repair the full48 actual
 carrier. The 1024-token golden gate remains failed.
 
+A follow-up queued one-GPU HF replay extended the same controlled intervention
+to all stage-1 projections (`q/k/v/z/b/a`). The script first checked the
+saved HF q/k/v split, then required **bitwise** agreement for all six baseline
+projection hooks, mixer output, router logits/IDs, repeated baseline, and
+unpatched causal prefixes. All controls passed and the job exited 0. It ran
+five scenarios: b/a on both rows, q/k/v/z on both, all six on both, and all
+six separately on row 147 or 890. The script is
+`tests/st/real_weights/qwen35_122b_all_stage1_downstream_intervention.py`
+(SHA-256 `efb76f98095a3a97783e320aabd164db4a972fdcf85f5edd698c9f99a3de4155`);
+the report is `gdn-all-stage1-downstream-intervention-34.json` (SHA-256
+`d35b898e86e7899f2b7d95237001c38df1f987922762b1673e0830d5de6d0e5c`).
+
+All five scenarios changed **zero router-ID rows** across the full
+1024-token sequence. On row 147, q/k/v/z-only changed the mixer and logits
+by RMS 2.148e-8 and 1.354e-6; all six changed them by 2.301e-8 and
+1.399e-6. The HF expert-21-minus-249 gap stayed positive, moving from
+4.292e-6 to 4.768e-6 with all six. On row 890, all six on both rows
+changed the mixer by 9.253e-9; the selected IDs also stayed HF. Against
+the isolated TAPID h1 on row 147, all-six substitution reduced RMS from
+6.623e-8 to 6.268e-8, about 5.4%; on row 890 it changed 7.649e-8 to
+7.594e-8, about 0.7%. The substitutions therefore account for a small
+part of the isolated mixer difference **at these two exact-HF-input rows**.
+They do not quantify all other rows or the accumulated full48 actual-carrier
+drift, and they justify no production correction by themselves.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This
