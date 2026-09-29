@@ -413,6 +413,40 @@ does not tell which of stages 0–5 first differs from HF or establish a
 correction for the propagated full48/1024 route flip. The debug SOPs are
 retained only as a reproducible patch, not enabled in the production library.
 
+A second **diagnostic-only** library adds six terminal scratch copies after
+stage 4, reconstructing `[scan_out(8192) | z(8192)]` without gate norm,
+projection, or residual (`gdn-stage4-direct-on-stage5.patch` applies after
+the stage-5 debug patch). It was force-built in a separate worktree at
+`/data/ljy/worktrees/ep188-gdn-stage4-0929` with CUDA 13.0/sm_89; build exit
+0 and library SHA-256
+`bec8ddff023bfe8ed85d7f976532068cf3adbf70b2c2cb965c14a219b36879df`.
+The one-GPU run was queued through `gpu run`, exited 0, and fetched all six
+1024-row slices (`gdn-stage4-direct-34.log`, `gdn-stage4-direct-34.json`).
+HF chunk replay again matched its saved mixer golden bitwise; its norm
+pre-hook captured HF scan/z just before gate norm. I loaded and checked all
+five raw F32 [2,8192] tensors, finiteness and reported RMS values.
+Raw file: `/data/ljy/issue188/primary-0927/gdn-stage4-direct-34/gdn-stage4-direct-rows.safetensors`,
+SHA-256 `182ef09051c9e80ca4173c4cafe4221f5dca1d383738e82d24bac494f75d3954`.
+At rows 147/890, TAPID scan versus HF recurrent RMS is
+3.277e-10 / 2.277e-10, while TAPID z versus HF RMS is
+3.525e-7 / 2.605e-7. HF chunk/recurrent z agrees exactly. Thus differences
+are already present by the stage-4 boundary; stage 5 did not introduce all
+of the observed drift. This does not identify which earlier stage first
+created either difference.
+
+To avoid mistaking the larger raw z RMS for a larger effect at stage 5, I
+replayed the checkpoint's gate-norm formula in F64 with the captured scan/z
+values (`gdn-stage4-sensitivity-34.json`). On row 147, replacing scan alone
+produces a 1.438e-8 stage-5 delta (cosine 0.862 with the observed 1.700e-8
+delta); replacing z alone produces 8.305e-9 (cosine 0.518). Replacing both
+leaves RMS 2.355e-9, cosine 0.990. On row 890, replacing both leaves
+1.003e-9, cosine 0.993. The F64 HF formula itself differs from saved HF
+stage 5 by 1.739e-9/0.778e-9, so these are sensitivity estimates rather
+than exact GPU operation-by-operation attribution. The raw scan difference
+is small but its gate-normalized contribution is material; both inputs
+matter. No production change follows without locating a concrete defect
+and re-running full48/1024 acceptance.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This

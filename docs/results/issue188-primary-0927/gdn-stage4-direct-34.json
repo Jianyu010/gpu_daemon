@@ -1,0 +1,58 @@
+{
+  "schema": "ep188.gdn.stage4_direct_no_residual.v1",
+  "layer": 34,
+  "rows": [
+    147,
+    890
+  ],
+  "reference_sha256": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+  "library_sha256": "bec8ddff023bfe8ed85d7f976532068cf3adbf70b2c2cb965c14a219b36879df",
+  "hf_chunk_mixer_replays_reference_bitwise": true,
+  "method": "debug-only terminal copies raw stage4 [scan_out | z] scratch",
+  "per_row": {
+    "147": {
+      "tapid_scan_vs_hf_chunk": {
+        "rms": 4.846231970238334e-10,
+        "max_abs": 3.3527612686157227e-08,
+        "rel_rms": 8.930564056647599e-07
+      },
+      "tapid_scan_vs_hf_recurrent": {
+        "rms": 3.2771495692276427e-10,
+        "max_abs": 2.2351741790771484e-08,
+        "rel_rms": 6.039080609947332e-07
+      },
+      "hf_recurrent_scan_vs_chunk": {
+        "rms": 2.152251563747854e-10,
+        "max_abs": 1.1175870895385742e-08,
+        "rel_rms": 3.966137109017691e-07
+      },
+      "tapid_z_vs_hf": {
+        "rms": 3.5245306608355293e-07,
+        "max_abs": 2.384185791015625e-06,
+        "rel_rms": 2.592703096745015e-07
+      }
+    },
+    "890": {
+      "tapid_scan_vs_hf_chunk": {
+        "rms": 1.1804664891948981e-09,
+        "max_abs": 4.98257577419281e-08,
+        "rel_rms": 3.5790415462015376e-06
+      },
+      "tapid_scan_vs_hf_recurrent": {
+        "rms": 2.2773271161982116e-10,
+        "max_abs": 1.30385160446167e-08,
+        "rel_rms": 6.904582466071157e-07
+      },
+      "hf_recurrent_scan_vs_chunk": {
+        "rms": 1.1205147420009337e-09,
+        "max_abs": 4.563480615615845e-08,
+        "rel_rms": 3.397274595645482e-06
+      },
+      "tapid_z_vs_hf": {
+        "rms": 2.604804756654081e-07,
+        "max_abs": 2.384185791015625e-06,
+        "rel_rms": 1.8787155638938508e-07
+      }
+    }
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "schema": "ep188.gdn.stage4_gate_sensitivity.v1",
+  "stage4_sha256": "182ef09051c9e80ca4173c4cafe4221f5dca1d383738e82d24bac494f75d3954",
+  "stage5_sha256": "94268dc707cc1d6d232292e1b72e3f1b11ff92e0cc8827478812feb60a31f6e5",
+  "gate_weight_key": "model.language_model.layers.34.linear_attn.norm.weight",
+  "method": "F64 mathematical gate norm; component effects are not exact GPU operation order",
+  "rows": {
+    "147": {
+      "hf_formula_vs_saved_stage5": {
+        "actual_rms": 0.02462188684222835,
+        "predicted_rms": 0.024621886995093666,
+        "difference_rms": 1.7389678333118197e-09,
+        "cosine": 0.999999999999997
+      },
+      "scan_effect_vs_observed_stage5_delta": {
+        "actual_rms": 1.700138717712799e-08,
+        "predicted_rms": 1.4376634669329484e-08,
+        "difference_rms": 8.628705123576007e-09,
+        "cosine": 0.8617861241017952
+      },
+      "z_effect_vs_observed_stage5_delta": {
+        "actual_rms": 1.700138717712799e-08,
+        "predicted_rms": 8.304977871826859e-09,
+        "difference_rms": 1.4547944429805317e-08,
+        "cosine": 0.5183467898321544
+      },
+      "both_effects_vs_observed_stage5_delta": {
+        "actual_rms": 1.700138717712799e-08,
+        "predicted_rms": 1.6856969730640267e-08,
+        "difference_rms": 2.3552564482394293e-09,
+        "cosine": 0.9903584554632542
+      }
+    },
+    "890": {
+      "hf_formula_vs_saved_stage5": {
+        "actual_rms": 0.01034798733306762,
+        "predicted_rms": 0.010347987094464313,
+        "difference_rms": 7.783771633870463e-10,
+        "cosine": 0.9999999999999971
+      },
+      "scan_effect_vs_observed_stage5_delta": {
+        "actual_rms": 8.785417386258902e-09,
+        "predicted_rms": 8.516653118462732e-09,
+        "difference_rms": 3.1840414288214993e-09,
+        "cosine": 0.9327347692990903
+      },
+      "z_effect_vs_observed_stage5_delta": {
+        "actual_rms": 8.785417386258902e-09,
+        "predicted_rms": 3.044133941526485e-09,
+        "difference_rms": 8.53023841159208e-09,
+        "cosine": 0.25585830966676126
+      },
+      "both_effects_vs_observed_stage5_delta": {
+        "actual_rms": 8.785417386258902e-09,
+        "predicted_rms": 8.779865524978509e-09,
+        "difference_rms": 1.0027120862440747e-09,
+        "cosine": 0.9934828318521999
+      }
+    }
+  }
+}
