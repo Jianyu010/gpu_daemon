@@ -23,7 +23,14 @@ inline constexpr uint32_t kWorkersPerDevice = 120u;
 #endif
 inline constexpr uint32_t kThreadsPerWorker = 256u;
 inline constexpr uint32_t kMaxTokens = 10240u;
+// TAPID_LIST_GROUP_CAP (measurement builds only, worker-size W2): keep the
+// row-group granularity at the shipped 120 while the worker count changes, so
+// non-GEMM tilings and the per-stage job count stay within kMaxJobsPerStage.
+#ifdef TAPID_LIST_GROUP_CAP
+inline constexpr uint32_t kListGroupCap = TAPID_LIST_GROUP_CAP;
+#else
 inline constexpr uint32_t kListGroupCap = kWorkersPerDevice;
+#endif
 inline constexpr uint32_t kMaxStagesPerNode = 7u;
 // Dynamic-smem reservation of the persistent worker launch (omni_entry).
 // The value is OWNED by the models tree: it must equal the largest dynamic
