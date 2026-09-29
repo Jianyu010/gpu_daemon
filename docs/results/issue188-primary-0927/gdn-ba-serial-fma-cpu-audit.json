@@ -1,0 +1,368 @@
+{
+  "schema": "ep188.gdn.layer34.ba_serial_fma_cpu_audit.v1",
+  "rows": [
+    147,
+    890
+  ],
+  "source_sha256": {
+    "stage0": "79c50766fe7cc1c9fc99d98db3f4e5f84e30fa8afe03158ec3eb92df669d7608",
+    "stage1": "8da82a5446d55e255f8e641b23dd09f5a11615151ebebf84b3c3ac7ca535bf13",
+    "checkpoint_index": "c77116075a29fc3472512618b981645c84752348c350e34a87ca87d7bf6d2ba7",
+    "c_source": "114d885478b73490e9b9bf0256b239374dda850c56ae156cbde22b0944af5b40",
+    "python_script": "bad84c37fb9f40dfe724dd84f0ab6458ad71fc9c99d33f926a58ca5677920d1f",
+    "compiled_helper": "4556193a08eb2526e7b2d5c104b9d2895eb7dcb2580cbab563d3023ee367255f"
+  },
+  "weight_files": {
+    "b": {
+      "path": "/data/models/Qwen3.5-122B-A10B/model.safetensors-00039-of-00039.safetensors",
+      "sha256": "862e646d86395d6150d3b8b05a2b6b469570c4829f9402d8ab48e1fae2609f04",
+      "tensor_sha256": "552bba47ca7ee6068cd708e616ef9b3b29e8a417a25130cb6a1ee6762d4255ac"
+    },
+    "a": {
+      "path": "/data/models/Qwen3.5-122B-A10B/model.safetensors-00039-of-00039.safetensors",
+      "sha256": "862e646d86395d6150d3b8b05a2b6b469570c4829f9402d8ab48e1fae2609f04",
+      "tensor_sha256": "70016f3602ef5e2c2324758678a638da8ab1b8eaa9e610b833b1d91308e99664"
+    }
+  },
+  "loader_pack_verified": true,
+  "fields": {
+    "b": {
+      "serial_tapid_input_vs_tapid_capture": {
+        "bit_identical": true,
+        "differing_elements": 0,
+        "max_abs": 0.0,
+        "rms": 0.0,
+        "first_difference": null
+      },
+      "serial_hf_input_vs_hf_capture": {
+        "bit_identical": false,
+        "differing_elements": 127,
+        "max_abs": 2.765655517578125e-05,
+        "rms": 4.378103145103571e-06,
+        "first_difference": {
+          "row_index": 0,
+          "column": 0,
+          "got": -0.8277245759963989,
+          "want": -0.8277265429496765,
+          "got_bits": "0xbf53e5c2",
+          "want_bits": "0xbf53e5e3"
+        }
+      },
+      "serial_tapid_input_vs_hf_capture": {
+        "bit_identical": false,
+        "differing_elements": 126,
+        "max_abs": 2.6702880859375e-05,
+        "rms": 4.356164152618957e-06,
+        "first_difference": {
+          "row_index": 0,
+          "column": 0,
+          "got": -0.8277246356010437,
+          "want": -0.8277265429496765,
+          "got_bits": "0xbf53e5c3",
+          "want_bits": "0xbf53e5e3"
+        }
+      },
+      "tapid_capture_vs_hf_capture": {
+        "bit_identical": false,
+        "differing_elements": 126,
+        "max_abs": 2.6702880859375e-05,
+        "rms": 4.356164152618957e-06,
+        "first_difference": {
+          "row_index": 0,
+          "column": 0,
+          "got": -0.8277246356010437,
+          "want": -0.8277265429496765,
+          "got_bits": "0xbf53e5c3",
+          "want_bits": "0xbf53e5e3"
+        }
+      },
+      "serial_input_effect_vs_observed": {
+        "bit_identical": false,
+        "differing_elements": 127,
+        "max_abs": 2.765655517578125e-05,
+        "rms": 4.378103145103571e-06,
+        "first_difference": {
+          "row_index": 0,
+          "column": 0,
+          "got": -5.960464477539063e-08,
+          "want": 1.9073486328125e-06,
+          "got_bits": "0xb3800000",
+          "want_bits": "0x36000000"
+        }
+      },
+      "per_row": {
+        "147": {
+          "serial_tapid_input_vs_tapid_capture": {
+            "bit_identical": true,
+            "differing_elements": 0,
+            "max_abs": 0.0,
+            "rms": 0.0,
+            "first_difference": null
+          },
+          "serial_hf_input_vs_hf_capture": {
+            "bit_identical": false,
+            "differing_elements": 64,
+            "max_abs": 1.0013580322265625e-05,
+            "rms": 2.925171384494276e-06,
+            "first_difference": {
+              "row_index": 0,
+              "column": 0,
+              "got": -0.8277245759963989,
+              "want": -0.8277265429496765,
+              "got_bits": "0xbf53e5c2",
+              "want_bits": "0xbf53e5e3"
+            }
+          },
+          "input_effect": {
+            "bit_identical": false,
+            "differing_elements": 56,
+            "max_abs": 2.384185791015625e-06,
+            "rms": 6.082641633396508e-07,
+            "first_difference": {
+              "row_index": 0,
+              "column": 0,
+              "got": -0.8277246356010437,
+              "want": -0.8277245759963989,
+              "got_bits": "0xbf53e5c3",
+              "want_bits": "0xbf53e5c2"
+            }
+          },
+          "observed_tapid_vs_hf": {
+            "bit_identical": false,
+            "differing_elements": 62,
+            "max_abs": 1.239776611328125e-05,
+            "rms": 3.029513745810501e-06,
+            "first_difference": {
+              "row_index": 0,
+              "column": 0,
+              "got": -0.8277246356010437,
+              "want": -0.8277265429496765,
+              "got_bits": "0xbf53e5c3",
+              "want_bits": "0xbf53e5e3"
+            }
+          }
+        },
+        "890": {
+          "serial_tapid_input_vs_tapid_capture": {
+            "bit_identical": true,
+            "differing_elements": 0,
+            "max_abs": 0.0,
+            "rms": 0.0,
+            "first_difference": null
+          },
+          "serial_hf_input_vs_hf_capture": {
+            "bit_identical": false,
+            "differing_elements": 63,
+            "max_abs": 2.765655517578125e-05,
+            "rms": 5.4570089490184464e-06,
+            "first_difference": {
+              "row_index": 0,
+              "column": 0,
+              "got": -1.038936972618103,
+              "want": -1.0389386415481567,
+              "got_bits": "0xbf84fbe3",
+              "want_bits": "0xbf84fbf1"
+            }
+          },
+          "input_effect": {
+            "bit_identical": false,
+            "differing_elements": 54,
+            "max_abs": 1.9073486328125e-06,
+            "rms": 5.39334684494464e-07,
+            "first_difference": {
+              "row_index": 0,
+              "column": 0,
+              "got": -1.0389372110366821,
+              "want": -1.038936972618103,
+              "got_bits": "0xbf84fbe5",
+              "want_bits": "0xbf84fbe3"
+            }
+          },
+          "observed_tapid_vs_hf": {
+            "bit_identical": false,
+            "differing_elements": 64,
+            "max_abs": 2.6702880859375e-05,
+            "rms": 5.3641754923818525e-06,
+            "first_difference": {
+              "row_index": 0,
+              "column": 0,
+              "got": -1.0389372110366821,
+              "want": -1.0389386415481567,
+              "got_bits": "0xbf84fbe5",
+              "want_bits": "0xbf84fbf1"
+            }
+          }
+        }
+      }
+    },
+    "a": {
+      "serial_tapid_input_vs_tapid_capture": {
+        "bit_identical": true,
+        "differing_elements": 0,
+        "max_abs": 0.0,
+        "rms": 0.0,
+        "first_difference": null
+      },
+      "serial_hf_input_vs_hf_capture": {
+        "bit_identical": false,
+        "differing_elements": 125,
+        "max_abs": 4.1961669921875e-05,
+        "rms": 8.014335369996449e-06,
+        "first_difference": {
+          "row_index": 0,
+          "column": 0,
+          "got": -3.1965038776397705,
+          "want": -3.196505308151245,
+          "got_bits": "0xc04c9385",
+          "want_bits": "0xc04c938b"
+        }
+      },
+      "serial_tapid_input_vs_hf_capture": {
+        "bit_identical": false,
+        "differing_elements": 120,
+        "max_abs": 4.00543212890625e-05,
+        "rms": 7.877761495224112e-06,
+        "first_difference": {
+          "row_index": 0,
+          "column": 0,
+          "got": -3.1965038776397705,
+          "want": -3.196505308151245,
+          "got_bits": "0xc04c9385",
+          "want_bits": "0xc04c938b"
+        }
+      },
+      "tapid_capture_vs_hf_capture": {
+        "bit_identical": false,
+        "differing_elements": 120,
+        "max_abs": 4.00543212890625e-05,
+        "rms": 7.877761495224112e-06,
+        "first_difference": {
+          "row_index": 0,
+          "column": 0,
+          "got": -3.1965038776397705,
+          "want": -3.196505308151245,
+          "got_bits": "0xc04c9385",
+          "want_bits": "0xc04c938b"
+        }
+      },
+      "serial_input_effect_vs_observed": {
+        "bit_identical": false,
+        "differing_elements": 125,
+        "max_abs": 4.1961669921875e-05,
+        "rms": 8.014335369996449e-06,
+        "first_difference": {
+          "row_index": 0,
+          "column": 0,
+          "got": 0.0,
+          "want": 1.430511474609375e-06,
+          "got_bits": "0x0",
+          "want_bits": "0x35c00000"
+        }
+      },
+      "per_row": {
+        "147": {
+          "serial_tapid_input_vs_tapid_capture": {
+            "bit_identical": true,
+            "differing_elements": 0,
+            "max_abs": 0.0,
+            "rms": 0.0,
+            "first_difference": null
+          },
+          "serial_hf_input_vs_hf_capture": {
+            "bit_identical": false,
+            "differing_elements": 63,
+            "max_abs": 2.002716064453125e-05,
+            "rms": 5.144058040562153e-06,
+            "first_difference": {
+              "row_index": 0,
+              "column": 0,
+              "got": -3.1965038776397705,
+              "want": -3.196505308151245,
+              "got_bits": "0xc04c9385",
+              "want_bits": "0xc04c938b"
+            }
+          },
+          "input_effect": {
+            "bit_identical": false,
+            "differing_elements": 54,
+            "max_abs": 2.6226043701171875e-06,
+            "rms": 9.187505459168481e-07,
+            "first_difference": {
+              "row_index": 0,
+              "column": 1,
+              "got": -2.7244465351104736,
+              "want": -2.7244460582733154,
+              "got_bits": "0xc02e5d55",
+              "want_bits": "0xc02e5d53"
+            }
+          },
+          "observed_tapid_vs_hf": {
+            "bit_identical": false,
+            "differing_elements": 58,
+            "max_abs": 2.002716064453125e-05,
+            "rms": 5.180586442299492e-06,
+            "first_difference": {
+              "row_index": 0,
+              "column": 0,
+              "got": -3.1965038776397705,
+              "want": -3.196505308151245,
+              "got_bits": "0xc04c9385",
+              "want_bits": "0xc04c938b"
+            }
+          }
+        },
+        "890": {
+          "serial_tapid_input_vs_tapid_capture": {
+            "bit_identical": true,
+            "differing_elements": 0,
+            "max_abs": 0.0,
+            "rms": 0.0,
+            "first_difference": null
+          },
+          "serial_hf_input_vs_hf_capture": {
+            "bit_identical": false,
+            "differing_elements": 62,
+            "max_abs": 4.1961669921875e-05,
+            "rms": 1.0099396502805508e-05,
+            "first_difference": {
+              "row_index": 0,
+              "column": 0,
+              "got": -6.356058120727539,
+              "want": -6.356072425842285,
+              "got_bits": "0xc0cb64d4",
+              "want_bits": "0xc0cb64f2"
+            }
+          },
+          "input_effect": {
+            "bit_identical": false,
+            "differing_elements": 51,
+            "max_abs": 2.86102294921875e-06,
+            "rms": 9.93392944254041e-07,
+            "first_difference": {
+              "row_index": 0,
+              "column": 2,
+              "got": -6.989498615264893,
+              "want": -6.989497184753418,
+              "got_bits": "0xc0dfa9f9",
+              "want_bits": "0xc0dfa9f6"
+            }
+          },
+          "observed_tapid_vs_hf": {
+            "bit_identical": false,
+            "differing_elements": 62,
+            "max_abs": 4.00543212890625e-05,
+            "rms": 9.863051072823966e-06,
+            "first_difference": {
+              "row_index": 0,
+              "column": 0,
+              "got": -6.356058120727539,
+              "want": -6.356072425842285,
+              "got_bits": "0xc0cb64d4",
+              "want_bits": "0xc0cb64f2"
+            }
+          }
+        }
+      }
+    }
+  }
+}

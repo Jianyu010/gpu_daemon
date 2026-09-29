@@ -558,6 +558,28 @@ weight indexing; it does **not** yet distinguish those causes. The reported
 differences are on isolated exact HF layer-34 input and do not quantify the
 share of full48 carrier drift or prove a full48/1024 fix.
 
+An independent **CPU-only** replay then read those same stage-0/stage-1 raw
+rows and layer-34 BF16 b/a checkpoint weights, widened the weights exactly to
+FP32, and accumulated each dot in ascending K with one `fmaf` per term. The
+packed b-then-a column layout was checked against the checkpoint tensors.
+The replay equals the captured TAPID b and a **bitwise on all 256 values**
+(two rows, 64 columns per field). On exact HF stage-0 input, the same serial
+arithmetic differs from saved HF b on 127/128 values (RMS 4.378e-6) and a on
+125/128 (RMS 8.014e-6). Thus the captured TAPID b/a outputs are exactly
+accounted for by the documented projection order and weights; a b/a index or
+packing fault is not supported by these rows. The two paths have different
+reduction arithmetic. This does not identify HF's exact GEMM algorithm or
+establish whether adopting it would pass the full48/1024 gate.
+
+Reproducible CPU files: `gdn-ba-serial-fma-cpu-audit.py`,
+`gdn-ba-serial-fma.c`, and `gdn-ba-serial-fma-cpu-audit.json`. Their SHA-256
+values are `bad84c37fb9f40dfe724dd84f0ab6458ad71fc9c99d33f926a58ca5677920d1f`,
+`114d885478b73490e9b9bf0256b239374dda850c56ae156cbde22b0944af5b40`,
+and `237f2a93ff3017b88c24e912d0cc3b70c09fa3bb36016de82e9a53a3c7ad4344`.
+The report records the input, checkpoint, script, and compiled-helper hashes.
+On `gpu_node` this ran with `CUDA_VISIBLE_DEVICES=""`; no GPU command was
+executed for the CPU replay.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This
