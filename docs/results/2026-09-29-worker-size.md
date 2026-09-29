@@ -55,7 +55,38 @@ Prior facts are NOT re-derived here — see `docs/results/2026-09-29-small-batch
    Constraint to carry: under one grid the micro path has to fit 128 regs too (T ≥ 64 may not regress), so
    W1 must also report what the micro path costs at 128 on its own (op_body_bench 128×128 shapes).
 
-### Step 0 — per-function registers of dev `24f1ffc` (pending)
+### Step 0 — per-function registers of dev `24f1ffc` (MEASURED, `/data/ljy/ws/step0-regs.md`)
+
+`reg_usage.py` over the three pyshim builds (`/data/ljy/worktrees/ws-base/build-c{255,128,64}`), REG from
+`cuobjdump -res-usage`, spill = ptxas "bytes spill stores" (max over the TUs that define the name). Functions
+≥ 60 regs at cap 255 on the Qwen path:
+
+| function | cap 255 REG / spill B | cap 128 | cap 64 |
+|---|---:|---:|---:|
+| `GateUpSwiGLUBody` (gate_up; thin/staged/micro all inlined) | 255 / 708 | 128 / **22 544** | 64 / 36 884 |
+| `RunGateUpForActivations<float,float>` | 255 / 1 080 | 128 / **20 508** | 64 / 46 212 |
+| `QkvProjBody` / `GdnInputProjBody` | 254 / 272 · 268 | 128 / 1 000 · 1 052 | 64 / ~15 000 |
+| `GemmTile` (qkv / gdn_input, thin+staged, micro inlined) | 254 / 268 | 128 / 904 | 64 / 14 888 |
+| `DownAccumMicroBody` / `GdnOutProjAccumMicroBody` / `FaOutProjAccumMicroBody` | 254 / 232–252 | 128 / 664–760 | 64 / ~14 800 |
+| `DownAccumBody` / `GdnOutProjAccumBody` / `FaOutProjAccumBody` (wrappers) | 254 / 236–276 | 128 / 372–448 | 64 / ~8 500 |
+| `FullAttnPrefillBody` | 207 / 332 | 128 / 338 | 64 / 502 |
+| `PersistentCore` (worker loop) | 205 / 72 | 126 / 220 | 64 / 348 |
+| `JobIssuer` | 108 / 180 | 100 / 144 | 64 / 128 |
+| `GdnScanBody` | 118 / 0 | 126 / 20 | 64 / 144 |
+| norms, conv, scan_prep, CleanupTail, coord daemons | 62–101 / 0–172 | ≤ 126 / ≤ 204 | ≤ 64 / ≤ 168 |
+
+Readings (facts, not verdicts):
+
+- Every non-inlined function under the ABI already carries ~200–300 B of spill stores at cap 255 (callee-saved
+  register saves), so a few hundred bytes is the floor, not a symptom.
+- At cap 128 only the gate_up functions spill heavily (~20 KB, 20–30× the rest). Every other GEMM body goes from
+  ~250 B to ~0.4–1 KB. At cap 64 every GEMM body spills 8–15 KB.
+- The table cannot say WHICH path inside a body spills: thin, staged and micro paths are one function each.
+  Suspect for gate_up regardless of the micro path: thin `Column2<1, U=64>` keeps 2 × 64 weight loads in flight
+  = 128 registers of loads alone, so the thin gate_up path may itself need > 128 registers (Step 1 decides).
+- Several small functions GROW under the cap (GdnGateNorm 91 → 126, CleanupTail 75 → 99, CoordRequester
+  62 → 86): `--maxrregcount` also changes the heuristics below the cap. Harmless for residency, but it means the
+  cap-128 build is not "dev with fewer registers" for those functions either.
 
 ## 进度记录
 
@@ -63,3 +94,4 @@ Prior facts are NOT re-derived here — see `docs/results/2026-09-29-small-batch
 |---|---|---|---|
 | 2026-09-29 | branch `claude/worker-size` from dev `24f1ffc`; `reg_usage.py` | `reg_usage.py` commit | — |
 | 2026-09-29 | W1 plan; Step-0 builds (caps 255/128/64, ptxas -v) running on gpu_node | this commit | `/data/ljy/ws/build0-*.log` |
+| 2026-09-29 | W1 Step 0: per-function regs/spills at caps 255/128/64 (only gate_up spills heavily at 128: ~20 KB) | this commit | `/data/ljy/ws/step0-regs.md`, `build0-c*.log` |
