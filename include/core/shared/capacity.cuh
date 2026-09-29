@@ -14,7 +14,13 @@ namespace tapid::capacity {
 // (grid == 132 == SM count) and 132 hang. See the residency guard in
 // src/core/host_side/device_agent.cu, and issue #184 for making this
 // runtime-derived instead of compile-time.
+// TAPID_WORKERS_PER_DEVICE overrides it for measurement builds only (worker-size
+// W2, docs/results/2026-09-29-worker-size.md); the shipped value is 120.
+#ifdef TAPID_WORKERS_PER_DEVICE
+inline constexpr uint32_t kWorkersPerDevice = TAPID_WORKERS_PER_DEVICE;
+#else
 inline constexpr uint32_t kWorkersPerDevice = 120u;
+#endif
 inline constexpr uint32_t kThreadsPerWorker = 256u;
 inline constexpr uint32_t kMaxTokens = 10240u;
 inline constexpr uint32_t kListGroupCap = kWorkersPerDevice;

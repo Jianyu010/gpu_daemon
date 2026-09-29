@@ -56,6 +56,15 @@ static const size_t N_WORKERS_PER_DEVICE =
 // grid that exactly fills the SM count deadlocks in practice; at least two
 // SMs of scheduling headroom are required.
 static constexpr size_t N_OMNI_LAUNCH_SM_HEADROOM = 2;
+// Minimum resident omni_entry CTAs per SM (__launch_bounds__ second argument),
+// i.e. the per-thread register cap is 65536 / (256 * this). The shipped value is
+// 1; TAPID_OMNI_MIN_BLOCKS_PER_SM overrides it for measurement builds only
+// (worker-size W2, docs/results/2026-09-29-worker-size.md).
+#ifdef TAPID_OMNI_MIN_BLOCKS_PER_SM
+#define N_OMNI_MIN_BLOCKS_PER_SM TAPID_OMNI_MIN_BLOCKS_PER_SM
+#else
+#define N_OMNI_MIN_BLOCKS_PER_SM 1
+#endif
 static constexpr int N_THREADS_PER_WORKER =
     (int)tapid::capacity::kThreadsPerWorker;  // also used as __launch_bounds__
 // Issue #122: 20d4caf widened COL_DIM_PER_BLOCK 128→256 (reshaping the block

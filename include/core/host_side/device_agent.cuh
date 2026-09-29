@@ -56,7 +56,7 @@ struct NodeRuntime;
 //   block 7               – JobPromoter          (issue #122 RFC §4)
 //   blocks 6 .. 6+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=6, local to device_agent.cu)
 // All state is accessed via __constant__ d_config; kernel is zero-arg.
-__global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry();
+__global__ void __launch_bounds__(N_THREADS_PER_WORKER, N_OMNI_MIN_BLOCKS_PER_SM) omni_entry();
 
 class DeviceAgent {
 public:

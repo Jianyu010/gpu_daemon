@@ -102,7 +102,11 @@ __device__ uint64_t AgreeEpoch(AU64* epoch, uint64_t startup_ns)
     return e;
 }
 
-__global__ __launch_bounds__(256, 1)
+#ifndef N_OMNI_MIN_BLOCKS_PER_SM
+#define N_OMNI_MIN_BLOCKS_PER_SM 1
+#endif
+// Same residency / register cap as omni_entry (config.cuh).
+__global__ __launch_bounds__(256, N_OMNI_MIN_BLOCKS_PER_SM)
 void BodyKernel(const Plan* p)
 {
     __shared__ uint32_t s_stop;

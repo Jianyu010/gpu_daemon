@@ -1750,7 +1750,7 @@ bool DeviceAgent::BindExpertPool(void* base, const uint32_t* ids,
 }
 
 
-__global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry()
+__global__ void __launch_bounds__(N_THREADS_PER_WORKER, N_OMNI_MIN_BLOCKS_PER_SM) omni_entry()
 {
     const uint32_t role = blockIdx.x;
     if (role == 0) {
