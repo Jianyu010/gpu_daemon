@@ -1,0 +1,239 @@
+{
+  "schema": "ep188.gdn.layer0_stage5_cpu_decomposition.v1",
+  "rows": [
+    420,
+    1002,
+    147,
+    890
+  ],
+  "source_hashes": {
+    "capture": "bedb9bb5c96c521d5413eecbded5c8927d5ef8cc6693038bbd85d97d1007986a",
+    "reference": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+    "serial_source": "4873cb258f393d2ae6419a1dd6d136aeb9b2635806f1fe5230c08962f4c82bff",
+    "runner": "b9cad599b62e1ffb66fbc07c75727b21eaaf00a9c13bfd3fd97fff9a6bdc619e",
+    "library": "103e9d663af232cbbc335c982a8c9063061d784a15121c853ffcac9cdc49e8fe",
+    "worker_source": "4597a19d3b1b7ed9601a2d7d6ebc3ca5c1a1a52b0fc56c10d2eae1c665d8674b",
+    "sop_source": "ed7831d0bb2dd15fccbc993d22a5cbbe1586e48b20984409420ae0daf9a59181"
+  },
+  "checkpoint_out_proj_key": "model.language_model.layers.0.linear_attn.out_proj.weight",
+  "checkpoint_out_proj_shard": "/data/models/Qwen3.5-122B-A10B/model.safetensors-00038-of-00039.safetensors",
+  "checkpoint_out_proj_dtype": "torch.bfloat16",
+  "checkpoint_out_proj_shape": [
+    3072,
+    8192
+  ],
+  "capture_shapes": {
+    "golden_h1_rows": [
+      4,
+      3072
+    ],
+    "hf_chunk_normed": [
+      4,
+      8192
+    ],
+    "hf_recurrent_normed": [
+      4,
+      8192
+    ],
+    "isolated_h1_rows": [
+      4,
+      3072
+    ],
+    "predicted_h1_rows": [
+      4,
+      3072
+    ],
+    "tapid_normed": [
+      4,
+      8192
+    ]
+  },
+  "all_capture_tensors_finite_fp32": true,
+  "decomposition": "total=(T-H); input=(T-C); order=(C-H); T=fp32(embed+serial(T_stage5)); C=fp32(embed+serial(HF_stage5)); H=fp32(embed+HF_mixer)",
+  "row_results": {
+    "420": {
+      "capture_metric_validation": true,
+      "serial_replay_bitwise": true,
+      "total_error": {
+        "rms": 9.182206644212882e-08,
+        "max_abs": 5.0067901611328125e-06,
+        "rms_over_total": 1.0,
+        "cosine_with_total": 1.0,
+        "signed_projection_fraction_of_total": 1.0
+      },
+      "stage5_input_effect_after_fp32_residual_add": {
+        "rms": 6.525866109511162e-09,
+        "max_abs": 2.384185791015625e-07,
+        "rms_over_total": 0.07107078246408353,
+        "cosine_with_total": 0.6873636186128729,
+        "signed_projection_fraction_of_total": 0.04885147021216076
+      },
+      "serial_vs_hf_projection_order_after_fp32_residual_add": {
+        "rms": 8.746494615200485e-08,
+        "max_abs": 4.76837158203125e-06,
+        "rms_over_total": 0.9525482222416541,
+        "cosine_with_total": 0.998530581002481,
+        "signed_projection_fraction_of_total": 0.9511485297878393
+      },
+      "raw_serial_projection_stage5_input_effect": {
+        "rms": 6.522161637165628e-09,
+        "max_abs": 2.384185791015625e-07,
+        "rms_over_total": 0.07103043843253345,
+        "cosine_with_total": 0.6882085243945966,
+        "signed_projection_fraction_of_total": 0.0488837532207551
+      },
+      "fp32_residual_add_adjustment": {
+        "rms": 4.383497532733455e-10,
+        "max_abs": 7.450580596923828e-09,
+        "rms_over_total": 0.004773904250451791,
+        "cosine_with_total": -0.006762391305036725,
+        "signed_projection_fraction_of_total": -3.2283008594333045e-05
+      },
+      "closure_max_abs": 0.0,
+      "closure_bitwise_zero": true,
+      "serial_hf_chunk_vs_hf_mixer": {
+        "rms": 8.746292932509328e-08,
+        "max_abs": 4.76837158203125e-06,
+        "rel_rms": 4.021335755096004e-06
+      }
+    },
+    "1002": {
+      "capture_metric_validation": true,
+      "serial_replay_bitwise": true,
+      "total_error": {
+        "rms": 8.994309873393034e-08,
+        "max_abs": 4.887580871582031e-06,
+        "rms_over_total": 1.0,
+        "cosine_with_total": 1.0,
+        "signed_projection_fraction_of_total": 1.0
+      },
+      "stage5_input_effect_after_fp32_residual_add": {
+        "rms": 7.47536285792063e-09,
+        "max_abs": 1.1920928955078125e-07,
+        "rms_over_total": 0.08311213381733985,
+        "cosine_with_total": -0.08320038350204588,
+        "signed_projection_fraction_of_total": -0.006914961407276033
+      },
+      "serial_vs_hf_projection_order_after_fp32_residual_add": {
+        "rms": 9.087091300341203e-08,
+        "max_abs": 4.947185516357422e-06,
+        "rms_over_total": 1.0103155693159556,
+        "cosine_with_total": 0.9966341131306311,
+        "signed_projection_fraction_of_total": 1.006914961407276
+      },
+      "raw_serial_projection_stage5_input_effect": {
+        "rms": 7.439163999352655e-09,
+        "max_abs": 1.1920928955078125e-07,
+        "rms_over_total": 0.08270966982535467,
+        "cosine_with_total": -0.08478040847846625,
+        "signed_projection_fraction_of_total": -0.007012159592912645
+      },
+      "fp32_residual_add_adjustment": {
+        "rms": 7.875322112865122e-10,
+        "max_abs": 7.450580596923828e-09,
+        "rms_over_total": 0.008755893696927097,
+        "cosine_with_total": 0.011100886899840186,
+        "signed_projection_fraction_of_total": 9.719818563661127e-05
+      },
+      "closure_max_abs": 0.0,
+      "closure_bitwise_zero": true,
+      "serial_hf_chunk_vs_hf_mixer": {
+        "rms": 9.087005031677451e-08,
+        "max_abs": 4.947185516357422e-06,
+        "rel_rms": 4.21871093665628e-06
+      }
+    },
+    "147": {
+      "capture_metric_validation": true,
+      "serial_replay_bitwise": true,
+      "total_error": {
+        "rms": 4.96136225570625e-09,
+        "max_abs": 1.2293457984924316e-07,
+        "rms_over_total": 1.0,
+        "cosine_with_total": 1.0,
+        "signed_projection_fraction_of_total": 1.0
+      },
+      "stage5_input_effect_after_fp32_residual_add": {
+        "rms": 2.1440443776198354e-09,
+        "max_abs": 3.725290298461914e-08,
+        "rms_over_total": 0.4321483228026514,
+        "cosine_with_total": 0.3307763416799555,
+        "signed_projection_fraction_of_total": 0.14294444127978953
+      },
+      "serial_vs_hf_projection_order_after_fp32_residual_add": {
+        "rms": 4.70901835635849e-09,
+        "max_abs": 1.1920928955078125e-07,
+        "rms_over_total": 0.9491381829541815,
+        "cosine_with_total": 0.9029829102993571,
+        "signed_projection_fraction_of_total": 0.8570555587202104
+      },
+      "raw_serial_projection_stage5_input_effect": {
+        "rms": 2.1367651167391502e-09,
+        "max_abs": 3.725290298461914e-08,
+        "rms_over_total": 0.43068113284442716,
+        "cosine_with_total": 0.3319891574864706,
+        "signed_projection_fraction_of_total": 0.1429814664383401
+      },
+      "fp32_residual_add_adjustment": {
+        "rms": 1.0928235348516319e-10,
+        "max_abs": 2.7939677238464355e-09,
+        "rms_over_total": 0.022026682965847418,
+        "cosine_with_total": -0.001680923024495705,
+        "signed_projection_fraction_of_total": -3.7025158550560266e-05
+      },
+      "closure_max_abs": 0.0,
+      "closure_bitwise_zero": true,
+      "serial_hf_chunk_vs_hf_mixer": {
+        "rms": 4.97613766646667e-09,
+        "max_abs": 1.4901161193847656e-07,
+        "rel_rms": 7.432650641768963e-07
+      }
+    },
+    "890": {
+      "capture_metric_validation": true,
+      "serial_replay_bitwise": true,
+      "total_error": {
+        "rms": 3.523591359188011e-08,
+        "max_abs": 1.6689300537109375e-06,
+        "rms_over_total": 1.0,
+        "cosine_with_total": 1.0,
+        "signed_projection_fraction_of_total": 1.0
+      },
+      "stage5_input_effect_after_fp32_residual_add": {
+        "rms": 4.884864038928647e-09,
+        "max_abs": 5.960464477539063e-08,
+        "rms_over_total": 0.1386331030183458,
+        "cosine_with_total": -0.02321287390557283,
+        "signed_projection_fraction_of_total": -0.0032180727395031495
+      },
+      "serial_vs_hf_projection_order_after_fp32_residual_add": {
+        "rms": 3.568504484996481e-08,
+        "max_abs": 1.7285346984863281e-06,
+        "rms_over_total": 1.0127464059336382,
+        "cosine_with_total": 0.9905915902161597,
+        "signed_projection_fraction_of_total": 1.0032180727395033
+      },
+      "raw_serial_projection_stage5_input_effect": {
+        "rms": 4.865522326602528e-09,
+        "max_abs": 5.960464477539063e-08,
+        "rms_over_total": 0.1380841826029383,
+        "cosine_with_total": -0.02261948061053098,
+        "signed_projection_fraction_of_total": -0.003123392491008182
+      },
+      "fp32_residual_add_adjustment": {
+        "rms": 5.744713224858511e-10,
+        "max_abs": 5.587935447692871e-09,
+        "rms_over_total": 0.016303573937082032,
+        "cosine_with_total": -0.005807330887101992,
+        "signed_projection_fraction_of_total": -9.468024849496752e-05
+      },
+      "closure_max_abs": 0.0,
+      "closure_bitwise_zero": true,
+      "serial_hf_chunk_vs_hf_mixer": {
+        "rms": 3.569256166252973e-08,
+        "max_abs": 1.7285346984863281e-06,
+        "rel_rms": 1.7966415602773877e-06
+      }
+    }
+  }
+}

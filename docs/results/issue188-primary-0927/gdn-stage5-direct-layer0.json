@@ -1,0 +1,132 @@
+{
+  "schema": "ep188.gdn.stage5_direct_layer0.v1",
+  "layer": 0,
+  "rows": [
+    420,
+    1002,
+    147,
+    890
+  ],
+  "reference_sha256": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+  "library_sha256": "103e9d663af232cbbc335c982a8c9063061d784a15121c853ffcac9cdc49e8fe",
+  "debug_worker_source_sha256": "4597a19d3b1b7ed9601a2d7d6ebc3ca5c1a1a52b0fc56c10d2eae1c665d8674b",
+  "sop_source_sha256": "ed7831d0bb2dd15fccbc993d22a5cbbe1586e48b20984409420ae0daf9a59181",
+  "serial_source_sha256": "4873cb258f393d2ae6419a1dd6d136aeb9b2635806f1fe5230c08962f4c82bff",
+  "weight_slot_identity": true,
+  "hf_chunk_mixer_replays_reference_bitwise": true,
+  "method": "debug stage6 copies stage5 scratch; normal mixer reuses slot0; CPU serial-K FMA projects captured rows",
+  "per_row": {
+    "420": {
+      "tapid_vs_hf_chunk": {
+        "rms": 2.173753562142703e-09,
+        "max_abs": 8.940696716308594e-08,
+        "rel_rms": 6.737660499687181e-07
+      },
+      "tapid_vs_hf_recurrent": {
+        "rms": 1.930452967228315e-09,
+        "max_abs": 8.195638656616211e-08,
+        "rel_rms": 5.983537927338112e-07
+      },
+      "hf_recurrent_vs_chunk": {
+        "rms": 1.2864197292048694e-09,
+        "max_abs": 4.190951585769653e-08,
+        "rel_rms": 3.987323837637914e-07
+      },
+      "isolated_h1_vs_golden": {
+        "rms": 9.182206644212882e-08,
+        "max_abs": 5.0067901611328125e-06,
+        "rel_rms": 3.848298655705844e-06
+      },
+      "serial_stage5_h1_vs_isolated": {
+        "rms": 0.0,
+        "max_abs": 0.0,
+        "rel_rms": 0.0
+      },
+      "serial_stage5_h1_bitwise_matches_isolated": true
+    },
+    "1002": {
+      "tapid_vs_hf_chunk": {
+        "rms": 3.0347083241909545e-09,
+        "max_abs": 1.1920928955078125e-07,
+        "rel_rms": 6.14246220587906e-07
+      },
+      "tapid_vs_hf_recurrent": {
+        "rms": 2.501108349063489e-09,
+        "max_abs": 8.940696716308594e-08,
+        "rel_rms": 5.062418363483637e-07
+      },
+      "hf_recurrent_vs_chunk": {
+        "rms": 1.886234526615371e-09,
+        "max_abs": 5.960464477539063e-08,
+        "rel_rms": 3.8178707979284727e-07
+      },
+      "isolated_h1_vs_golden": {
+        "rms": 8.994309873393034e-08,
+        "max_abs": 4.887580871582031e-06,
+        "rel_rms": 3.1490664710287043e-06
+      },
+      "serial_stage5_h1_vs_isolated": {
+        "rms": 0.0,
+        "max_abs": 0.0,
+        "rel_rms": 0.0
+      },
+      "serial_stage5_h1_bitwise_matches_isolated": true
+    },
+    "147": {
+      "tapid_vs_hf_chunk": {
+        "rms": 1.3872441090303815e-09,
+        "max_abs": 5.9371814131736755e-08,
+        "rel_rms": 1.2269449495166545e-06
+      },
+      "tapid_vs_hf_recurrent": {
+        "rms": 1.3743272069928698e-09,
+        "max_abs": 5.8906152844429016e-08,
+        "rel_rms": 1.2155205621551194e-06
+      },
+      "hf_recurrent_vs_chunk": {
+        "rms": 4.748947256809434e-10,
+        "max_abs": 2.0023435354232788e-08,
+        "rel_rms": 4.2001957797722374e-07
+      },
+      "isolated_h1_vs_golden": {
+        "rms": 4.96136225570625e-09,
+        "max_abs": 1.2293457984924316e-07,
+        "rel_rms": 4.541623733820662e-07
+      },
+      "serial_stage5_h1_vs_isolated": {
+        "rms": 0.0,
+        "max_abs": 0.0,
+        "rel_rms": 0.0
+      },
+      "serial_stage5_h1_bitwise_matches_isolated": true
+    },
+    "890": {
+      "tapid_vs_hf_chunk": {
+        "rms": 2.1502990920037613e-09,
+        "max_abs": 5.960464477539063e-08,
+        "rel_rms": 4.574940916955192e-07
+      },
+      "tapid_vs_hf_recurrent": {
+        "rms": 2.064292647057375e-09,
+        "max_abs": 1.1920928955078125e-07,
+        "rel_rms": 4.391954699237454e-07
+      },
+      "hf_recurrent_vs_chunk": {
+        "rms": 1.6945545594989001e-09,
+        "max_abs": 5.960464477539063e-08,
+        "rel_rms": 3.6053063590518127e-07
+      },
+      "isolated_h1_vs_golden": {
+        "rms": 3.523591359188011e-08,
+        "max_abs": 1.6689300537109375e-06,
+        "rel_rms": 1.4345837814101341e-06
+      },
+      "serial_stage5_h1_vs_isolated": {
+        "rms": 0.0,
+        "max_abs": 0.0,
+        "rel_rms": 0.0
+      },
+      "serial_stage5_h1_bitwise_matches_isolated": true
+    }
+  }
+}

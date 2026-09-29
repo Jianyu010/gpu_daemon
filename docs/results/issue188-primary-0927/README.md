@@ -366,6 +366,52 @@ incoming residual follows only GDN/MoE layers 0–2, so the investigation can
 now move to the beginning of the stack without attributing the entire
 failure to a later attention or GDN stage.
 
+At layer 0, I ran an existing debug-only GDN library in one queued GPU job
+on the exact HF embedding input. It copied stage-5 scratch in three slices
+and also ran the normal isolated mixer in the same Session. The four selected
+rows were 420 and 1002 (the largest layer-0 h1 errors), plus route-relevant
+147 and 890. The installed HF chunk mixer replayed the saved reference
+**bitwise**, the three diagnostic layer slots bound identical checkpoint
+weight objects, and a CPU ascending-K FP32 FMA projection of captured TAPID
+stage 5 reproduced all four isolated TAPID h1 rows **bitwise**. GPU exit 0.
+Runner: `tests/st/real_weights/qwen35_122b_gdn_stage5_direct_layer0.py`
+(SHA-256 `b9cad599b62e1ffb66fbc07c75727b21eaaf00a9c13bfd3fd97fff9a6bdc619e`);
+report: `gdn-stage5-direct-layer0.json` (SHA-256
+`757f9f2b0bab1e5b638dfa006db71c54d822a6d04ae1e83ad4e95c18aad05cdf`).
+The raw six-field capture at
+`/data/ljy/issue188/primary-0927/gdn-stage5-direct-layer0/gdn-stage5-direct-rows.safetensors`
+has SHA-256 `bedb9bb5c96c521d5413eecbded5c8927d5ef8cc6693038bbd85d97d1007986a`.
+I checked its hash, shapes, finiteness, per-row metrics and bitwise replay.
+
+An independent CPU-only audit then held the exact BF16 checkpoint out-proj
+weights widened to FP32 and the rounded FP32 embedding residual fixed. It
+decomposed each isolated layer-0 h1 error into (a) changing the stage-5
+values under TAPID's ordered FMA projection and (b) using that ordered
+projection instead of HF's projection on the same HF stage-5 values. The
+vector identity closed **exactly**, including the FP32 residual add.
+I personally reran the auditor with GPUs hidden and obtained the identical
+JSON SHA-256 `2ca5d0bbda8bd1d90095c03fc625739b54a85ae545c2f1b915028a9e74de5b0d`.
+Script: `tests/st/real_weights/qwen35_122b_layer0_stage5_cpu_audit.py`
+(SHA-256 `3b50478275b51fb66db11469bc717a26b89953a8bc9aca34b4a90274e58a8c82`);
+report: `layer0-stage5-cpu-audit.json`; reusable serial FMA source:
+`gdn-serial-projection.cc` (SHA-256
+`4873cb258f393d2ae6419a1dd6d136aeb9b2635806f1fe5230c08962f4c82bff`).
+
+| Layer-0 row | Total h1 error RMS | Stage-5 input effect RMS | Projection-order effect RMS |
+|---:|---:|---:|---:|
+| 420 | 9.182e-8 | 6.526e-9 | 8.746e-8 |
+| 1002 | 8.994e-8 | 7.475e-9 | 9.087e-8 |
+| 147 | 4.961e-9 | 2.144e-9 | 4.709e-9 |
+| 890 | 3.524e-8 | 4.885e-9 | 3.569e-8 |
+
+At the two largest-error rows, the ordered-projection effect is aligned
+with the total error (cosines 0.9985/0.9966) and projects onto
+95.1%/100.7% of it; the stage-5 value effect is much smaller. This is
+a concrete **layer-0** source of drift before any full-attention layer.
+It does not show that a particular replacement reduction will match HF or
+pass full48/1024; that requires controlled numerical comparison and a
+production-build/full-model acceptance run.
+
 A follow-up isolated-mixer sweep completed with the same numerical library
 (`full48-isolated-mixer-0-34.json`, exit 0). It fed each layer 0–34 the exact
 HF incoming residual and compared that layer's mixer output separately.
