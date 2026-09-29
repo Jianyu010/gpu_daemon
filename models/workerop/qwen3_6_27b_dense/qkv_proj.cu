@@ -60,8 +60,7 @@ static_assert(ROW_DIM_PER_THREAD == 8u && COL_DIM_PER_THREAD == 8u,
 // into the buffer block j-1 just vacated.
 // K-block order and per-thread FMA order are unchanged, so the result is
 // bitwise identical to the synchronous loop.
-// Out of line: worker-size W1 (docs/results/2026-09-29-worker-size.md).
-__device__ __noinline__ void GemmMicroTile(
+__device__ void GemmMicroTile(
     tapid::RuntimeInput X, tapid::RuntimeInput W, tapid::RuntimeOutput Y,
     uint32_t row_beg, uint32_t row_end,
     uint32_t out_col_beg, uint32_t out_col_end, uint32_t wt_col_off,

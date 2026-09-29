@@ -43,10 +43,7 @@ static_assert(3u * (kAElements + kBElements) * sizeof(float) <=
 static_assert(ROW_DIM_PER_THREAD == 8u && COL_DIM_PER_THREAD == 8u,
               "the fragment loads are written for the 8x8 micro-tile");
 
-// The 128x128 shared-memory micro-tile path, kept out of line so the thin /
-// staged dispatch in FaOutProjAccumMicroBody is allocated for its own registers
-// (worker-size W1, docs/results/2026-09-29-worker-size.md).
-__device__ __noinline__ bool FaOutProjAccumMicroTile(tapid::TileCtx& ctx)
+__device__ bool FaOutProjAccumMicroBody(tapid::TileCtx& ctx)
 {
     if (ctx.in_[0] == nullptr || ctx.in_[1] == nullptr ||
         ctx.wt_[0] == nullptr || ctx.out_ == nullptr ||
@@ -66,6 +63,40 @@ __device__ __noinline__ bool FaOutProjAccumMicroTile(tapid::TileCtx& ctx)
     const uint32_t residual_stride = ctx.in_stride;
     const ThreadLayout& t = ctx.tl;
     const uint32_t tile_h = row_end - row_beg, tile_w = col_end - col_beg;
+
+    // Staged thin rows (thin_gemm.cuh ThinStagedGemm), bit-identical.
+    if (ctx.in_dtype == DType::F32 && w_out.dtype() == DType::BF16) {
+        const __nv_bfloat16* const w[1] = {w_out.raw_as<__nv_bfloat16>()};
+        const float* x = input.raw_as<float>();
+        if (tapid::ThinStagedEligible<1u>(x, ctx.in_stride, tile_h, w, N, col_beg, tile_w, K)) {
+            tapid::ThinStagedGemm<1u>(
+                x, ctx.in_stride, row_beg, tile_h, w, N, col_beg, tile_w, K, t.linear_id,
+                [&](uint32_t r, uint32_t c, const float* a) {
+                    const uint64_t gr = row_beg + r;
+                    const uint64_t gc = col_beg + c;
+                    output[gr * ctx.out_stride + gc] =
+                        a[0] + (add_res ? residual[gr * residual_stride + gc] : 0.f);
+                });
+            return true;
+        }
+    }
+
+    // Thin rows (models/workerop/common/thin_gemm.cuh): each thread owns one output column and one
+    // row chunk (ThinGemmSlotFor), input and weight streamed directly, residual
+    // added at commit. Bit-identical to the staged micro-tile path below.
+    if (ctx.in_dtype == DType::F32 && tapid::ThinGemmEligible(tile_h, tile_w)) {
+        const tapid::ThinGemmSlot s =
+            tapid::ThinGemmSlotFor(t.linear_id, row_beg, row_end, col_beg, col_end);
+        if (!s.active) return true;
+        return tapid::ThinGemmColumnTagged(
+            input.raw_as<float>(), ctx.in_stride, s.row_beg, s.rows, ctx.wt_[0],
+            w_out.dtype(), N, s.col, K,
+            [&](uint32_t r, float a) {
+                const uint64_t gr = s.row_beg + r;
+                output[gr * ctx.out_stride + s.col] =
+                    a + (add_res ? residual[gr * residual_stride + s.col] : 0.f);
+            });
+    }
 
     float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
@@ -291,64 +322,6 @@ __device__ __noinline__ bool FaOutProjAccumMicroTile(tapid::TileCtx& ctx)
         }
     }
     return true;
-}
-
-__device__ bool FaOutProjAccumMicroBody(tapid::TileCtx& ctx)
-{
-    if (ctx.in_[0] == nullptr || ctx.in_[1] == nullptr ||
-        ctx.wt_[0] == nullptr || ctx.out_ == nullptr ||
-        !tapid::RuntimeTileStorageSupported(ctx, 1u)) return false;
-
-    const uint32_t row_beg = ctx.row_beg, row_end = ctx.row_end;
-    const uint32_t col_beg = ctx.col_beg, col_end = ctx.col_end;
-    const uint32_t K = ctx.K;   // q_dim
-    const uint32_t N = ctx.N;   // hidden
-    const tapid::RuntimeInput input(ctx.in_[0], ctx.in_dtype);
-    const tapid::RuntimeInput residual(ctx.in_[1], ctx.in_dtype);
-    // Issue #187: under TP only the residual owner adds the residual; the other
-    // ranks emit a pure partial so the ordered sum carries it exactly once.
-    const bool add_res = ctx.adds_residual();
-    const tapid::RuntimeInput w_out(ctx.wt_[0], ctx.weight_dtype(0));
-    const tapid::RuntimeOutput output(ctx.out_, ctx.out_dtype);
-    const uint32_t residual_stride = ctx.in_stride;
-    const ThreadLayout& t = ctx.tl;
-    const uint32_t tile_h = row_end - row_beg, tile_w = col_end - col_beg;
-
-    // Staged thin rows (thin_gemm.cuh ThinStagedGemm), bit-identical.
-    if (ctx.in_dtype == DType::F32 && w_out.dtype() == DType::BF16) {
-        const __nv_bfloat16* const w[1] = {w_out.raw_as<__nv_bfloat16>()};
-        const float* x = input.raw_as<float>();
-        if (tapid::ThinStagedEligible<1u>(x, ctx.in_stride, tile_h, w, N, col_beg, tile_w, K)) {
-            tapid::ThinStagedGemm<1u>(
-                x, ctx.in_stride, row_beg, tile_h, w, N, col_beg, tile_w, K, t.linear_id,
-                [&](uint32_t r, uint32_t c, const float* a) {
-                    const uint64_t gr = row_beg + r;
-                    const uint64_t gc = col_beg + c;
-                    output[gr * ctx.out_stride + gc] =
-                        a[0] + (add_res ? residual[gr * residual_stride + gc] : 0.f);
-                });
-            return true;
-        }
-    }
-
-    // Thin rows (models/workerop/common/thin_gemm.cuh): each thread owns one output column and one
-    // row chunk (ThinGemmSlotFor), input and weight streamed directly, residual
-    // added at commit. Bit-identical to the staged micro-tile path below.
-    if (ctx.in_dtype == DType::F32 && tapid::ThinGemmEligible(tile_h, tile_w)) {
-        const tapid::ThinGemmSlot s =
-            tapid::ThinGemmSlotFor(t.linear_id, row_beg, row_end, col_beg, col_end);
-        if (!s.active) return true;
-        return tapid::ThinGemmColumnTagged(
-            input.raw_as<float>(), ctx.in_stride, s.row_beg, s.rows, ctx.wt_[0],
-            w_out.dtype(), N, s.col, K,
-            [&](uint32_t r, float a) {
-                const uint64_t gr = s.row_beg + r;
-                output[gr * ctx.out_stride + s.col] =
-                    a + (add_res ? residual[gr * residual_stride + s.col] : 0.f);
-            });
-    }
-
-    return FaOutProjAccumMicroTile(ctx);
 }
 
 __device__ bool FaOutProjAccumBody(tapid::TileCtx& ctx)
