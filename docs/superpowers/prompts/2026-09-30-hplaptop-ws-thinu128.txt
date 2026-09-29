@@ -1,0 +1,101 @@
+=== GPU_NODE PROTOCOL (non-negotiable) ===
+gpu_node is SHARED. The ONLY permitted way to use a GPU is the queue:
+    gpu run --gpus N --wait 1d --timeout 6h --note '<job> <what>' -- <command>
+- NEVER `gpu reserve`. NEVER run any CUDA binary/script/gate/benchmark outside `gpu run`.
+- Never pick GPU ids, set CUDA_VISIBLE_DEVICES to grab GPUs, or touch other users' GPUs, processes or
+  reservations. Kill only your own processes, by PID (pkill -f can kill your own ssh).
+- Smallest N that works (these jobs need --gpus 1). `--timeout` whole units (`45m`, `3h`). Builds need no GPU
+  and must not be queued.
+- Box is busy: queue waits can be hours; do CPU work meanwhile; never bypass the queue.
+- nvcc: `export PATH=/usr/local/cuda/bin:$PATH`; build `make ARCH=sm_89 -j32 <target>`.
+- One TAPID python Session per process; fresh process per config.
+- A clear hang of your own run: copy the log, kill by PID, record it, move on.
+- For long chains, run a script on gpu_node with `setsid nohup` so an ssh drop cannot kill it.
+- Record loadavg per run.
+- To CANCEL a queued/running `gpu run`: kill the script's own process tree, NOT just the `gpu run` wrapper
+  (that orphans the script onto an UNRESERVED GPU; then kill the orphan by PID and `gpu release -G <id>`).
+=== END PROTOCOL ===
+
+CONTEXT. Repo = TAPID (persistent CUDA megakernel runtime) running Qwen3.6-27B on one L20X (cc 9.0, 132 SMs;
+repo builds ARCH=sm_89). Laptop worktree = your cwd (a git worktree of git@github.com:Jianyu010/gpu_daemon.git).
+gpu_node (`ssh gpu_node`): repo clone /data/ljy/software/gpu_daemon; create YOUR OWN gpu_node worktree with
+`git -C /data/ljy/software/gpu_daemon fetch origin && git -C /data/ljy/software/gpu_daemon worktree add --detach /data/ljy/worktrees/<JOB> origin/<YOUR BRANCH>`
+and re-sync it with `git fetch && git checkout --detach origin/<YOUR BRANCH>` after each push. Build separate
+configs with `BUILD_DIR=build-<name> NVCC="nvcc <flags>"` (e.g. `make ARCH=sm_89 -j32 BUILD_DIR=build-c128
+NVCC="nvcc --maxrregcount=128 -Xptxas -v" tapid-pyshim op-body-bench`). Python for sb_bench: system python3 with
+`PYTHONPATH=<worktree>:<worktree>/python`. Checkpoint /data/models/Qwen3.6-27B.
+
+READ FIRST (in your worktree): docs/results/2026-09-29-worker-size.md (W1 = register findings; the tables you
+extend), docs/results/2026-09-29-small-batch-single-card.md (thin/staged body history), 
+models/workerop/common/thin_gemm.cuh, scripts/benchmark/{op_body_bench.cu,sb_bench.py,sb_summary.py,reg_usage.py}.
+Existing gpu_node evidence you may reuse as references (READ-ONLY, never write there): /data/ljy/ws/,
+/data/ljy/sb/base/ref (sb_bench reference outputs), prebuilt libs
+/data/ljy/worktrees/ws-base/build-c255/libtapid_py.so (dev, production) and build-c128 (dev, --maxrregcount=128),
+each dir also has op_body_bench.
+
+TOOLS YOU ALREADY HAVE (examples):
+  op_body_bench:  <build>/op_body_bench --ops gate_up,down_accum --shapes 1x256,4x256 --ctas 120 --rounds 3 --label X
+  sb_bench:       python3 scripts/benchmark/sb_bench.py --lib <build>/libtapid_py.so --ref-dir /data/ljy/sb/base/ref \
+                    --k1-tokens 1 4 16 64 --k1-repeats 5 --k4-tokens 4 --k4-repeats 5 --output O.json --tag T
+                  (asserts bit-identity of every output vs the reference; all_bit_identical must be true)
+  sb_summary:     python3 scripts/benchmark/sb_summary.py --dir <dir with ARM-N.json> --ref <arm>
+  reg_usage:      python3 scripts/benchmark/reg_usage.py --lib a=<lib> --lib b=<lib> --ptxas a=<ptxas -v build log> ...
+A/B protocol: all arms in ONE `gpu run` reservation, interleaved (A,B,A,B... fresh process each), never compare
+numbers across reservations.
+
+RULES.
+- AUTONOMY: every response you produce must contain a tool call until you print the end marker given below.
+  Never stop to ask; decide, record the decision, continue.
+- After EVERY step: git commit, add a row to your results doc's "进度记录" table (date | step | commit | evidence
+  path), git push. Push only your own branch; never push to vllm_qwen3-6-27B_dev, main or claude/worker-size.
+- Never claim a pass/number without showing the command and the output tail (paste into the doc).
+- Correctness is non-negotiable: every sb_bench output bit-identical to /data/ljy/sb/base/ref (all_bit_identical
+  true, max_rel_rms_relative_delta 0.0). A change that alters any output is a FAILED arm, reported as such.
+- Each hypothesis gets a written verdict (VERIFIED / REFUTED / INCONCLUSIVE + numbers + log path) before the next.
+  Do not chain "this looks like the cause" probes.
+- You cannot use `gh`. Do not open PRs. The coordinator reads your branch + doc.
+- Stay inside your isolation block.
+JOB ws-thinu128 — retune the THIN GEMM path for a 128-register cap.
+
+ISOLATION. You own: laptop worktree ~/wt/ws-thinu128 (your cwd), branch claude/ws-thinu128 (already created from
+origin/claude/worker-size), gpu_node worktree /data/ljy/worktrees/ws-thinu128, evidence dir /data/ljy/ws-thinu128/.
+Do NOT touch: any other worktree/branch, /data/ljy/ws/ (read-only), /data/ljy/sb/ (read-only), the laptop main
+checkout ~/software/gpu_daemon, jobs/worktrees named ep188-*, codex-*, mc-*, ws-gumicro128.
+
+WHY. W1 (docs/results/2026-09-29-worker-size.md, "W1 verdict") showed the thin register-chain bodies
+(`thin_detail::Column1/Column2` in models/workerop/common/thin_gemm.cuh) are what needs > 128 registers on the
+decode path: at `--maxrregcount=128` their jobs cost +11–53% at 1 row, +3–47% at 4 rows, +24–216% at 16 rows
+(op_body_bench, /data/ljy/ws/w1b/summary.md), while staged jobs cost ≤ +7%. The load depths U
+(kThinGemmU1/U2/U4/U8/U16 = 64/32/32/32/16) were tuned for 255 registers; Column2 (gate_up, two weights) keeps
+2×U weight loads in flight, i.e. 128 registers of loads alone at U=64. Any design with 2 worker CTAs per SM must
+run at ≤ 128 registers, so the question is how close a 128-register thin path can get to today's 255-register one.
+
+HYPOTHESIS H-T. At cap 128 a per-(RCap, NW) load-depth table exists that makes every thin job within 10% of its
+cap-255 production time for rows ≤ 4 (1×256, 2×256, 4×256), bit-identically (U changes only how many loads are
+in flight, never the k order of any accumulator). Refuted if the best cap-128 table still leaves any of gate_up /
+down_accum / out_proj_accum / fa_out_proj_accum / qkv_proj / gdn_input_proj > 15% slower than cap 255 at 1×256
+or 4×256.
+
+STEPS.
+1. Results doc docs/results/2026-09-30-ws-thinu128.md: copy the hypothesis, the reference numbers (dev255 vs
+   dev128 thin rows from /data/ljy/ws/w1b/summary.md), plan. Commit + push.
+2. Make U compile-time selectable per (RCap, NW) WITHOUT changing the cap-255 production values: e.g. separate
+   constants kThinGemmU{1,2,4,8,16} for Column1 and kThinGemm2U{…} for Column2, each wrapped in
+   `#ifndef TAPID_THIN_U...` overrides so a build flag can set them. Default build must be byte-for-byte the same
+   behaviour (same values). Commit + push.
+3. Sweep at cap 128 (`NVCC="nvcc --maxrregcount=128 -Xptxas -v -D..."`, one BUILD_DIR per variant — builds are CPU,
+   do them in parallel, -j32 each is fine, ≤ 4 at a time): U ∈ {8,16,32,48,64} for Column1 and {8,16,24,32,48,64}
+   for Column2 at RCap 1/2/4; fewer points at RCap 8/16 (8,16,32). For each variant record ptxas spill bytes of
+   the thin-bearing bodies (reg_usage.py) and op_body_bench µs/job at shapes 1x256,2x256,4x256,8x256,16x256 for
+   ops gate_up,down_accum,out_proj_accum,fa_out_proj_accum,qkv_proj,gdn_input_proj, --ctas 120, --rounds 3.
+   Put ALL op_body_bench variants of one round in ONE gpu run (a script looping variants, interleaved order),
+   include the reference binaries /data/ljy/worktrees/ws-base/build-c255/op_body_bench and build-c128/op_body_bench
+   as arms in the same reservation. Note: U only matters where rows fit the RCap bucket, so pick the U per bucket
+   from the matching shape.
+4. Pick the best table per (RCap, NW) (min µs/job, tie → fewer spills). Build it at cap 128 as `thinbest128`.
+   E2E in one reservation, interleaved ×3: dev255 lib, dev128 lib, thinbest128 lib (sb_bench as above).
+   All outputs must be bit-identical. Table with sb_summary.py.
+5. Also build the SAME best table at cap 255 (no maxrregcount) and op_body_bench it vs dev255: report whether the
+   128-tuned table is neutral/better/worse at 255 (informational; the production table is not to be changed).
+6. Verdict for H-T in the doc (VERIFIED/REFUTED + numbers + log paths), final 进度记录 row, push.
+Then print exactly: WS_THINU128_END

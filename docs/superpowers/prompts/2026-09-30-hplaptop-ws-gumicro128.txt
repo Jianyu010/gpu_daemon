@@ -1,0 +1,103 @@
+=== GPU_NODE PROTOCOL (non-negotiable) ===
+gpu_node is SHARED. The ONLY permitted way to use a GPU is the queue:
+    gpu run --gpus N --wait 1d --timeout 6h --note '<job> <what>' -- <command>
+- NEVER `gpu reserve`. NEVER run any CUDA binary/script/gate/benchmark outside `gpu run`.
+- Never pick GPU ids, set CUDA_VISIBLE_DEVICES to grab GPUs, or touch other users' GPUs, processes or
+  reservations. Kill only your own processes, by PID (pkill -f can kill your own ssh).
+- Smallest N that works (these jobs need --gpus 1). `--timeout` whole units (`45m`, `3h`). Builds need no GPU
+  and must not be queued.
+- Box is busy: queue waits can be hours; do CPU work meanwhile; never bypass the queue.
+- nvcc: `export PATH=/usr/local/cuda/bin:$PATH`; build `make ARCH=sm_89 -j32 <target>`.
+- One TAPID python Session per process; fresh process per config.
+- A clear hang of your own run: copy the log, kill by PID, record it, move on.
+- For long chains, run a script on gpu_node with `setsid nohup` so an ssh drop cannot kill it.
+- Record loadavg per run.
+- To CANCEL a queued/running `gpu run`: kill the script's own process tree, NOT just the `gpu run` wrapper
+  (that orphans the script onto an UNRESERVED GPU; then kill the orphan by PID and `gpu release -G <id>`).
+=== END PROTOCOL ===
+
+CONTEXT. Repo = TAPID (persistent CUDA megakernel runtime) running Qwen3.6-27B on one L20X (cc 9.0, 132 SMs;
+repo builds ARCH=sm_89). Laptop worktree = your cwd (a git worktree of git@github.com:Jianyu010/gpu_daemon.git).
+gpu_node (`ssh gpu_node`): repo clone /data/ljy/software/gpu_daemon; create YOUR OWN gpu_node worktree with
+`git -C /data/ljy/software/gpu_daemon fetch origin && git -C /data/ljy/software/gpu_daemon worktree add --detach /data/ljy/worktrees/<JOB> origin/<YOUR BRANCH>`
+and re-sync it with `git fetch && git checkout --detach origin/<YOUR BRANCH>` after each push. Build separate
+configs with `BUILD_DIR=build-<name> NVCC="nvcc <flags>"` (e.g. `make ARCH=sm_89 -j32 BUILD_DIR=build-c128
+NVCC="nvcc --maxrregcount=128 -Xptxas -v" tapid-pyshim op-body-bench`). Python for sb_bench: system python3 with
+`PYTHONPATH=<worktree>:<worktree>/python`. Checkpoint /data/models/Qwen3.6-27B.
+
+READ FIRST (in your worktree): docs/results/2026-09-29-worker-size.md (W1 = register findings; the tables you
+extend), docs/results/2026-09-29-small-batch-single-card.md (thin/staged body history), 
+models/workerop/common/thin_gemm.cuh, scripts/benchmark/{op_body_bench.cu,sb_bench.py,sb_summary.py,reg_usage.py}.
+Existing gpu_node evidence you may reuse as references (READ-ONLY, never write there): /data/ljy/ws/,
+/data/ljy/sb/base/ref (sb_bench reference outputs), prebuilt libs
+/data/ljy/worktrees/ws-base/build-c255/libtapid_py.so (dev, production) and build-c128 (dev, --maxrregcount=128),
+each dir also has op_body_bench.
+
+TOOLS YOU ALREADY HAVE (examples):
+  op_body_bench:  <build>/op_body_bench --ops gate_up,down_accum --shapes 1x256,4x256 --ctas 120 --rounds 3 --label X
+  sb_bench:       python3 scripts/benchmark/sb_bench.py --lib <build>/libtapid_py.so --ref-dir /data/ljy/sb/base/ref \
+                    --k1-tokens 1 4 16 64 --k1-repeats 5 --k4-tokens 4 --k4-repeats 5 --output O.json --tag T
+                  (asserts bit-identity of every output vs the reference; all_bit_identical must be true)
+  sb_summary:     python3 scripts/benchmark/sb_summary.py --dir <dir with ARM-N.json> --ref <arm>
+  reg_usage:      python3 scripts/benchmark/reg_usage.py --lib a=<lib> --lib b=<lib> --ptxas a=<ptxas -v build log> ...
+A/B protocol: all arms in ONE `gpu run` reservation, interleaved (A,B,A,B... fresh process each), never compare
+numbers across reservations.
+
+RULES.
+- AUTONOMY: every response you produce must contain a tool call until you print the end marker given below.
+  Never stop to ask; decide, record the decision, continue.
+- After EVERY step: git commit, add a row to your results doc's "进度记录" table (date | step | commit | evidence
+  path), git push. Push only your own branch; never push to vllm_qwen3-6-27B_dev, main or claude/worker-size.
+- Never claim a pass/number without showing the command and the output tail (paste into the doc).
+- Correctness is non-negotiable: every sb_bench output bit-identical to /data/ljy/sb/base/ref (all_bit_identical
+  true, max_rel_rms_relative_delta 0.0). A change that alters any output is a FAILED arm, reported as such.
+- Each hypothesis gets a written verdict (VERIFIED / REFUTED / INCONCLUSIVE + numbers + log path) before the next.
+  Do not chain "this looks like the cause" probes.
+- You cannot use `gh`. Do not open PRs. The coordinator reads your branch + doc.
+- Stay inside your isolation block.
+JOB ws-gumicro128 — a gate_up 128×128 micro-tile path that runs well at ≤ 128 registers.
+
+ISOLATION. You own: laptop worktree ~/wt/ws-gumicro128 (your cwd), branch claude/ws-gumicro128 (already created
+from origin/claude/worker-size), gpu_node worktree /data/ljy/worktrees/ws-gumicro128, evidence dir
+/data/ljy/ws-gumicro128/. Do NOT touch: any other worktree/branch, /data/ljy/ws/ and /data/ljy/sb/ (read-only),
+the laptop main checkout ~/software/gpu_daemon, jobs/worktrees named ep188-*, codex-*, mc-*, ws-thinu128.
+
+WHY. Any design with 2 worker CTAs per SM caps the whole megakernel at 128 registers/thread. W1
+(docs/results/2026-09-29-worker-size.md) measured the gate_up 128×128 micro-tile job
+(`GateUpSwiGLUMicroTileStridedT` in models/workerop/common/expert_ffn.cuh, reached from
+`GateUpSwiGLUTileStridedT` for rows > 16) at 1346 µs at 255 registers but 9139 µs (×6.8) at
+`--maxrregcount=128` (/data/ljy/ws/w1b/summary.md): each thread holds TWO 8×8 accumulator sets (gate and up) =
+128 registers of accumulators before any fragment, so it spills ~5 KB per dtype instantiation. This is why
+T=64 regresses +45% at cap 128. The other micro bodies (down_accum, qkv, gdn_input, out_proj) lose only 7–25%.
+
+HYPOTHESIS H-G. A gate_up micro variant that keeps ≤ 64 accumulators per thread (e.g. each thread owns an 8×4
+column slice of BOTH gate and up, or the 128×128 tile is processed as two 128×64 column halves with the same
+K-loop staging, or 512→ other per-thread split you justify) runs the 128×128 job at cap 128 within 1.3× of
+today's cap-255 time (≤ 1750 µs), bit-identically. Bit-identity means: every output element's gate and up dot
+products are accumulated in fp32 with `acc += a * w` in ascending k from zero, exactly as today (look at the
+current accumulate lambda; SwiGLU epilogue unchanged). Refuted if the best variant is > 1.3× at cap 128.
+
+CONSTRAINTS.
+- The shipped build (default flags, 255 registers) must stay exactly as today: select the new variant only when
+  compiled for ≤ 128 registers, via `#if N_OMNI_MIN_BLOCKS_PER_SM >= 2 || defined(TAPID_GATEUP_MICRO_LOWREG)`
+  (N_OMNI_MIN_BLOCKS_PER_SM is defined in include/core/shared/config.cuh on this branch). Also build it at cap
+  255 with -DTAPID_GATEUP_MICRO_LOWREG to report (informationally) what it costs there.
+- Must fit omni_entry's smem reservation (tapid::capacity::kWorkerSmemBytes; keep the existing static_asserts).
+- Keep it inside expert_ffn.cuh next to the current micro path; keep the thread-layout assumptions explicit
+  (the worker CTA is 256 threads, ThreadLayout linear_id).
+
+STEPS.
+1. Results doc docs/results/2026-09-30-ws-gumicro128.md: hypothesis, reference numbers, design sketch with the
+   per-thread register budget (accumulators + A/B fragments + addressing). Commit + push.
+2. Implement the variant. Commit + push. Build on gpu_node (CPU) at cap 128 (`NVCC="nvcc --maxrregcount=128
+   -DTAPID_GATEUP_MICRO_LOWREG -Xptxas -v"`, target `tapid-pyshim op-body-bench`) and record spill bytes of the
+   gate_up functions (scripts/benchmark/reg_usage.py with --ptxas).
+3. op_body_bench in ONE gpu run, interleaved ×2: new@128, and the references
+   /data/ljy/worktrees/ws-base/build-c255/op_body_bench and build-c128/op_body_bench;
+   --ops gate_up --shapes 16x128,32x128,64x128,128x128,1x256,4x256 --ctas 120 --rounds 3. Iterate on the design
+   (each iteration = a written mini-verdict + commit) at most 4 times.
+4. E2E correctness + effect, one reservation, interleaved ×3: dev255 lib, dev128 lib, new@128 lib, sb_bench
+   `--k1-tokens 1 4 16 64 1024 --k1-repeats 3 --k4-tokens 4 64 --k4-repeats 3`. Every output must be
+   bit-identical (all_bit_identical true). Expect T=64/T=1024 to improve vs dev128; T ≤ 4 unaffected (thin path).
+5. Verdict for H-G (VERIFIED/REFUTED + numbers + log paths), final 进度记录 row, push.
+Then print exactly: WS_GUMICRO128_END
