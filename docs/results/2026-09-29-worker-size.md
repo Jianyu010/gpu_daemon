@@ -204,6 +204,47 @@ accumulators per thread — each of which is its own measured change. W2 is ther
 same 128-register code), with dev255 as the production reference. If 240 workers do not beat dev128 by
 clearly more than the +11% cap penalty at T ≤ 4, the whole line stops there.
 
+## W2 — 2 × 256-thread worker CTAs per SM (240 workers)
+
+### Hypothesis
+
+> With `__launch_bounds__(256, 2)` (≤ 128 regs/thread) and 240 workers, two worker CTAs share each SM, so
+> per-SM streaming rises from ≈ 24 GB/s (8 warps) toward ≈ 36–39 GB/s (16 warps, stream_probe v8/v9), and
+> stages with ≥ 240 jobs (staged down / out_proj: 5120 / 240 → 24-column tiles, 214 jobs) finish faster.
+
+### Build (commit `209c2d2`, measurement-only macros, shipped defaults unchanged)
+
+- `TAPID_WORKERS_PER_DEVICE` (default 120) → `kWorkersPerDevice`, `kListGroupCap`, `n_workers` of every tiling.
+- `TAPID_OMNI_MIN_BLOCKS_PER_SM` (default 1) → `__launch_bounds__` of `omni_entry` and op_body_bench's kernel.
+- Residency: `omni_entry` = 29 184 B static + 57 344 B dynamic smem per CTA → 2 CTAs = 173 KB ≤ 227 KB;
+  the occupancy query in `DeviceAgent::LaunchKernels` must report 2 blocks/SM (264 ≥ 246 + 2 headroom), else it
+  fails fast. Daemon CTAs 0–5 will share SMs with worker CTAs (not so today).
+
+### Arms (one reservation, interleaved, fresh process each)
+
+| arm | build | workers | CTAs/SM | reg cap |
+|---|---|---:|---:|---|
+| dev255 | ws-base `build-c255` | 120 | 1 | 255 (production) |
+| dev128 | ws-base `build-c128` (`--maxrregcount=128`) | 120 | 1 | 128 |
+| lb2w120 | `-DTAPID_OMNI_MIN_BLOCKS_PER_SM=2` | 120 | 1 in practice (126 CTAs ≤ 132 SMs) | 128 via launch bounds |
+| lb2w240 | + `-DTAPID_WORKERS_PER_DEVICE=240` | 240 | 2 | 128 via launch bounds |
+
+lb2w120 vs dev128 checks that the launch-bounds cap and `--maxrregcount` cap are the same code quality;
+**lb2w240 vs lb2w120 is the worker-count effect at equal code**; lb2w240 vs dev255 is the net answer.
+
+### Predictions (stated before measuring)
+
+- **P1 residency:** lb2w240 launches (2 blocks/SM), no hang, every output bit-identical (tiling changes the
+  job rectangles, not the per-output k order).
+- **P2 op-level:** op_body_bench staged down / out_proj at the lb2w240 shape (1×24 / 4×24, 214 jobs, 240 CTAs)
+  vs the lb2w120 shape (1×48 / 4×48, 107 jobs, 120 CTAs): stage wall ≥ 1.3× faster. Thin 1×256 / 4×256 jobs
+  at 240 CTAs: per-job time unchanged or worse (68 jobs; two may share an SM).
+- **P3 E2E:** lb2w240 vs lb2w120 faster at T = 1 / 4 by the down / out_proj stage gain only (≈ 3–5 ms at T=1),
+  i.e. ≤ −7%; the thin stages (gate_up / qkv / gdn_input, < 120 jobs) do not gain. Therefore lb2w240 vs dev255
+  is predicted **not** faster at T ≤ 4 (the ≈ +11% cap penalty is larger than the gain). **Refuted** (in the
+  good direction) if lb2w240 beats dev255 at T=1 or T=4 beyond spread.
+- T=16 / T=64 will be far slower than dev255 (cap penalty +65% / +45%); recorded, not optimised.
+
 ## 进度记录
 
 | date | step | commit | evidence |
@@ -214,3 +255,4 @@ clearly more than the +11% cap penalty at T ≤ 4, the whole line stops there.
 | 2026-09-29 | W1 Step 1: micro path `__noinline__` (`3eb0271`); per-function table: P1 refuted as stated, gate_up spill 22.5 KB → 0.9 KB at cap 128; Step 2 A/B running (GPU 2) | `3eb0271` + this commit | `/data/ljy/ws/step1-regs.md`, `/data/ljy/ws/run_w1.sh` |
 | 2026-09-30 | W1 Step 2 E2E+obb: all bit-identical; P2 refuted (split255 T=16 +53%, T=64 +21%), P3 refuted (split128 vs split255 T=1 +4%, T=4 +5%); step 2b (dev obb) queued | `sb_summary.py` commit | `/data/ljy/ws/w1/`, `/data/ljy/ws/run_w1b.sh` |
 | 2026-09-30 | W1 step 2b dev-vs-split obb; **W1 verdict REFUTED**: thin register-chain bodies need > 128 regs (+11–53% at 1 row), staged fit (≤ +7%), gate_up micro ×6.8; split not neutral → reverted (`2f9898c`) | `2f9898c` + this commit | `/data/ljy/ws/w1b/summary.md` |
+| 2026-09-30 | W2 plan + measurement macros | `209c2d2` + this commit | — |
