@@ -369,7 +369,14 @@ the final output projection. It does **not** isolate which earlier GDN stage
 caused it: the TAPID stage-5 input was reconstructed by subtracting the
 residual from an already rounded F32 sum, so lost low bits can affect the
 8192-term replay. The measured residual ULP is only a scale estimate, not
-an error bound. No production numerical fix follows from this capture alone.
+an error bound. As a control, applying the identical residual-add/subtract
+reconstruction to HF's **known** recurrent stage-5 tensor and then replaying
+the projection changes the output by RMS 1.439e-8 on row 147 and 7.375e-9
+on row 890. Those are comparable to the TAPID replay remainders of 1.534e-8
+and 7.228e-9. The control's error-vector cosine with the TAPID remainder is
+only 0.190/0.310, so it shows a measurement-scale floor, not a pointwise
+explanation. A direct stage-5 capture is needed before attributing the small
+remainder. No production numerical fix follows from this capture alone.
 
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert

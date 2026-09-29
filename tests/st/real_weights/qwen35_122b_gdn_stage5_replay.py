@@ -64,7 +64,16 @@ def main() -> None:
         weight = f.get_tensor(key).float().contiguous().numpy()
     if weight.shape != (3072, 8192):
         raise ValueError("unexpected output projection weight shape")
-    names = ("tapid_normed", "hf_recurrent_normed", "hf_chunk_normed")
+    rows = (147, 890)
+    residual_rows = residual[list(rows)]
+    residual_slices = torch.cat((residual_rows, residual_rows,
+                                 residual_rows[:, :2048]), dim=1)
+    stage["hf_recurrent_reconstructed"] = (
+        stage["hf_recurrent_paired"].double() - residual_slices.double()).float()
+    stage["hf_chunk_reconstructed"] = (
+        stage["hf_chunk_paired"].double() - residual_slices.double()).float()
+    names = ("tapid_normed", "hf_recurrent_normed", "hf_chunk_normed",
+             "hf_recurrent_reconstructed", "hf_chunk_reconstructed")
     projected = {}
     for name in names:
         x = stage[name].float().contiguous().numpy()
@@ -76,7 +85,7 @@ def main() -> None:
               "reference_sha256": sha256(args.reference),
               "serial_source_sha256": sha256(args.serial_source),
               "rows": {}}
-    for i, row in enumerate((147, 890)):
+    for i, row in enumerate(rows):
         base = residual[row]
         actual_error = actual[row].double() - golden[row].double()
         pred_tapid = base + projected["tapid_normed"][i]
@@ -86,11 +95,26 @@ def main() -> None:
         rec_serial_error = pred_rec.double() - golden[row].double()
         input_effect = pred_tapid.double() - pred_rec.double()
         leftover = actual_error - rec_serial_error
+        hf_reconstruction_effect = (
+            (base + projected["hf_recurrent_reconstructed"][i]).double()
+            - pred_rec.double())
+        tapid_replay_residual = pred_tapid.double() - actual[row].double()
         report["rows"][str(row)] = {
             "tapid_serial_vs_actual": metrics(pred_tapid, actual[row]),
             "tapid_serial_error_vs_actual_error": metrics(pred_tapid_error, actual_error),
             "stage5_input_effect_vs_leftover": metrics(input_effect, leftover),
             "hf_chunk_serial_vs_golden": metrics(pred_chunk, golden[row]),
+            "hf_recurrent_reconstruction_input": metrics(
+                stage["hf_recurrent_reconstructed"][i],
+                stage["hf_recurrent_normed"][i]),
+            "hf_recurrent_reconstruction_projection": metrics(
+                projected["hf_recurrent_reconstructed"][i],
+                projected["hf_recurrent_normed"][i]),
+            "hf_chunk_reconstruction_projection": metrics(
+                projected["hf_chunk_reconstructed"][i],
+                projected["hf_chunk_normed"][i]),
+            "tapid_replay_residual_vs_hf_reconstruction_effect": metrics(
+                tapid_replay_residual, hf_reconstruction_effect),
             "actual_error_rms": float(actual_error.square().mean().sqrt()),
             "remaining_after_stage5_replay_over_actual_error_rms": float(
                 (actual_error-pred_tapid_error).square().mean().sqrt() /

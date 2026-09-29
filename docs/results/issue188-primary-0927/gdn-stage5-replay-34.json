@@ -30,6 +30,30 @@
         "difference_rms": 6.003382196170774e-08,
         "cosine": 0.9999999999998449
       },
+      "hf_recurrent_reconstruction_input": {
+        "first_rms": 0.024621887013498503,
+        "second_rms": 0.024621886995093666,
+        "difference_rms": 2.391020109032348e-09,
+        "cosine": 0.9999999999999982
+      },
+      "hf_recurrent_reconstruction_projection": {
+        "first_rms": 0.03203070726929548,
+        "second_rms": 0.03203070685306918,
+        "difference_rms": 1.438816781401053e-08,
+        "cosine": 0.9999999999999005
+      },
+      "hf_chunk_reconstruction_projection": {
+        "first_rms": 0.03203070642807274,
+        "second_rms": 0.032030706359040303,
+        "difference_rms": 1.43635594998811e-08,
+        "cosine": 0.9999999999999001
+      },
+      "tapid_replay_residual_vs_hf_reconstruction_effect": {
+        "first_rms": 1.534362060174341e-08,
+        "second_rms": 1.4566491069676615e-08,
+        "difference_rms": 1.9049057795850613e-08,
+        "cosine": 0.1895788006471017
+      },
       "actual_error_rms": 6.623357105816168e-08,
       "remaining_after_stage5_replay_over_actual_error_rms": 0.23165926820206806
     },
@@ -57,6 +81,30 @@
         "second_rms": 0.06721514488397913,
         "difference_rms": 4.967398211179661e-08,
         "cosine": 0.9999999999998085
+      },
+      "hf_recurrent_reconstruction_input": {
+        "first_rms": 0.01034798700114752,
+        "second_rms": 0.010347987094464313,
+        "difference_rms": 2.119903043230292e-09,
+        "cosine": 0.9999999999999826
+      },
+      "hf_recurrent_reconstruction_projection": {
+        "first_rms": 0.030555988817768966,
+        "second_rms": 0.0305559907547405,
+        "difference_rms": 7.374802513999382e-09,
+        "cosine": 0.999999999999972
+      },
+      "hf_chunk_reconstruction_projection": {
+        "first_rms": 0.030555972362969735,
+        "second_rms": 0.030555968684247748,
+        "difference_rms": 8.136826630804254e-09,
+        "cosine": 0.9999999999999712
+      },
+      "tapid_replay_residual_vs_hf_reconstruction_effect": {
+        "first_rms": 7.228179850963219e-09,
+        "second_rms": 8.429764084477583e-09,
+        "difference_rms": 9.2513097243426e-09,
+        "cosine": 0.3095324883668848
       },
       "actual_error_rms": 7.649259538485413e-08,
       "remaining_after_stage5_replay_over_actual_error_rms": 0.09449515753252152
