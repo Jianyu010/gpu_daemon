@@ -251,6 +251,68 @@ lb2w120 vs dev128 checks the launch bound adds nothing by itself;
   good direction) if lb2w240 beats dev255 at T=1 or T=4 beyond spread.
 - T=16 / T=64 will be far slower than dev255 (cap penalty +65% / +45%); recorded, not optimised.
 
+### W2 measurements
+
+**First run** (`/data/ljy/ws/run_w2.sh`, GPU 7, 01:17–01:47, `/data/ljy/ws/w2/`): op_body_bench of the lb2 build at
+120 vs 240 CTAs (×2), then sb_bench. The lb2w240 arm FAILED to start every time: `set_program: program cannot be
+templated (graph build status 16)` = `InvalidTileChoice`. Cause (VERIFIED by reading `ResolveStageShape` +
+`PointwiseRows`): `kListGroupCap` follows the worker count, so at 240 the pointwise tiling at the template's
+maximum rows asks for 239 row groups × 68 column tiles = 16 252 jobs > `kMaxJobsPerStage` 10 880. Raising the job
+cap would also grow `InitScoreboard`'s per-SOP clear (sized by the cap), so the fix is `TAPID_LIST_GROUP_CAP=120`
+(`49b1bc2`): the row-group granularity stays at the shipped value and only the worker count changes.
+
+**Second run** (`/data/ljy/ws/run_w2b.sh`, GPU 6, 01:45–02:03, loadavg 10–31, `/data/ljy/ws/w2b/`): 12 sb_bench
+processes interleaved lb2w240 → dev255 → lb2w120 → dev128 × 3 (lb2w240 = `build-lb2w240g`: `--maxrregcount=128
+-DTAPID_OMNI_MIN_BLOCKS_PER_SM=2 -DTAPID_WORKERS_PER_DEVICE=240 -DTAPID_LIST_GROUP_CAP=120`), then one lb2w240
+process at K=1 T=1024 and K=4 T=32/64/1024. **Every output of every process bit-identical, rel_rms delta 0.0.**
+Per-process spreads ≤ 2.4% (one dev128 process 7% at one T).
+
+| arm | K=1 T=1 ms | T=4 | T=16 | T=64 | K=4 T=4 tok/s |
+|---|---:|---:|---:|---:|---:|
+| dev255 (production) | 67.18 [66.72 / 67.18 / 67.23] | 86.39 | 173.95 | 568.07 | 88.08 |
+| dev128 | 74.25 (+10.5%) | 96.69 (+11.9%) | 286.41 (+64.6%) | 826.30 (+45.5%) | 77.09 (−12.5%) |
+| lb2w120 | 74.27 (+10.6%) | 96.41 (+11.6%) | 286.48 (+64.7%) | 826.05 (+45.4%) | 77.34 (−12.2%) |
+| **lb2w240** | **82.36 (+22.6%)** [82.36 / 82.24 / 82.44] | 97.25 (+12.6%) | **179.07 (+2.9%)** | **579.53 (+2.0%)** | 82.57 (−6.3%) |
+| lb2w240 vs lb2w120 | **+10.9%** | +0.9% | **−37.5%** | **−29.8%** | +6.8% |
+
+lb2w240 large-T (one process, `/data/ljy/ws/w2b/big/`): K=1 T=1024 8 264 ms (dev ≈ 2 935 ms, small-batch doc
+baseline → +182%), K=4 T=32/64/1024 = 148.4 / 174.6 / 155.3 tok/s (dev ≈ 147.8 / 137.5 / 409). Bit-identical.
+
+op_body_bench, lb2 build, stage wall µs (all jobs of one stage; `/data/ljy/ws/w2/obb-c{120,240}-{1,2}.log`) —
+the production staged tile at each worker count:
+
+| stage | 120 CTAs, 48-col tiles (107 jobs) | 240 CTAs, 24-col tiles (214 jobs) |
+|---|---:|---:|
+| down_accum T=1 / T=4 | 157 / 194 | 152 (−3%) / 198 (+2%) |
+| out_proj_accum T=1 / T=4 | 61 / 75 | 58 (−5%) / 78 (+4%) |
+| fa_out_proj_accum T=1 / T=4 | 60 / 75 | 57 / 77 |
+| gate_up / qkv thin 1×256 (68 / 56 jobs) | 297 / 147 | 297 / 147 (unchanged) |
+
+### W2 verdict — REFUTED for small batches
+
+- **P1 VERIFIED** (after the group-cap fix): 246 CTAs resident at 2 per SM, no hang, every output bit-identical
+  at T = 1 … 1024 and K=4.
+- **P2 REFUTED:** two 256-thread CTAs per SM do not stream the staged stages faster: two 24-column jobs per SM
+  take as long as one 48-column job (down −3% / +2%, out_proj −5% / +4%), far from the ≥ 1.3× predicted from
+  stream_probe's 16-warp rate. The staged body's per-job cost does not halve with half the columns (1×24
+  113 µs vs 1×48 156 µs at 240 CTAs), and its 64 consumer threads run only 24 active columns.
+- **P3 REFUTED (worse than predicted):** lb2w240 is **+10.9% slower than lb2w120 at T=1** and +0.9% at T=4;
+  +22.6% / +12.6% against production. No mechanism is claimed for the T=1 loss (candidates: daemon CTAs
+  0–5 now share SMs with worker CTAs; the staged 24-column tiling; per-SOP work that scales with the worker
+  count) — measuring it would be a new hypothesis.
+- **Unexpected, not in scope, mechanism NOT verified:** at T=16 / T=64 lb2w240 is 37.5% / 29.8% faster than
+  lb2w120 and within 3% of production despite the 128-register cap. Likely reading (hypothesis): the
+  cost-driven GEMM tiling, fed n_workers = 240 but the cap-255 cost table, picks smaller row tiles that fit one
+  240-job wave and so avoids the tiles that collapse at 128 registers (16-row thin +216%, gate_up micro ×6.8).
+  T=1024 still regresses +182%.
+- **Pre-stated stop rule applies:** 240 workers do not beat dev128 at T ≤ 4 (T=1 is worse), so the gain needed
+  to pay the +11% cap penalty does not exist for small batches. **W3 (512-thread worker CTA) is not opened:** its
+  premise was "only if W2 shows the gain", and W1 already shows its cost floor (≤ 128 registers for the whole
+  megakernel ⇒ the thin bodies and the gate_up micro path would need a redesign before any comparison).
+
+Nothing from W2 ships: the measurement macros (`TAPID_WORKERS_PER_DEVICE`, `TAPID_OMNI_MIN_BLOCKS_PER_SM`,
+`TAPID_LIST_GROUP_CAP`) default to the shipped values and are only a harness.
+
 ## 进度记录
 
 | date | step | commit | evidence |
@@ -263,3 +325,5 @@ lb2w120 vs dev128 checks the launch bound adds nothing by itself;
 | 2026-09-30 | W1 step 2b dev-vs-split obb; **W1 verdict REFUTED**: thin register-chain bodies need > 128 regs (+11–53% at 1 row), staged fit (≤ +7%), gate_up micro ×6.8; split not neutral → reverted (`2f9898c`) | `2f9898c` + this commit | `/data/ljy/ws/w1b/summary.md` |
 | 2026-09-30 | W2 plan + measurement macros | `209c2d2` + this commit | — |
 | 2026-09-30 | W2 builds (need `--maxrregcount=128` too: nvlink rejects launch-bounds-only); W2 run started GPU 7 | this commit | `/data/ljy/ws/run_w2.sh`, `/data/ljy/ws/w2/` |
+| 2026-09-30 | W2 run 1: lb2w240 rejected (InvalidTileChoice: 239 groups × 68 > job cap); `TAPID_LIST_GROUP_CAP` override | `49b1bc2` | `/data/ljy/ws/w2/` |
+| 2026-09-30 | W2 run 2: all bit-identical; **W2 verdict REFUTED** (T=1 +10.9% vs lb2w120, staged stages not faster at 2 CTAs/SM; T=16/64 −37/−30% unexplained); W3 not opened | this commit | `/data/ljy/ws/w2b/summary.md`, `w2b/big/` |
