@@ -337,6 +337,35 @@ error is real but is not the main source of its propagated h1 error.
 The earlier layers that generated the incoming drift remain to be isolated;
 the full48/1024 golden gate is still failed.
 
+The same script and library then ran once more, in a new queued four-card
+session, for earlier full-attention layers **3, 23, and 27** (no layer-31
+rerun). All three full-prefix h1 tensors equaled their isolated-on-actual
+counterparts bitwise; the repeated isolated outputs were bit-identical;
+and every FP64 vector decomposition closed exactly. Exit 0. I independently
+audited all 18 raw F32 [1024,3072] tensors for hashes, shapes, finiteness,
+bitwise equality, and whole/row147/row890 RMS. The report is
+`fa-earlier-input-decomposition.json` (SHA-256
+`586cbd0ac580f0abccaf0f3ac243a555b895057d61ce931611ad323279202f0a`).
+Raw captures remain under
+`/data/ljy/issue188/primary-0927/fa-earlier-input-decomposition/`:
+layer-3 SHA-256 `f782a4525af6233e3bc8e467e9122880ae127cff52d06fbcdefb0fad8a642d10`,
+layer-23 `b3d298f235f77e9f7445246d76c001cf26934566fb185b8dad7f77386e4e2bc2`,
+layer-27 `e9078d9998829cf3be706ba9b4625d3c642a59ae27a76b53b4f0d77e2f6f1d61`.
+
+| FA layer | Incoming effect relRMS | Same-input local error relRMS | Full-prefix error relRMS | Incoming RMS gain through mixer |
+|---:|---:|---:|---:|---:|
+| 3 | 1.343e-6 | 0.423e-6 | 1.380e-6 | 1.35x |
+| 23 | 1.866e-6 | 0.527e-6 | 1.892e-6 | 1.13x |
+| 27 | 2.881e-6 | 0.673e-6 | 2.910e-6 | 1.17x |
+
+The incoming term projects onto 92.7%, 94.8%, and 96.3% of the respective
+observed error vectors at layers 3, 23, and 27. As at layer 31, these
+attention stages amplify a drift already present in their incoming residuals;
+their same-input local arithmetic differences are smaller. Layer 3's
+incoming residual follows only GDN/MoE layers 0–2, so the investigation can
+now move to the beginning of the stack without attributing the entire
+failure to a later attention or GDN stage.
+
 A follow-up isolated-mixer sweep completed with the same numerical library
 (`full48-isolated-mixer-0-34.json`, exit 0). It fed each layer 0–34 the exact
 HF incoming residual and compared that layer's mixer output separately.

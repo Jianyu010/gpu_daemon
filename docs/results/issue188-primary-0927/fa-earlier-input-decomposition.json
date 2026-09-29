@@ -1,0 +1,350 @@
+{
+  "schema": "ep188.full48.fa_input_decomposition.v1",
+  "layers": [
+    3,
+    23,
+    27
+  ],
+  "source_sha256": {
+    "script": "8e32c9777f67b9762cdbb7406b1f23270defde1ff452c82f91fdad03f5389d53",
+    "lib": "67c53ba259bee5306d2528d41803f37ea618c1577f210650ac2bb4d2be4655eb",
+    "reference_manifest": "8ed658f5e15e612ba8d35a2e53896e1278db260062d6c6cc5cad1fd250fb4e93",
+    "reference_artifact": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+    "checkpoint_index": "c77116075a29fc3472512618b981645c84752348c350e34a87ca87d7bf6d2ba7"
+  },
+  "cases": {
+    "3": {
+      "raw_capture_path": "/data/ljy/issue188/primary-0927/fa-earlier-input-decomposition/layer-3-inputs-and-outputs.safetensors",
+      "raw_capture_sha256": "f782a4525af6233e3bc8e467e9122880ae127cff52d06fbcdefb0fad8a642d10",
+      "same_session_isolated_actual_repeat_bit_identical": true,
+      "decomposition_identity_max_abs_fp64": 0.0,
+      "full_prefix_vs_isolated_actual_bit_identical": true,
+      "entering_residual_delta": {
+        "whole": {
+          "rms": 3.6989610648082594e-08,
+          "max_abs": 5.245208740234375e-06,
+          "rel_rms_to_hf_h1": 1.1306592229241698e-06,
+          "bit_zero": false
+        },
+        "rows": {
+          "147": {
+            "rms": 1.6399763561825898e-08,
+            "max_abs": 1.7881393432617188e-07,
+            "rel_rms_to_hf_h1": 1.0970120623007998e-06,
+            "bit_zero": false
+          },
+          "890": {
+            "rms": 6.522192183127126e-08,
+            "max_abs": 2.9802322387695312e-06,
+            "rel_rms_to_hf_h1": 1.6209998661461373e-06,
+            "bit_zero": false
+          }
+        }
+      },
+      "decomposition": {
+        "whole": {
+          "incoming_input_effect": {
+            "rms": 4.990841933045819e-08,
+            "max_abs": 6.198883056640625e-06,
+            "rel_rms_to_hf_h1": 1.3434981184755737e-06,
+            "bit_zero": false
+          },
+          "local_same_input_error": {
+            "rms": 1.5710229975554265e-08,
+            "max_abs": 1.6689300537109375e-06,
+            "rel_rms_to_hf_h1": 4.229078920176241e-07,
+            "bit_zero": false
+          },
+          "full_prefix_error": {
+            "rms": 5.128285565492953e-08,
+            "max_abs": 6.4373016357421875e-06,
+            "rel_rms_to_hf_h1": 1.3804969383272938e-06,
+            "bit_zero": false
+          },
+          "decomposition_closure": {
+            "rms": 0.0,
+            "max_abs": 0.0,
+            "rel_rms_to_hf_h1": 0.0,
+            "bit_zero": true
+          }
+        },
+        "rows": {
+          "147": {
+            "incoming_input_effect": {
+              "rms": 2.8267306745353067e-08,
+              "max_abs": 5.960464477539062e-07,
+              "rel_rms_to_hf_h1": 1.6022614364180251e-06,
+              "bit_zero": false
+            },
+            "local_same_input_error": {
+              "rms": 6.834659747552723e-09,
+              "max_abs": 5.21540641784668e-08,
+              "rel_rms_to_hf_h1": 3.874055580601973e-07,
+              "bit_zero": false
+            },
+            "full_prefix_error": {
+              "rms": 2.808115315886695e-08,
+              "max_abs": 5.960464477539062e-07,
+              "rel_rms_to_hf_h1": 1.5917097869253956e-06,
+              "bit_zero": false
+            },
+            "decomposition_closure": {
+              "rms": 0.0,
+              "max_abs": 0.0,
+              "rel_rms_to_hf_h1": 0.0,
+              "bit_zero": true
+            }
+          },
+          "890": {
+            "incoming_input_effect": {
+              "rms": 8.21837796805243e-08,
+              "max_abs": 3.814697265625e-06,
+              "rel_rms_to_hf_h1": 1.81112109019802e-06,
+              "bit_zero": false
+            },
+            "local_same_input_error": {
+              "rms": 2.1518940462437617e-08,
+              "max_abs": 9.5367431640625e-07,
+              "rel_rms_to_hf_h1": 4.7422261499457563e-07,
+              "bit_zero": false
+            },
+            "full_prefix_error": {
+              "rms": 6.861550295166896e-08,
+              "max_abs": 2.86102294921875e-06,
+              "rel_rms_to_hf_h1": 1.5121108446629592e-06,
+              "bit_zero": false
+            },
+            "decomposition_closure": {
+              "rms": 0.0,
+              "max_abs": 0.0,
+              "rel_rms_to_hf_h1": 0.0,
+              "bit_zero": true
+            }
+          }
+        }
+      }
+    },
+    "23": {
+      "raw_capture_path": "/data/ljy/issue188/primary-0927/fa-earlier-input-decomposition/layer-23-inputs-and-outputs.safetensors",
+      "raw_capture_sha256": "b3d298f235f77e9f7445246d76c001cf26934566fb185b8dad7f77386e4e2bc2",
+      "same_session_isolated_actual_repeat_bit_identical": true,
+      "decomposition_identity_max_abs_fp64": 0.0,
+      "full_prefix_vs_isolated_actual_bit_identical": true,
+      "entering_residual_delta": {
+        "whole": {
+          "rms": 1.2323533548017716e-07,
+          "max_abs": 6.67572021484375e-05,
+          "rel_rms_to_hf_h1": 1.6054328317523195e-06,
+          "bit_zero": false
+        },
+        "rows": {
+          "147": {
+            "rms": 9.259688980375651e-08,
+            "max_abs": 6.556510925292969e-07,
+            "rel_rms_to_hf_h1": 1.8606728267712916e-06,
+            "bit_zero": false
+          },
+          "890": {
+            "rms": 1.8353246111701219e-07,
+            "max_abs": 7.152557373046875e-06,
+            "rel_rms_to_hf_h1": 1.9794948075688133e-06,
+            "bit_zero": false
+          }
+        }
+      },
+      "decomposition": {
+        "whole": {
+          "incoming_input_effect": {
+            "rms": 1.3878800598863955e-07,
+            "max_abs": 6.67572021484375e-05,
+            "rel_rms_to_hf_h1": 1.8658727146828165e-06,
+            "bit_zero": false
+          },
+          "local_same_input_error": {
+            "rms": 3.917219242126863e-08,
+            "max_abs": 3.0994415283203125e-06,
+            "rel_rms_to_hf_h1": 5.266328634992633e-07,
+            "bit_zero": false
+          },
+          "full_prefix_error": {
+            "rms": 1.4070319272261746e-07,
+            "max_abs": 6.67572021484375e-05,
+            "rel_rms_to_hf_h1": 1.8916205784481077e-06,
+            "bit_zero": false
+          },
+          "decomposition_closure": {
+            "rms": 0.0,
+            "max_abs": 0.0,
+            "rel_rms_to_hf_h1": 0.0,
+            "bit_zero": true
+          }
+        },
+        "rows": {
+          "147": {
+            "incoming_input_effect": {
+              "rms": 1.1401716955060118e-07,
+              "max_abs": 9.5367431640625e-07,
+              "rel_rms_to_hf_h1": 2.322176163108668e-06,
+              "bit_zero": false
+            },
+            "local_same_input_error": {
+              "rms": 3.2712230318733035e-08,
+              "max_abs": 2.384185791015625e-07,
+              "rel_rms_to_hf_h1": 6.662466871234657e-07,
+              "bit_zero": false
+            },
+            "full_prefix_error": {
+              "rms": 1.1669423431835784e-07,
+              "max_abs": 1.1920928955078125e-06,
+              "rel_rms_to_hf_h1": 2.3766996705355352e-06,
+              "bit_zero": false
+            },
+            "decomposition_closure": {
+              "rms": 0.0,
+              "max_abs": 0.0,
+              "rel_rms_to_hf_h1": 0.0,
+              "bit_zero": true
+            }
+          },
+          "890": {
+            "incoming_input_effect": {
+              "rms": 1.4342352772658863e-07,
+              "max_abs": 9.5367431640625e-07,
+              "rel_rms_to_hf_h1": 1.6060835157338532e-06,
+              "bit_zero": false
+            },
+            "local_same_input_error": {
+              "rms": 6.59348902710647e-08,
+              "max_abs": 1.9073486328125e-06,
+              "rel_rms_to_hf_h1": 7.383512458147805e-07,
+              "bit_zero": false
+            },
+            "full_prefix_error": {
+              "rms": 1.5430403445045746e-07,
+              "max_abs": 9.5367431640625e-07,
+              "rel_rms_to_hf_h1": 1.7279254671140343e-06,
+              "bit_zero": false
+            },
+            "decomposition_closure": {
+              "rms": 0.0,
+              "max_abs": 0.0,
+              "rel_rms_to_hf_h1": 0.0,
+              "bit_zero": true
+            }
+          }
+        }
+      }
+    },
+    "27": {
+      "raw_capture_path": "/data/ljy/issue188/primary-0927/fa-earlier-input-decomposition/layer-27-inputs-and-outputs.safetensors",
+      "raw_capture_sha256": "e9078d9998829cf3be706ba9b4625d3c642a59ae27a76b53b4f0d77e2f6f1d61",
+      "same_session_isolated_actual_repeat_bit_identical": true,
+      "decomposition_identity_max_abs_fp64": 0.0,
+      "full_prefix_vs_isolated_actual_bit_identical": true,
+      "entering_residual_delta": {
+        "whole": {
+          "rms": 1.5764999121543505e-07,
+          "max_abs": 7.05718994140625e-05,
+          "rel_rms_to_hf_h1": 2.2933495844581936e-06,
+          "bit_zero": false
+        },
+        "rows": {
+          "147": {
+            "rms": 1.3437724936540278e-07,
+            "max_abs": 2.384185791015625e-06,
+            "rel_rms_to_hf_h1": 2.3192487818285973e-06,
+            "bit_zero": false
+          },
+          "890": {
+            "rms": 1.5360877924235233e-07,
+            "max_abs": 9.5367431640625e-07,
+            "rel_rms_to_hf_h1": 2.2778582720600602e-06,
+            "bit_zero": false
+          }
+        }
+      },
+      "decomposition": {
+        "whole": {
+          "incoming_input_effect": {
+            "rms": 1.8446140521254633e-07,
+            "max_abs": 7.05718994140625e-05,
+            "rel_rms_to_hf_h1": 2.8807663012504287e-06,
+            "bit_zero": false
+          },
+          "local_same_input_error": {
+            "rms": 4.3107145853448984e-08,
+            "max_abs": 2.86102294921875e-06,
+            "rel_rms_to_hf_h1": 6.732119002054346e-07,
+            "bit_zero": false
+          },
+          "full_prefix_error": {
+            "rms": 1.863517100644765e-07,
+            "max_abs": 7.05718994140625e-05,
+            "rel_rms_to_hf_h1": 2.9102875255426104e-06,
+            "bit_zero": false
+          },
+          "decomposition_closure": {
+            "rms": 0.0,
+            "max_abs": 0.0,
+            "rel_rms_to_hf_h1": 0.0,
+            "bit_zero": true
+          }
+        },
+        "rows": {
+          "147": {
+            "incoming_input_effect": {
+              "rms": 1.415537387034401e-07,
+              "max_abs": 1.9073486328125e-06,
+              "rel_rms_to_hf_h1": 2.8471844850364016e-06,
+              "bit_zero": false
+            },
+            "local_same_input_error": {
+              "rms": 4.160940160630462e-08,
+              "max_abs": 1.3113021850585938e-06,
+              "rel_rms_to_hf_h1": 8.369234452600165e-07,
+              "bit_zero": false
+            },
+            "full_prefix_error": {
+              "rms": 1.5057975545544514e-07,
+              "max_abs": 3.2186508178710938e-06,
+              "rel_rms_to_hf_h1": 3.0287320378836425e-06,
+              "bit_zero": false
+            },
+            "decomposition_closure": {
+              "rms": 0.0,
+              "max_abs": 0.0,
+              "rel_rms_to_hf_h1": 0.0,
+              "bit_zero": true
+            }
+          },
+          "890": {
+            "incoming_input_effect": {
+              "rms": 1.7789717606074203e-07,
+              "max_abs": 2.384185791015625e-06,
+              "rel_rms_to_hf_h1": 2.4512083427842834e-06,
+              "bit_zero": false
+            },
+            "local_same_input_error": {
+              "rms": 6.005496052206016e-08,
+              "max_abs": 3.427267074584961e-07,
+              "rel_rms_to_hf_h1": 8.27484862418454e-07,
+              "bit_zero": false
+            },
+            "full_prefix_error": {
+              "rms": 1.97364212352622e-07,
+              "max_abs": 2.1457672119140625e-06,
+              "rel_rms_to_hf_h1": 2.7194406038273006e-06,
+              "bit_zero": false
+            },
+            "decomposition_closure": {
+              "rms": 0.0,
+              "max_abs": 0.0,
+              "rel_rms_to_hf_h1": 0.0,
+              "bit_zero": true
+            }
+          }
+        }
+      }
+    }
+  }
+}
