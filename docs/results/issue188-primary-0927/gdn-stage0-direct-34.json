@@ -1,0 +1,31 @@
+{
+  "schema": "ep188.gdn.stage0_direct_norm.v1",
+  "layer": 34,
+  "rows": [
+    147,
+    890
+  ],
+  "reference_sha256": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+  "library_sha256": "01284f009f96c7358c608cdb1aea4cb9178a3610fa535531d52b1ab61af5a2af",
+  "hf_rmsnorm_replays_reference_bitwise": true,
+  "whole": {
+    "rms": 5.491710202691141e-08,
+    "max_abs": 1.52587890625e-05,
+    "rel_rms": 8.754208124150367e-08,
+    "bit_identical": false
+  },
+  "per_row": {
+    "147": {
+      "rms": 7.82780934981338e-08,
+      "max_abs": 9.5367431640625e-07,
+      "rel_rms": 1.0017118879179897e-07,
+      "bit_identical": false
+    },
+    "890": {
+      "rms": 5.2119826713723835e-08,
+      "max_abs": 9.5367431640625e-07,
+      "rel_rms": 9.34577547825341e-08,
+      "bit_identical": false
+    }
+  }
+}

@@ -497,6 +497,43 @@ differences exist before the stage-3 preparation as well. This still does
 not distinguish the initial normalization, input projection, and convolution
 arithmetic. No production correction is justified yet.
 
+Stage 1 was captured next with seven direct slices of the raw input
+projections, before convolution (`gdn-stage1-direct-on-stage2.patch`). The
+private `/data/ljy/worktrees/ep188-gdn-stage1-0929` build exited 0 and has
+library SHA-256
+`30f97d4bb250b7af9725ef1e3984bb3346c81bcf59abbab3694d7148fb5b7fad`.
+Its one-GPU `gpu run` exited 0 after all seven slices; HF chunk replay
+matched the saved mixer output bitwise (`gdn-stage1-direct-34.log`,
+`gdn-stage1-direct-34.json`). I checked all twelve raw F32 fields, their
+reported RMS values, and that stage-1 z/b/a passes through to the saved
+stage-2 outputs **bitwise**. Raw file:
+`/data/ljy/issue188/primary-0927/gdn-stage1-direct-34/gdn-stage1-direct-rows.safetensors`,
+SHA-256 `8da82a5446d55e255f8e641b23dd09f5a11615151ebebf84b3c3ac7ca535bf13`.
+On rows 147/890, TAPID versus HF RMS is raw q 3.745e-7/2.334e-7,
+k 3.551e-7/2.583e-7, v 3.593e-7/2.347e-7, z
+3.525e-7/2.605e-7, b 3.030e-6/5.364e-6, and a
+5.181e-6/9.863e-6. These pre-convolution differences do not prove a
+projection-kernel fault until the normalized input is compared.
+
+That stage-0 normalized-input comparison was run in a sixth, separate
+diagnostic-only library (`gdn-stage0-direct-on-stage1.patch`) at
+`/data/ljy/worktrees/ep188-gdn-stage0-0929`. Its force build exited 0;
+library SHA-256
+`01284f009f96c7358c608cdb1aea4cb9178a3610fa535531d52b1ab61af5a2af`.
+The queued one-GPU run exited 0. A standalone HF RMSNorm with the exact
+checkpoint centered BF16 weight widened to F32 reproduced the saved HF
+pre-projection tensor **bitwise**. TAPID stage 0 did **not** match it
+bitwise: whole-tensor relative RMS 8.7542e-8, absolute RMS 5.492e-8;
+row 147/890 absolute RMS 7.828e-8/5.212e-8
+(`gdn-stage0-direct-34.json`). I independently checked the two raw F32
+[2,3072] rows and confirmed their HF rows equal the reference bitwise.
+Raw file: `/data/ljy/issue188/primary-0927/gdn-stage0-direct-34/gdn-stage0-direct-rows.safetensors`,
+SHA-256 `79c50766fe7cc1c9fc99d98db3f4e5f84e30fa8afe03158ec3eb92df669d7608`.
+This is the **first observed divergent stage on exact HF layer-34 input**.
+It may account for some later projection differences, but the magnitude
+and cause have not yet been apportioned. No production fix or full48/1024
+acceptance claim follows from this boundary observation.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This
