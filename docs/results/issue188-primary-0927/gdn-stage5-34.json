@@ -1,0 +1,71 @@
+{
+  "schema": "ep188.gdn.stage5_identity_slice.v1",
+  "layer": 34,
+  "rows": [
+    147,
+    890
+  ],
+  "reference_sha256": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+  "library_sha256": "16ad2fd96ce4470dd2583b9d644dbe04fb1294231a4f57c0a6709848a264e023",
+  "hf_chunk_mixer_replays_reference_bitwise": true,
+  "method": "three BF16 identity-slice GdnOut weights; TAPID output minus exact input residual",
+  "rounding_floor_estimate": "FP32 residual-add ULP measured on input residual columns; not an exact error bound",
+  "per_row": {
+    "147": {
+      "tapid_paired_vs_hf_chunk_paired": {
+        "rms": 2.0352987457997527e-08,
+        "max_abs": 2.980232238769531e-07,
+        "rel_rms": 1.9366598067644794e-07
+      },
+      "tapid_paired_vs_hf_recurrent_paired": {
+        "rms": 1.7341124635921244e-08,
+        "max_abs": 2.980232238769531e-07,
+        "rel_rms": 1.6500702446633253e-07
+      },
+      "tapid_reconstructed_vs_hf_chunk": {
+        "rms": 2.0218212091697515e-08,
+        "max_abs": 2.980232238769531e-07,
+        "rel_rms": 8.211480151898228e-07
+      },
+      "tapid_reconstructed_vs_hf_recurrent": {
+        "rms": 1.720443125558811e-08,
+        "max_abs": 2.980232238769531e-07,
+        "rel_rms": 6.987454397388953e-07
+      },
+      "hf_recurrent_vs_chunk": {
+        "rms": 1.127422819194319e-08,
+        "max_abs": 1.9371509552001953e-07,
+        "rel_rms": 4.5789459822775126e-07
+      },
+      "residual_add_ulp_rms": 8.56558254749607e-09
+    },
+    "890": {
+      "tapid_paired_vs_hf_chunk_paired": {
+        "rms": 2.530680406778939e-08,
+        "max_abs": 4.76837158203125e-07,
+        "rel_rms": 2.7082283446736297e-07
+      },
+      "tapid_paired_vs_hf_recurrent_paired": {
+        "rms": 8.896428449396493e-09,
+        "max_abs": 2.5331974029541016e-07,
+        "rel_rms": 9.52058574018343e-08
+      },
+      "tapid_reconstructed_vs_hf_chunk": {
+        "rms": 2.5186909911389005e-08,
+        "max_abs": 4.6938657760620117e-07,
+        "rel_rms": 2.4339933571655296e-06
+      },
+      "tapid_reconstructed_vs_hf_recurrent": {
+        "rms": 9.016188219768091e-09,
+        "max_abs": 2.5331974029541016e-07,
+        "rel_rms": 8.712987499367223e-07
+      },
+      "hf_recurrent_vs_chunk": {
+        "rms": 2.4846257686999107e-08,
+        "max_abs": 5.289912223815918e-07,
+        "rel_rms": 2.401073667763943e-06
+      },
+      "residual_add_ulp_rms": 6.7380552346253874e-09
+    }
+  }
+}

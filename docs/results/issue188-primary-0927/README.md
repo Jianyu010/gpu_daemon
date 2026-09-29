@@ -341,6 +341,36 @@ TAPID pre-projection tensor. CPU FMA behavior may differ from GPU FTZ handling,
 and the remaining row-147 error is material. Neither a root cause for all
 local error nor a full-stack numerical fix is established.
 
+The next queued one-GPU diagnostic captured that missing boundary at layer 34
+(`gdn-stage5-34.json`, exit 0). Three diagnostic mixer slots 34–36 reuse the
+**same checkpoint layer-34 norm, input projections, convolution, recurrence,
+and gate-norm weights**; only their BF16 output-projection weights differ.
+Those weights are identity slices covering stage-5 columns [0,3072),
+[3072,6144), and [6144,8192), respectively. The script's CPU preflight
+checked every selected column and the run fetched all 1024 rows from each
+slot. HF's chunk mixer replay matched the saved reference bitwise. The
+captured TAPID residual-added stage-5 vector differs from HF recurrent by
+RMS 1.7341e-8 at row 147 and 8.8964e-9 at row 890; HF recurrent differs
+from HF chunk by 1.1274e-8 and 2.4846e-8 on those rows, respectively.
+I loaded the raw safetensors with GPUs hidden, checked all six tensors are
+finite F32 [2,8192], and independently recomputed all four paired RMS
+values. Raw capture: `/data/ljy/issue188/primary-0927/gdn-stage5-34/gdn-stage5-rows.safetensors`,
+SHA-256 `f66af37f812836e219607783ad5fe879518d5241b816b65119306cd32b8eb8e9`.
+Probe source SHA-256 `70f8c323cb2837ddd48e342d7ecca508ce778098174e74fdc52d74048e965bee`;
+the library is the force-built 8192-slot version `16ad2fd9…`.
+
+A separate **CPU-only** replay projected the captured stage-5 rows through
+the exact BF16 checkpoint output weights widened to F32 with the same
+ascending-K FP32 FMA helper (`gdn-stage5-replay-34.json`). It predicted the
+isolated TAPID mixer output within 23.2% of the actual error RMS on row 147
+and 9.45% on row 890. The corresponding predicted-versus-actual error-vector
+cosines are 0.974 and 0.996. This supports a substantial difference before
+the final output projection. It does **not** isolate which earlier GDN stage
+caused it: the TAPID stage-5 input was reconstructed by subtracting the
+residual from an already rounded F32 sum, so lost low bits can affect the
+8192-term replay. The measured residual ULP is only a scale estimate, not
+an error bound. No production numerical fix follows from this capture alone.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This

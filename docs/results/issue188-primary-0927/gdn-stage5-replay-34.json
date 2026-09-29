@@ -1,0 +1,65 @@
+{
+  "schema": "ep188.gdn.stage5_projection_replay.v1",
+  "stage5_sha256": "f66af37f812836e219607783ad5fe879518d5241b816b65119306cd32b8eb8e9",
+  "tapid_capture_sha256": "cacd053a3e33d3e2e111ae0051c5d29a403ad87753dcf34c382033d0845aaae1",
+  "reference_sha256": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+  "serial_source_sha256": "4873cb258f393d2ae6419a1dd6d136aeb9b2635806f1fe5230c08962f4c82bff",
+  "rows": {
+    "147": {
+      "tapid_serial_vs_actual": {
+        "first_rms": 0.10498853921537382,
+        "second_rms": 0.10498853660653516,
+        "difference_rms": 1.534362060174341e-08,
+        "cosine": 0.9999999999999891
+      },
+      "tapid_serial_error_vs_actual_error": {
+        "first_rms": 6.719479982030571e-08,
+        "second_rms": 6.623357105816168e-08,
+        "difference_rms": 1.534362060174341e-08,
+        "cosine": 0.9736546437138921
+      },
+      "stage5_input_effect_vs_leftover": {
+        "first_rms": 3.8317250589373504e-08,
+        "second_rms": 3.794898864226485e-08,
+        "difference_rms": 1.534362060174341e-08,
+        "cosine": 0.9190939655191465
+      },
+      "hf_chunk_serial_vs_golden": {
+        "first_rms": 0.10498853613111239,
+        "second_rms": 0.10498852163103847,
+        "difference_rms": 6.003382196170774e-08,
+        "cosine": 0.9999999999998449
+      },
+      "actual_error_rms": 6.623357105816168e-08,
+      "remaining_after_stage5_replay_over_actual_error_rms": 0.23165926820206806
+    },
+    "890": {
+      "tapid_serial_vs_actual": {
+        "first_rms": 0.06721510381169327,
+        "second_rms": 0.06721510377755374,
+        "difference_rms": 7.228179850963219e-09,
+        "cosine": 0.9999999999999938
+      },
+      "tapid_serial_error_vs_actual_error": {
+        "first_rms": 7.655115441157677e-08,
+        "second_rms": 7.649259538485413e-08,
+        "difference_rms": 7.228179850963219e-09,
+        "cosine": 0.9955390407304436
+      },
+      "stage5_input_effect_vs_leftover": {
+        "first_rms": 1.7761621088214533e-08,
+        "second_rms": 1.70847951690579e-08,
+        "difference_rms": 7.228179850963219e-09,
+        "cosine": 0.9146682051114298
+      },
+      "hf_chunk_serial_vs_golden": {
+        "first_rms": 0.06721511746367423,
+        "second_rms": 0.06721514488397913,
+        "difference_rms": 4.967398211179661e-08,
+        "cosine": 0.9999999999998085
+      },
+      "actual_error_rms": 7.649259538485413e-08,
+      "remaining_after_stage5_replay_over_actual_error_rms": 0.09449515753252152
+    }
+  }
+}
