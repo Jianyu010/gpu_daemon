@@ -1,0 +1,21 @@
+{
+  "cpu_preflight": "passed",
+  "source_hashes": {
+    "lib": "67c53ba259bee5306d2528d41803f37ea618c1577f210650ac2bb4d2be4655eb",
+    "loader_source": "82cd2aaf80c3cfae5ad2cefd645eb372aa39a454452a9d779f8889a07c3d53a6",
+    "router_source": "07b912a5c2c5470f4df9465b3f5d8b2f36e69c30120b6d7b26b91d46ce4f1829",
+    "manifest": "8ed658f5e15e612ba8d35a2e53896e1278db260062d6c6cc5cad1fd250fb4e93",
+    "fa31_capture": "245d191f99d5e864a7d8ead96334c9b61d7570cc678cfb377fe3733817d550dc",
+    "fa31_report": "a6b1c1e9948db18a30f9f7f3ff34f6246773f6e9b92f6a9b4e3ef21c09b455a3",
+    "baseline_router": "bceedd7b5d30ce4e1b907942630a9eacc8dc4dd5cd9e7c8fc930775fb0a6c7ce",
+    "baseline_report": "40b38c868951aee3f688978c1e94fb8e19c9a7d1b35af59ab12a67dcb7efd983",
+    "checkpoint_index": "c77116075a29fc3472512618b981645c84752348c350e34a87ca87d7bf6d2ba7",
+    "reference": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+    "router_weight_tensor": "dfcbb5414b3b901aec3364bd51bd6ca71098bc87fe7fcc2c1e34e0c8b19afab2"
+  },
+  "baseline_route_mismatch_rows": [
+    147,
+    890
+  ],
+  "cpu_baseline_recomputed_ids_match_all_1024": true
+}

@@ -480,6 +480,46 @@ not be promoted into the production PR. Full report:
 full log: `block128-full48-afd1a3f.log` (SHA-256
 `5162b16c809dbf279e3ee4239de952e7e2760eb812b37914825437c42291d91a`).
 
+To separate accumulated input drift from the layer31–34 suffix, I personally
+queued a four-card, one-session counterfactual with the **accepted serial
+library**, not the block128 experiment. Arm A replayed layers31–34 from the
+saved actual residual entering FA31; arm B used the exact HF residual at that
+same boundary; arm C ran isolated layer34 from the exact HF layer33 residual.
+Each arm ran twice. A's entire 1024×6174 router carrier and IDs matched the
+saved full-prefix layer34 capture bitwise, and both repeats of every arm were
+bitwise equal. The raw 26-field safetensors file at
+`/data/ljy/issue188/primary-0927/suffix-splice-31-34/suffix-splice-31-34.safetensors`
+has SHA-256 `6bfa642a5ea199bb3cdf07504ba5e999bc89a55fb1958f6c00692aca44682554`;
+I independently checked its hash, shapes, finiteness, encoded device IDs,
+repeat equality, A-versus-baseline equality, and reported gaps. GPU exit 0.
+
+| Input to suffix | Layer34 route-membership mismatches vs HF | Whole layer34 mixer h1 relRMS | Recomputed gap 21−249 at row147 | Recomputed gap 231−205 at row890 |
+|---|---|---:|---:|---:|
+| A: actual residual entering FA31 | 147, 890 | `7.954e-6` | `−1.564e-6` | `−7.385e-6` |
+| B: exact HF residual entering FA31 | none | `1.941e-6` | `+0.280e-6` | `+15.303e-6` |
+| C: exact HF residual entering GDN34 | none | `0.920e-6` | `+4.293e-6` | `+18.038e-6` |
+| HF reference | none | 0 | `+4.292e-6` | `+17.166e-6` |
+
+Replacing the incoming residual at FA31 is sufficient to restore all 1024
+layer34 expert sets in this controlled suffix run, so the observed route flips
+require pre31 input drift in this context. The suffix's own arithmetic still
+erodes the row147 gap from about `+4.293e-6` with exact HF layer34 input to
+only `+0.280e-6` when starting from exact HF layer31 input. Thus the flip is
+sensitive to both accumulated input and local suffix error; this replay does
+not identify the first upstream numerical source or establish a production
+fix. The gaps in the table are **CPU-recomputed** FP64 checkpoint-weight dots
+from each captured device-normalized carrier, not raw device logits. Their
+rounded FP32 top-8 IDs match the captured device IDs on all 1024 rows in
+each arm. Script:
+`tests/st/real_weights/qwen35_122b_suffix_splice_31_34.py` (SHA-256
+`d287f05479551a0b793137b8c1ce03ad4b95484539898cc1de529f41e8cf3de9`);
+CPU preflight: `suffix-splice-31-34-cpu-preflight.log` (SHA-256
+`623c9c2facc3fbb068b0136b74a5ade2efef37e2d5cc8252816499078a5971ca`);
+report: `suffix-splice-31-34.json` (SHA-256
+`0f6b52ac2e1ddfcb6719237a20db0e3cc7d86dd2f5dfeeeed2fd124d0e7beaa4`);
+GPU log: `suffix-splice-31-34.log` (SHA-256
+`d48859e585ce2397d6eb299f15dfe3d212a68dc65e9f56ac75c2b517adbafdb1`).
+
 A follow-up isolated-mixer sweep completed with the same numerical library
 (`full48-isolated-mixer-0-34.json`, exit 0). It fed each layer 0–34 the exact
 HF incoming residual and compared that layer's mixer output separately.
