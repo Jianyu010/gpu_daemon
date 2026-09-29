@@ -88,6 +88,27 @@ Readings (facts, not verdicts):
   62 → 86): `--maxrregcount` also changes the heuristics below the cap. Harmless for residency, but it means the
   cap-128 build is not "dev with fewer registers" for those functions either.
 
+### Step 1 — split micro path out of line (`3eb0271`), per-function table (MEASURED, `/data/ljy/ws/step1-regs.md`)
+
+Commit `3eb0271`: the 128×128 micro-tile path of down_accum, gdn/fa out_proj accum (new `*MicroTile`),
+qkv / gdn_input (`GemmMicroTile`) and gate_up (`GateUpSwiGLUMicroTileStridedT`) is `__noinline__`; the
+thin + staged dispatch stays in the registered body. Builds `/data/ljy/worktrees/ws-split/build-c{255,128,64}`.
+
+| function | cap 255 REG / spill B | cap 128 | cap 64 |
+|---|---:|---:|---:|
+| `GateUpSwiGLUBody` (now thin + staged only) | 254 / 220 | 128 / **936** (was 22 544) | 64 / 10 212 |
+| `GateUpSwiGLUMicroTileStridedT<…>` (8 dtype instantiations) | 254–255 / 464–544 | 128 / **4 868–5 824** each | 64 / ~9 200 |
+| `QkvProjBody` / `GdnInputProjBody` (thin + staged) | 254 / 172 · 164 | 128 / 644 · 556 | 64 / 3 728 · 2 916 |
+| `DownAccumBody` / `GdnOutProjAccumBody` / `FaOutProjAccumBody` (thin + staged) | 254 / 96–108 | 128 / 526–598 | 64 / ~2 900 |
+| `*MicroTile` / `GemmMicroTile` | 254 / 176–204 | 128 / 600–784 | 64 / ~12 900 |
+| `PersistentCore`, `JobIssuer`, `FullAttnPrefillBody` | unchanged from Step 0 | | |
+
+**P1 (decode bodies ≤ 128 regs at cap 255) — REFUTED as stated:** without the micro path the thin/staged bodies
+still take 254 registers when allowed (the thin `U=64` unroll and the staged consumer use what they are given).
+But at cap 128 they spill only 0.5–0.9 KB each — the ~20 KB gate_up spill of Step 0 was the micro path
+(~5 KB per dtype instantiation, all inlined into one function). Whether 0.5–0.9 KB of spill costs time on the
+decode path is what Step 2 measures (E2E + op_body_bench at the production thin/staged shapes and 128×128).
+
 ## 进度记录
 
 | date | step | commit | evidence |
@@ -95,3 +116,4 @@ Readings (facts, not verdicts):
 | 2026-09-29 | branch `claude/worker-size` from dev `24f1ffc`; `reg_usage.py` | `reg_usage.py` commit | — |
 | 2026-09-29 | W1 plan; Step-0 builds (caps 255/128/64, ptxas -v) running on gpu_node | this commit | `/data/ljy/ws/build0-*.log` |
 | 2026-09-29 | W1 Step 0: per-function regs/spills at caps 255/128/64 (only gate_up spills heavily at 128: ~20 KB) | this commit | `/data/ljy/ws/step0-regs.md`, `build0-c*.log` |
+| 2026-09-29 | W1 Step 1: micro path `__noinline__` (`3eb0271`); per-function table: P1 refuted as stated, gate_up spill 22.5 KB → 0.9 KB at cap 128; Step 2 A/B running (GPU 2) | `3eb0271` + this commit | `/data/ljy/ws/step1-regs.md`, `/data/ljy/ws/run_w1.sh` |
