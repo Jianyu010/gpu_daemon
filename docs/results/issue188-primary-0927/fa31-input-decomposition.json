@@ -1,0 +1,126 @@
+{
+  "schema": "ep188.full48.fa_input_decomposition.v1",
+  "layers": [
+    31
+  ],
+  "source_sha256": {
+    "script": "8e32c9777f67b9762cdbb7406b1f23270defde1ff452c82f91fdad03f5389d53",
+    "lib": "67c53ba259bee5306d2528d41803f37ea618c1577f210650ac2bb4d2be4655eb",
+    "reference_manifest": "8ed658f5e15e612ba8d35a2e53896e1278db260062d6c6cc5cad1fd250fb4e93",
+    "reference_artifact": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+    "checkpoint_index": "c77116075a29fc3472512618b981645c84752348c350e34a87ca87d7bf6d2ba7"
+  },
+  "cases": {
+    "31": {
+      "raw_capture_path": "/data/ljy/issue188/primary-0927/fa31-input-decomposition/layer-31-inputs-and-outputs.safetensors",
+      "raw_capture_sha256": "245d191f99d5e864a7d8ead96334c9b61d7570cc678cfb377fe3733817d550dc",
+      "same_session_isolated_actual_repeat_bit_identical": true,
+      "decomposition_identity_max_abs_fp64": 0.0,
+      "full_prefix_vs_isolated_actual_bit_identical": true,
+      "entering_residual_delta": {
+        "whole": {
+          "rms": 3.361759059079674e-07,
+          "max_abs": 6.67572021484375e-05,
+          "rel_rms_to_hf_h1": 4.378823404413971e-06,
+          "bit_zero": false
+        },
+        "rows": {
+          "147": {
+            "rms": 1.7505702312925975e-07,
+            "max_abs": 1.1920928955078125e-06,
+            "rel_rms_to_hf_h1": 2.7524580555402337e-06,
+            "bit_zero": false
+          },
+          "890": {
+            "rms": 3.226082543924854e-07,
+            "max_abs": 1.8998980522155762e-06,
+            "rel_rms_to_hf_h1": 4.788681497552618e-06,
+            "bit_zero": false
+          }
+        }
+      },
+      "decomposition": {
+        "whole": {
+          "incoming_input_effect": {
+            "rms": 4.028312114090424e-07,
+            "max_abs": 6.67572021484375e-05,
+            "rel_rms_to_hf_h1": 5.699102156065966e-06,
+            "bit_zero": false
+          },
+          "local_same_input_error": {
+            "rms": 6.481356796152814e-08,
+            "max_abs": 6.9141387939453125e-06,
+            "rel_rms_to_hf_h1": 9.169576101609429e-07,
+            "bit_zero": false
+          },
+          "full_prefix_error": {
+            "rms": 4.0445474197177395e-07,
+            "max_abs": 6.67572021484375e-05,
+            "rel_rms_to_hf_h1": 5.722071246514886e-06,
+            "bit_zero": false
+          },
+          "decomposition_closure": {
+            "rms": 0.0,
+            "max_abs": 0.0,
+            "rel_rms_to_hf_h1": 0.0,
+            "bit_zero": true
+          }
+        },
+        "rows": {
+          "147": {
+            "incoming_input_effect": {
+              "rms": 2.1813456695831624e-07,
+              "max_abs": 2.384185791015625e-06,
+              "rel_rms_to_hf_h1": 3.525059549219185e-06,
+              "bit_zero": false
+            },
+            "local_same_input_error": {
+              "rms": 5.806960628014652e-08,
+              "max_abs": 4.76837158203125e-07,
+              "rel_rms_to_hf_h1": 9.384061544741104e-07,
+              "bit_zero": false
+            },
+            "full_prefix_error": {
+              "rms": 2.1609715285835622e-07,
+              "max_abs": 1.9073486328125e-06,
+              "rel_rms_to_hf_h1": 3.492134891156393e-06,
+              "bit_zero": false
+            },
+            "decomposition_closure": {
+              "rms": 0.0,
+              "max_abs": 0.0,
+              "rel_rms_to_hf_h1": 0.0,
+              "bit_zero": true
+            }
+          },
+          "890": {
+            "incoming_input_effect": {
+              "rms": 3.997737925224148e-07,
+              "max_abs": 3.814697265625e-06,
+              "rel_rms_to_hf_h1": 5.9169697752746695e-06,
+              "bit_zero": false
+            },
+            "local_same_input_error": {
+              "rms": 4.600739014851405e-08,
+              "max_abs": 4.76837158203125e-07,
+              "rel_rms_to_hf_h1": 6.809459300230742e-07,
+              "bit_zero": false
+            },
+            "full_prefix_error": {
+              "rms": 4.0639688412752193e-07,
+              "max_abs": 4.291534423828125e-06,
+              "rel_rms_to_hf_h1": 6.014996793501726e-06,
+              "bit_zero": false
+            },
+            "decomposition_closure": {
+              "rms": 0.0,
+              "max_abs": 0.0,
+              "rel_rms_to_hf_h1": 0.0,
+              "bit_zero": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

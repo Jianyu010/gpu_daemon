@@ -303,6 +303,40 @@ layer 3 rises from 1.04e-6 to 1.38e-6, layer 23 from 1.59e-6 to
 not isolated local error increments: they do not establish whether those
 full-attention operators introduce new error or amplify incoming drift.
 
+I resolved that ambiguity at layer 31 with a new queued four-card, one-session
+EP4 diagnostic, using the same full48 library (SHA-256
+`67c53ba259bee5306d2528d41803f37ea618c1577f210650ac2bb4d2be4655eb`).
+It fetched the **actual** residual after layer-30 MoE, the full-prefix
+layer-31 mixer h1, and isolated layer-31 FA h1 on both that actual residual
+and the exact HF residual. The isolated-on-actual output matched the
+full-prefix output **bitwise**, a same-session repeat matched bitwise, and
+the FP64 vector identity closed with zero residual. The queued job exited 0.
+Script: `tests/st/real_weights/qwen35_122b_fa_input_decomposition.py`
+(SHA-256 `8e32c9777f67b9762cdbb7406b1f23270defde1ff452c82f91fdad03f5389d53`);
+report: `fa31-input-decomposition.json` (SHA-256
+`a6b1c1e9948db18a30f9f7f3ff34f6246773f6e9b92f6a9b4e3ef21c09b455a3`).
+The six raw F32 [1024,3072] tensors remain at
+`/data/ljy/issue188/primary-0927/fa31-input-decomposition/layer-31-inputs-and-outputs.safetensors`
+(SHA-256 `245d191f99d5e864a7d8ead96334c9b61d7570cc678cfb377fe3733817d550dc`).
+I independently checked the raw file hash, shapes, finiteness, bitwise equality,
+and every whole/row147/row890 RMS against the report.
+
+The exact decomposition is
+`TAPID_FA(actual_input) - HF_FA(HF_input)` =
+`[TAPID_FA(actual_input) - TAPID_FA(HF_input)]` +
+`[TAPID_FA(HF_input) - HF_FA(HF_input)]`.
+Whole-matrix relative RMS of the incoming-input effect is **5.699e-6**;
+same-input local FA error is **0.917e-6**; observed full-prefix error is
+**5.722e-6**. The incoming term projects onto 98.3% of the observed error
+vector and increases the entering residual's absolute error RMS by 1.20x
+through this mixer. Row147 incoming/local/full absolute RMS is
+2.181e-7/5.807e-8/2.161e-7; row890 is
+3.998e-7/4.601e-8/4.064e-7. Thus layer 31 primarily propagates and
+amplifies existing input drift in this measured run. Its local arithmetic
+error is real but is not the main source of its propagated h1 error.
+The earlier layers that generated the incoming drift remain to be isolated;
+the full48/1024 golden gate is still failed.
+
 A follow-up isolated-mixer sweep completed with the same numerical library
 (`full48-isolated-mixer-0-34.json`, exit 0). It fed each layer 0–34 the exact
 HF incoming residual and compared that layer's mixer output separately.
