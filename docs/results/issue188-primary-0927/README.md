@@ -534,6 +534,30 @@ It may account for some later projection differences, but the magnitude
 and cause have not yet been apportioned. No production fix or full48/1024
 acceptance claim follows from this boundary observation.
 
+A controlled projection-input sensitivity run then held the installed HF
+`F.linear` path, exact checkpoint BF16 weights widened to FP32, and full
+1024-row input shape fixed. It replaced only rows 147/890 of the HF stage-0
+input with the captured TAPID stage-0 rows. The baseline replay matched every
+saved HF stage-1 q/k/v/z/b/a projection **bitwise**. The one-GPU job was queued
+through `gpu run` and exited 0; its report is
+`gdn-projection-input-sensitivity-34.json` (SHA-256
+`4c716632e255bf6970294ae895f74cb5d4dbd92d90b519bc999b52721229bef6`).
+The script is `tests/st/real_weights/qwen35_122b_gdn_projection_input_sensitivity.py`
+(SHA-256 `f0b8c8db2aca38cb0e5f7e1bbce04b0e1cfaa71650f3816fc41cc31455577d92`);
+source capture hashes are embedded in the report and match the stage-0/1 raw
+files above.
+
+For q/k/v/z, changing only that normalized input reproduced the *entire*
+observed TAPID-versus-HF stage-1 difference exactly at both rows: the
+remaining error was zero. For b/a, the same input change explains little.
+Across the two rows, b observed/input-effect/remaining RMS is
+4.356e-6/3.073e-7/4.369e-6, and a is
+7.878e-6/6.206e-7/7.961e-6. This confines the additional b/a discrepancy
+to their projection path, including possible accumulation order or packed
+weight indexing; it does **not** yet distinguish those causes. The reported
+differences are on isolated exact HF layer-34 input and do not quantify the
+share of full48 carrier drift or prove a full48/1024 fix.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This
