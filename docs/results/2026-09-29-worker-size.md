@@ -229,7 +229,13 @@ clearly more than the +11% cap penalty at T ≤ 4, the whole line stops there.
 | lb2w120 | `-DTAPID_OMNI_MIN_BLOCKS_PER_SM=2` | 120 | 1 in practice (126 CTAs ≤ 132 SMs) | 128 via launch bounds |
 | lb2w240 | + `-DTAPID_WORKERS_PER_DEVICE=240` | 240 | 2 | 128 via launch bounds |
 
-lb2w120 vs dev128 checks that the launch-bounds cap and `--maxrregcount` cap are the same code quality;
+Build fact (VERIFIED, `/data/ljy/ws/build2-lb2w120.log`, first attempt): `__launch_bounds__(256, 2)` on
+`omni_entry` alone does NOT cap the bodies — under `-rdc` each TU is register-allocated independently and nvlink
+refuses the link ("entry function 'omni_entry' with max regcount of 128 calls function 'PersistentCore' with
+regcount of 205", same for `RunGateUpForActivations` at 255). Any 2-CTA/SM build therefore needs
+`--maxrregcount=128` on every TU; the lb2 builds are `nvcc --maxrregcount=128 -DTAPID_OMNI_MIN_BLOCKS_PER_SM=2
+[...]`, i.e. dev128 code + the launch bound (omni_entry REG 128, SHARED 29 184).
+lb2w120 vs dev128 checks the launch bound adds nothing by itself;
 **lb2w240 vs lb2w120 is the worker-count effect at equal code**; lb2w240 vs dev255 is the net answer.
 
 ### Predictions (stated before measuring)
@@ -256,3 +262,4 @@ lb2w120 vs dev128 checks that the launch-bounds cap and `--maxrregcount` cap are
 | 2026-09-30 | W1 Step 2 E2E+obb: all bit-identical; P2 refuted (split255 T=16 +53%, T=64 +21%), P3 refuted (split128 vs split255 T=1 +4%, T=4 +5%); step 2b (dev obb) queued | `sb_summary.py` commit | `/data/ljy/ws/w1/`, `/data/ljy/ws/run_w1b.sh` |
 | 2026-09-30 | W1 step 2b dev-vs-split obb; **W1 verdict REFUTED**: thin register-chain bodies need > 128 regs (+11–53% at 1 row), staged fit (≤ +7%), gate_up micro ×6.8; split not neutral → reverted (`2f9898c`) | `2f9898c` + this commit | `/data/ljy/ws/w1b/summary.md` |
 | 2026-09-30 | W2 plan + measurement macros | `209c2d2` + this commit | — |
+| 2026-09-30 | W2 builds (need `--maxrregcount=128` too: nvlink rejects launch-bounds-only); W2 run started GPU 7 | this commit | `/data/ljy/ws/run_w2.sh`, `/data/ljy/ws/w2/` |
