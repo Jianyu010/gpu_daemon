@@ -152,8 +152,9 @@ static constexpr uint32_t BK = EXPERT_FFN_BK;
 // path still needs the full amount. So this buys traffic, not occupancy, until the
 // launch stops having to cover FP32 too.
 // ---------------------------------------------------------------------------
+// Out of line: worker-size W1 (docs/results/2026-09-29-worker-size.md).
 template <typename TA, typename TG, typename TU, typename TC>
-__device__ void GateUpSwiGLUMicroTileStridedT(
+__device__ __noinline__ void GateUpSwiGLUMicroTileStridedT(
     const TA* X, const TG* Wg, const TU* Wu, TC* H,
     uint32_t row_beg, uint32_t row_end,
     uint32_t col_beg, uint32_t col_end,
