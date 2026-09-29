@@ -295,6 +295,13 @@ the beginning of the stack, not an earlier discrete routing mismatch. The
 near-tied layer-34 boundaries are where it first changes the selected set.
 The trace does not identify one erroneous upstream operation, so there is
 still no justified code correction for the full48/1024 gate.
+As a prioritization clue from the same saved trace, several of the largest
+adjacent-layer relative-RMS increases occur at full-attention layers:
+layer 3 rises from 1.04e-6 to 1.38e-6, layer 23 from 1.59e-6 to
+1.89e-6, layer 27 from 2.23e-6 to 2.91e-6, and layer 31 from
+4.16e-6 to 5.72e-6. These are comparisons of output-error magnitudes,
+not isolated local error increments: they do not establish whether those
+full-attention operators introduce new error or amplify incoming drift.
 
 A follow-up isolated-mixer sweep completed with the same numerical library
 (`full48-isolated-mixer-0-34.json`, exit 0). It fed each layer 0–34 the exact
