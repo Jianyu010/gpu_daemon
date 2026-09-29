@@ -68,6 +68,23 @@ __device__ bool GdnOutProjAccumMicroBody(tapid::TileCtx& ctx)
     const ThreadLayout& t = ctx.tl;
     const uint32_t tile_h = row_end - row_beg, tile_w = col_end - col_beg;
 
+    // Staged thin rows (thin_gemm.cuh ThinStagedGemm), bit-identical.
+    if (ctx.in_dtype == DType::F32 && w_out.dtype() == DType::BF16) {
+        const __nv_bfloat16* const w[1] = {w_out.raw_as<__nv_bfloat16>()};
+        const float* x = input.raw_as<float>();
+        if (tapid::ThinStagedEligible<1u>(x, ctx.in_stride, tile_h, w, N, col_beg, tile_w, K)) {
+            tapid::ThinStagedGemm<1u>(
+                x, ctx.in_stride, row_beg, tile_h, w, N, col_beg, tile_w, K, t.linear_id,
+                [&](uint32_t r, uint32_t c, const float* a) {
+                    const uint64_t gr = row_beg + r;
+                    const uint64_t gc = col_beg + c;
+                    output[gr * ctx.out_stride + gc] =
+                        a[0] + (add_res ? residual[gr * residual_stride + gc] : 0.f);
+                });
+            return true;
+        }
+    }
+
     // Thin rows (models/workerop/common/thin_gemm.cuh): each thread owns one output column and one
     // row chunk (ThinGemmSlotFor), input and weight streamed directly, residual
     // added at commit. Bit-identical to the staged micro-tile path below.
