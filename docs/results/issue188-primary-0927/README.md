@@ -580,6 +580,34 @@ The report records the input, checkpoint, script, and compiled-helper hashes.
 On `gpu_node` this ran with `CUDA_VISIBLE_DEVICES=""`; no GPU command was
 executed for the CPU replay.
 
+To measure downstream effect without conflating other stages, a separate
+queued one-GPU run replayed the complete 1024-token HF layer-34 mixer and
+router on the exact saved HF input. Forward hooks replaced only b/a projection
+outputs with captured TAPID values at row 147, row 890, or both. Its baseline
+matched the saved HF b/a, mixer output, router logits and IDs **bitwise**;
+a repeat matched bitwise, and every intervention preserved the unpatched
+prefix. The job exited 0. The script is
+`tests/st/real_weights/qwen35_122b_ba_downstream_intervention.py` (SHA-256
+`235de8bc1cd2337bdb6573c3b01c2d3db8d250dcdfa4d59706a6daee0376a403`),
+and the report is `gdn-ba-downstream-intervention-34.json` (SHA-256
+`85f132bce6e378c43c1409f45f55a58955d2a036ce3da8ceaa66e46c7a8da1d9`).
+Its source/reference hashes and exact control results are in the report.
+
+Changing row 147's b/a altered the mixer from row 147 through the end of
+the sequence (877 rows), confirming causal state propagation. At row 147 it
+changed the mixer by RMS 1.295e-8 and router logits by RMS 5.880e-7;
+the HF eighth/ninth logit gap for experts 21/249 remained 4.292e-6 after
+FP32 rounding. Changing row 890 alone altered 134 rows starting at 890;
+its local mixer/logit RMS changes were 4.675e-9/5.136e-7. All three
+interventions retained the HF selected expert IDs at rows 147 and 890.
+The row-147-only intervention changed row 890 as expected, so the report
+also records the two-row interaction. This isolates a measurable b/a
+arithmetic component on the exact HF carrier, but neither reproduces the
+isolated TAPID mixer mismatch nor changes the selected experts on the two
+inspected rows; it does not
+establish that a b/a projection change would repair the full48 actual
+carrier. The 1024-token golden gate remains failed.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This

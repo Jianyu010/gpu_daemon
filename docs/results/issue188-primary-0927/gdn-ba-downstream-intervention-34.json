@@ -1,0 +1,657 @@
+{
+  "schema": "ep188.layer34.ba_downstream_intervention.v1",
+  "rows": [
+    147,
+    890
+  ],
+  "scope": "HF full 1024-token causal mixer; replace only in_proj_b/a outputs",
+  "source_sha256": {
+    "script": "235de8bc1cd2337bdb6573c3b01c2d3db8d250dcdfa4d59706a6daee0376a403",
+    "reference": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+    "stage1_capture": "8da82a5446d55e255f8e641b23dd09f5a11615151ebebf84b3c3ac7ca535bf13",
+    "checkpoint_index": "c77116075a29fc3472512618b981645c84752348c350e34a87ca87d7bf6d2ba7",
+    "hf_modeling": "688d9a8f2830d6729cd2945563f38b710100c086565b97c27c94c96bd9716b9f",
+    "isolated_capture": "cacd053a3e33d3e2e111ae0051c5d29a403ad87753dcf34c382033d0845aaae1"
+  },
+  "exact_controls": {
+    "baseline_equals_saved_mixer": true,
+    "baseline_equals_saved_router_logits_and_ids": true,
+    "baseline_repeat_bit_identical": true,
+    "unpatched_prefix_bit_identical": true,
+    "baseline_ba_equals_saved_hf": true
+  },
+  "scenarios": {
+    "row147_only": {
+      "mixer_changed_rows_count": 877,
+      "mixer_first_changed_row": 147,
+      "mixer_last_changed_row": 1023,
+      "route_changed_rows": [],
+      "whole_matrix": {
+        "mix": {
+          "bit_identical": false,
+          "changed_elements": 2387589,
+          "rms": 5.060032348703772e-09,
+          "max_abs": 3.5762786865234375e-07
+        },
+        "h1": {
+          "bit_identical": false,
+          "changed_elements": 2003323,
+          "rms": 5.406338688643734e-09,
+          "max_abs": 4.76837158203125e-07
+        },
+        "logits": {
+          "bit_identical": false,
+          "changed_elements": 139203,
+          "rms": 5.722482742384042e-07,
+          "max_abs": 3.814697265625e-06
+        }
+      },
+      "causal_windows": {
+        "before_147": {
+          "mix": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          },
+          "h1": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          },
+          "logits": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          }
+        },
+        "147_to_889": {
+          "mix": {
+            "bit_identical": false,
+            "changed_elements": 2024053,
+            "rms": 5.5336147823167055e-09,
+            "max_abs": 3.5762786865234375e-07
+          },
+          "h1": {
+            "bit_identical": false,
+            "changed_elements": 1700822,
+            "rms": 5.899135059782824e-09,
+            "max_abs": 4.76837158203125e-07
+          },
+          "logits": {
+            "bit_identical": false,
+            "changed_elements": 118332,
+            "rms": 6.211811381649864e-07,
+            "max_abs": 3.814697265625e-06
+          }
+        },
+        "890_to_end": {
+          "mix": {
+            "bit_identical": false,
+            "changed_elements": 363536,
+            "rms": 5.08663632180057e-09,
+            "max_abs": 2.384185791015625e-07
+          },
+          "h1": {
+            "bit_identical": false,
+            "changed_elements": 302501,
+            "rms": 5.5137106513845235e-09,
+            "max_abs": 4.76837158203125e-07
+          },
+          "logits": {
+            "bit_identical": false,
+            "changed_elements": 20871,
+            "rms": 6.024135455505088e-07,
+            "max_abs": 3.814697265625e-06
+          }
+        }
+      },
+      "rows": {
+        "147": {
+          "mixer_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 2850,
+            "rms": 1.2946237284849135e-08,
+            "max_abs": 5.960464477539063e-08
+          },
+          "h1_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 2503,
+            "rms": 1.323213061280873e-08,
+            "max_abs": 5.960464477539063e-08
+          },
+          "router_logits_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 165,
+            "rms": 5.87982525138523e-07,
+            "max_abs": 1.9073486328125e-06
+          },
+          "hf_boundary_pair": [
+            21,
+            249
+          ],
+          "baseline_boundary_gap": 4.291534423828125e-06,
+          "scenario_boundary_gap": 4.291534423828125e-06,
+          "baseline_router_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            21
+          ],
+          "scenario_router_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            21
+          ],
+          "scenario_h1_vs_isolated_tapid": {
+            "bit_identical": false,
+            "changed_elements": 2911,
+            "rms": 6.602553404753876e-08,
+            "max_abs": 1.1920928955078125e-06
+          },
+          "baseline_h1_vs_isolated_tapid": {
+            "bit_identical": false,
+            "changed_elements": 2933,
+            "rms": 6.623357105816168e-08,
+            "max_abs": 1.1920928955078125e-06
+          }
+        },
+        "890": {
+          "mixer_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 2708,
+            "rms": 3.3924798728919685e-09,
+            "max_abs": 1.4901161193847656e-08
+          },
+          "h1_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 2134,
+            "rms": 3.6871730321095606e-09,
+            "max_abs": 2.9802322387695312e-08
+          },
+          "router_logits_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 150,
+            "rms": 5.238770196213408e-07,
+            "max_abs": 1.9073486328125e-06
+          },
+          "hf_boundary_pair": [
+            231,
+            205
+          ],
+          "baseline_boundary_gap": 1.71661376953125e-05,
+          "scenario_boundary_gap": 1.7642974853515625e-05,
+          "baseline_router_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            231
+          ],
+          "scenario_router_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            231
+          ],
+          "scenario_h1_vs_isolated_tapid": {
+            "bit_identical": false,
+            "changed_elements": 2961,
+            "rms": 7.654678085077004e-08,
+            "max_abs": 3.5762786865234375e-06
+          },
+          "baseline_h1_vs_isolated_tapid": {
+            "bit_identical": false,
+            "changed_elements": 2962,
+            "rms": 7.649259538485413e-08,
+            "max_abs": 3.5762786865234375e-06
+          }
+        }
+      }
+    },
+    "row890_only": {
+      "mixer_changed_rows_count": 134,
+      "mixer_first_changed_row": 890,
+      "mixer_last_changed_row": 1023,
+      "route_changed_rows": [],
+      "whole_matrix": {
+        "mix": {
+          "bit_identical": false,
+          "changed_elements": 354420,
+          "rms": 1.5446212987812867e-09,
+          "max_abs": 2.384185791015625e-07
+        },
+        "h1": {
+          "bit_identical": false,
+          "changed_elements": 286454,
+          "rms": 1.702577316940535e-09,
+          "max_abs": 2.384185791015625e-07
+        },
+        "logits": {
+          "bit_identical": false,
+          "changed_elements": 19946,
+          "rms": 2.0533814824874426e-07,
+          "max_abs": 2.86102294921875e-06
+        }
+      },
+      "causal_windows": {
+        "before_147": {
+          "mix": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          },
+          "h1": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          },
+          "logits": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          }
+        },
+        "147_to_889": {
+          "mix": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          },
+          "h1": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          },
+          "logits": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          }
+        },
+        "890_to_end": {
+          "mix": {
+            "bit_identical": false,
+            "changed_elements": 354420,
+            "rms": 4.269918622392402e-09,
+            "max_abs": 2.384185791015625e-07
+          },
+          "h1": {
+            "bit_identical": false,
+            "changed_elements": 286454,
+            "rms": 4.70656891589106e-09,
+            "max_abs": 2.384185791015625e-07
+          },
+          "logits": {
+            "bit_identical": false,
+            "changed_elements": 19946,
+            "rms": 5.676324570861908e-07,
+            "max_abs": 2.86102294921875e-06
+          }
+        }
+      },
+      "rows": {
+        "147": {
+          "mixer_vs_baseline": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          },
+          "h1_vs_baseline": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          },
+          "router_logits_vs_baseline": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          },
+          "hf_boundary_pair": [
+            21,
+            249
+          ],
+          "baseline_boundary_gap": 4.291534423828125e-06,
+          "scenario_boundary_gap": 4.291534423828125e-06,
+          "baseline_router_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            21
+          ],
+          "scenario_router_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            21
+          ],
+          "scenario_h1_vs_isolated_tapid": {
+            "bit_identical": false,
+            "changed_elements": 2933,
+            "rms": 6.623357105816168e-08,
+            "max_abs": 1.1920928955078125e-06
+          },
+          "baseline_h1_vs_isolated_tapid": {
+            "bit_identical": false,
+            "changed_elements": 2933,
+            "rms": 6.623357105816168e-08,
+            "max_abs": 1.1920928955078125e-06
+          }
+        },
+        "890": {
+          "mixer_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 2815,
+            "rms": 4.6750442385025854e-09,
+            "max_abs": 1.6763806343078613e-08
+          },
+          "h1_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 2370,
+            "rms": 4.976028290050895e-09,
+            "max_abs": 2.9802322387695312e-08
+          },
+          "router_logits_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 143,
+            "rms": 5.136039239053156e-07,
+            "max_abs": 1.430511474609375e-06
+          },
+          "hf_boundary_pair": [
+            231,
+            205
+          ],
+          "baseline_boundary_gap": 1.71661376953125e-05,
+          "scenario_boundary_gap": 1.7642974853515625e-05,
+          "baseline_router_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            231
+          ],
+          "scenario_router_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            231
+          ],
+          "scenario_h1_vs_isolated_tapid": {
+            "bit_identical": false,
+            "changed_elements": 2975,
+            "rms": 7.651982195695969e-08,
+            "max_abs": 3.5762786865234375e-06
+          },
+          "baseline_h1_vs_isolated_tapid": {
+            "bit_identical": false,
+            "changed_elements": 2962,
+            "rms": 7.649259538485413e-08,
+            "max_abs": 3.5762786865234375e-06
+          }
+        }
+      }
+    },
+    "both_rows": {
+      "mixer_changed_rows_count": 877,
+      "mixer_first_changed_row": 147,
+      "mixer_last_changed_row": 1023,
+      "route_changed_rows": [],
+      "whole_matrix": {
+        "mix": {
+          "bit_identical": false,
+          "changed_elements": 2390998,
+          "rms": 5.109822446496921e-09,
+          "max_abs": 3.5762786865234375e-07
+        },
+        "h1": {
+          "bit_identical": false,
+          "changed_elements": 2009271,
+          "rms": 5.4534875961747165e-09,
+          "max_abs": 4.76837158203125e-07
+        },
+        "logits": {
+          "bit_identical": false,
+          "changed_elements": 139476,
+          "rms": 5.740865289407814e-07,
+          "max_abs": 3.814697265625e-06
+        }
+      },
+      "causal_windows": {
+        "before_147": {
+          "mix": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          },
+          "h1": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          },
+          "logits": {
+            "bit_identical": true,
+            "changed_elements": 0,
+            "rms": 0.0,
+            "max_abs": 0.0
+          }
+        },
+        "147_to_889": {
+          "mix": {
+            "bit_identical": false,
+            "changed_elements": 2024053,
+            "rms": 5.5336147823167055e-09,
+            "max_abs": 3.5762786865234375e-07
+          },
+          "h1": {
+            "bit_identical": false,
+            "changed_elements": 1700822,
+            "rms": 5.899135059782824e-09,
+            "max_abs": 4.76837158203125e-07
+          },
+          "logits": {
+            "bit_identical": false,
+            "changed_elements": 118332,
+            "rms": 6.211811381649864e-07,
+            "max_abs": 3.814697265625e-06
+          }
+        },
+        "890_to_end": {
+          "mix": {
+            "bit_identical": false,
+            "changed_elements": 366945,
+            "rms": 5.4537465650012304e-09,
+            "max_abs": 2.384185791015625e-07
+          },
+          "h1": {
+            "bit_identical": false,
+            "changed_elements": 308449,
+            "rms": 5.857800214764277e-09,
+            "max_abs": 2.384185791015625e-07
+          },
+          "logits": {
+            "bit_identical": false,
+            "changed_elements": 21144,
+            "rms": 6.156340510950244e-07,
+            "max_abs": 3.814697265625e-06
+          }
+        }
+      },
+      "rows": {
+        "147": {
+          "mixer_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 2850,
+            "rms": 1.2946237284849135e-08,
+            "max_abs": 5.960464477539063e-08
+          },
+          "h1_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 2503,
+            "rms": 1.323213061280873e-08,
+            "max_abs": 5.960464477539063e-08
+          },
+          "router_logits_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 165,
+            "rms": 5.87982525138523e-07,
+            "max_abs": 1.9073486328125e-06
+          },
+          "hf_boundary_pair": [
+            21,
+            249
+          ],
+          "baseline_boundary_gap": 4.291534423828125e-06,
+          "scenario_boundary_gap": 4.291534423828125e-06,
+          "baseline_router_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            21
+          ],
+          "scenario_router_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            21
+          ],
+          "scenario_h1_vs_isolated_tapid": {
+            "bit_identical": false,
+            "changed_elements": 2911,
+            "rms": 6.602553404753876e-08,
+            "max_abs": 1.1920928955078125e-06
+          },
+          "baseline_h1_vs_isolated_tapid": {
+            "bit_identical": false,
+            "changed_elements": 2933,
+            "rms": 6.623357105816168e-08,
+            "max_abs": 1.1920928955078125e-06
+          }
+        },
+        "890": {
+          "mixer_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 2859,
+            "rms": 5.384150152030068e-09,
+            "max_abs": 1.7229467630386353e-08
+          },
+          "h1_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 2425,
+            "rms": 5.575645728368778e-09,
+            "max_abs": 2.9802322387695312e-08
+          },
+          "router_logits_vs_baseline": {
+            "bit_identical": false,
+            "changed_elements": 153,
+            "rms": 5.709303635557895e-07,
+            "max_abs": 1.9073486328125e-06
+          },
+          "hf_boundary_pair": [
+            231,
+            205
+          ],
+          "baseline_boundary_gap": 1.71661376953125e-05,
+          "scenario_boundary_gap": 1.71661376953125e-05,
+          "baseline_router_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            231
+          ],
+          "scenario_router_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            231
+          ],
+          "scenario_h1_vs_isolated_tapid": {
+            "bit_identical": false,
+            "changed_elements": 2959,
+            "rms": 7.654889970316252e-08,
+            "max_abs": 3.5762786865234375e-06
+          },
+          "baseline_h1_vs_isolated_tapid": {
+            "bit_identical": false,
+            "changed_elements": 2962,
+            "rms": 7.649259538485413e-08,
+            "max_abs": 3.5762786865234375e-06
+          }
+        }
+      }
+    }
+  },
+  "row890_interaction": {
+    "mix": {
+      "rms": 2.8409309099840492e-09,
+      "max_abs": 1.1175870895385742e-08
+    },
+    "h1": {
+      "rms": 3.5776492873063784e-09,
+      "max_abs": 2.9802322387695312e-08
+    },
+    "logits": {
+      "rms": 7.08393116236014e-07,
+      "max_abs": 1.9073486328125e-06
+    }
+  }
+}
