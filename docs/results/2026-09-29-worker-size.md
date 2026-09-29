@@ -109,6 +109,54 @@ But at cap 128 they spill only 0.5–0.9 KB each — the ~20 KB gate_up spill of
 (~5 KB per dtype instantiation, all inlined into one function). Whether 0.5–0.9 KB of spill costs time on the
 decode path is what Step 2 measures (E2E + op_body_bench at the production thin/staged shapes and 128×128).
 
+### Step 2 — E2E + op-level at caps 255 / 128 (MEASURED, `/data/ljy/ws/w1/`)
+
+`/data/ljy/ws/run_w1.sh`, one `gpu run` (GPU 2, 2026-09-29 23:57 → 09-30 00:24, loadavg 14–21). op_body_bench
+of both split builds, then 12 sb_bench processes interleaved dev255 → split255 → split128 → dev128 × 3 (K=1
+T=1/4/16/64 × 5 repeats, K=4 T=4 × 5). **Every output of all 12 processes bit-identical to the dev reference;
+rel_rms relative delta 0.0.** (The JSON `commit` field reads `3eb0271` for every arm because all ran from the
+split checkout; the `lib` field is the arm's own build.) Table = median of the 3 per-process medians
+[per-process medians], `scripts/benchmark/sb_summary.py`, `/data/ljy/ws/w1/summary.md`:
+
+| arm | K=1 T=1 ms | T=4 | T=16 | T=64 | K=4 T=4 tok/s |
+|---|---:|---:|---:|---:|---:|
+| dev255 | 66.85 [66.66 / 66.92 / 66.85] | 86.31 | 173.69 | 569.06 | 88.03 |
+| split255 | 67.66 (+1.2%) | 90.42 (**+4.8%**) | 265.32 (**+52.8%**) | 690.44 (**+21.3%**) | 83.70 (−4.9%) |
+| split128 | 70.34 (+5.2%) | 95.05 (+10.1%) | 287.52 (+65.5%) | 866.13 (+52.2%) | 78.78 (−10.5%) |
+| dev128 | 74.40 (+11.3%) | 96.65 (+12.0%) | 286.51 (+65.0%) | 825.99 (+45.1%) | 77.23 (−12.3%) |
+
+Per-process spreads ≤ 1.3% (one split255 process 9% at T=1 from a single slow repeat; its median is in line).
+dev128 reproduces `/data/ljy/sb/reg128/` within 0.2%.
+
+op_body_bench, 120 CTAs, µs/job, production decode shapes (`/data/ljy/ws/w1/obb-split{255,128}.log`):
+
+| op / shape | split255 | split128 | cap cost |
+|---|---:|---:|---:|
+| gate_up 1×256 (T=1 tile, thin) | 197.8 | 221.2 | +11.8% |
+| gate_up 4×256 (T=4, thin) | 333.6 | 368.7 | +10.5% |
+| down_accum 1×48 (T=1, staged) | 150.6 | 158.5 | +5.2% |
+| down_accum 4×48 (T=4, staged) | 183.6 | 200.3 | +9.1% |
+| out_proj_accum 1×48 / 4×48 (staged) | 56.9 / 69.4 | 61.9 / 76.6 | +8.8% / +10.4% |
+| gdn_input_proj 1×256 / 4×256 (thin) | 138.9 / 295.3 | 146.4 / 294.9 | +5.4% / −0.1% |
+| qkv_proj 1×256 / 4×256 (thin) | 142.0 / 245.6 | 151.9 / 305.3 | +7.0% / +24.3% |
+| gate_up 128×128 (micro) | 1 315 | **9 100** | **×6.9** |
+| down_accum / qkv 128×128 (micro) | 2 521 / 716 | 2 700 / 871 | +7% / +22% |
+
+Readings:
+
+- **P2 REFUTED.** Moving the micro path out of line is not neutral at cap 255: T=4 +4.8%, T=16 +52.8%,
+  T=64 +21.3%, K=4 −4.9%, beyond every spread. The same staged/thin codegen sensitivity as H5c. gate_up 16×256
+  runs 2 014 µs/job in split255 against ≈ 702 µs measured for the T=16 gate_up job on v5c (profile,
+  small-batch doc) — the thin 16-row path looks like the casualty; the dev op_body_bench arm (step 2b, queued)
+  confirms or refutes that attribution before it goes in a verdict.
+- **P3 REFUTED.** split128 vs split255: T=1 +4.0%, T=4 +5.1% (> 2%). With the micro path out of line the cap-128
+  penalty at T=1 drops from +11.3% (dev128) to +5.2% (split128 vs dev255), but does not vanish: at op level
+  every decode-path job pays +5–12% at cap 128 (qkv 4×256 +24%). The decode bodies themselves use > 128
+  registers productively (Step 1: 254 regs at cap 255 with 0.5–0.9 KB spill at 128).
+- The gate_up micro path at cap 128 is **6.9× slower** per 128×128 job (8 × 5 KB spills; two 8×8 accumulator
+  sets = 128 registers of accumulators alone). Any one-grid design at ≤ 128 regs/thread must rewrite it (and
+  re-check down/qkv micro, +7–22%) or T ≥ 64 regresses by ~45–52%.
+
 ## 进度记录
 
 | date | step | commit | evidence |
@@ -117,3 +165,4 @@ decode path is what Step 2 measures (E2E + op_body_bench at the production thin/
 | 2026-09-29 | W1 plan; Step-0 builds (caps 255/128/64, ptxas -v) running on gpu_node | this commit | `/data/ljy/ws/build0-*.log` |
 | 2026-09-29 | W1 Step 0: per-function regs/spills at caps 255/128/64 (only gate_up spills heavily at 128: ~20 KB) | this commit | `/data/ljy/ws/step0-regs.md`, `build0-c*.log` |
 | 2026-09-29 | W1 Step 1: micro path `__noinline__` (`3eb0271`); per-function table: P1 refuted as stated, gate_up spill 22.5 KB → 0.9 KB at cap 128; Step 2 A/B running (GPU 2) | `3eb0271` + this commit | `/data/ljy/ws/step1-regs.md`, `/data/ljy/ws/run_w1.sh` |
+| 2026-09-30 | W1 Step 2 E2E+obb: all bit-identical; P2 refuted (split255 T=16 +53%, T=64 +21%), P3 refuted (split128 vs split255 T=1 +4%, T=4 +5%); step 2b (dev obb) queued | `sb_summary.py` commit | `/data/ljy/ws/w1/`, `/data/ljy/ws/run_w1b.sh` |
