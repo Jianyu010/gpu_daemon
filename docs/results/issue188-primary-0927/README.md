@@ -378,6 +378,41 @@ only 0.190/0.310, so it shows a measurement-scale floor, not a pointwise
 explanation. A direct stage-5 capture is needed before attributing the small
 remainder. No production numerical fix follows from this capture alone.
 
+To eliminate that capture floor, I force-built a **separate diagnostic-only**
+library from the unchanged EP source plus `gdn-stage5-direct-debug.patch`.
+Three new debug SOPs retain production stages 0–5 and replace stage 6 with
+a one-input, zero-weight FP32 scratch-slice copy. They never project or add
+the residual. The private gpu_node checkout is
+`/data/ljy/worktrees/ep188-gdn-direct-0929` at base `84fac5c`; patch SHA-256
+`2980bab892e1de51e35d43d939b65ba16a8b7f10e0bcbea2a02abafd92055ff9`.
+The forced CUDA 13.0/sm_89 build exited 0 (`gdn-stage5-direct-build.log`)
+and produced library SHA-256
+`103e9d663af232cbbc335c982a8c9063061d784a15121c853ffcac9cdc49e8fe`.
+CPU preflight checked the three exact slices before I queued the one-GPU run
+through `gpu run`; it exited 0 (`gdn-stage5-direct-34.log`,
+`gdn-stage5-direct-34.json`). The saved HF chunk mixer replay matched its
+reference bitwise. I inspected the raw safetensors: all three tensors are
+finite F32 [2,8192], independently recomputed their reported RMS values,
+and verified that adding the saved residual to direct TAPID stage 5 gives
+the earlier identity-slice GPU output **bitwise**. Raw file:
+`/data/ljy/issue188/primary-0927/gdn-stage5-direct-34/gdn-stage5-direct-rows.safetensors`,
+SHA-256 `94268dc707cc1d6d232292e1b72e3f1b11ff92e0cc8827478812feb60a31f6e5`.
+Direct TAPID stage 5 differs from HF recurrent by RMS 1.7001e-8 on row 147
+and 8.7854e-9 on row 890. The HF recurrent–chunk difference is 1.1274e-8
+and 2.4846e-8 on those rows.
+
+The CPU replay then projected the **direct** captured stage-5 rows through
+the exact checkpoint output weights widened from BF16 to F32, with ascending-K
+FP32 FMA (`gdn-stage5-direct-replay-34.json`). After adding the original
+residual, it matched the isolated TAPID mixer output **bitwise on both rows**:
+zero RMS difference for all 3072 elements in each row. This accounts for the
+isolated layer-34 output with the measured stage-5 values and verified
+projection order, without the residual-subtraction uncertainty. It proves
+a difference exists by the stage-5 boundary on exact HF layer input; it
+does not tell which of stages 0–5 first differs from HF or establish a
+correction for the propagated full48/1024 route flip. The debug SOPs are
+retained only as a reproducible patch, not enabled in the production library.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This

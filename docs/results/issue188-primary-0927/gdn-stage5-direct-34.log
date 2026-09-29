@@ -1,0 +1,112 @@
+Reserved 1 GPU(s): [0] for command execution (timeout: 0h 45m 0s)
+Released automatically if no GPU usage is detected for 30m
+runner_sha256=fc5a4404026cc0c31cd6c531515436e97275056aed8eb925ed2c3af74ee3977c  /data/ljy/worktrees/ep188-gdn-direct-0929/tests/st/real_weights/qwen35_122b_gdn_stage5_direct.py
+library_sha256=103e9d663af232cbbc335c982a8c9063061d784a15121c853ffcac9cdc49e8fe  /data/ljy/worktrees/ep188-gdn-direct-0929/build/libtapid_py.so
+patch_sha256=2980bab892e1de51e35d43d939b65ba16a8b7f10e0bcbea2a02abafd92055ff9  /data/ljy/issue188/primary-0927/ep188-gdn-stage5-direct.patch
+direct slice 0: [0,3072)
+direct slice 1: [3072,6144)
+direct slice 2: [6144,8192)
+[transformers] The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (9 local slabs + 4 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+[Scheduler] no execution plan installed; awaiting set_program or set_pipeline
+[Scheduler] shared ExpertRouterMap allocated and initialized
+[SyntheticExpertPool] gpu 0: 64 experts, 16.0 GiB, ids [0..63]
+[gpu0] expert pool bound: base=0x7f2080000000 n=64 dtype=0 owned=0
+[Scheduler] DeviceConfig uploaded to logical gpu 0 (physical 0)
+[Scheduler] ActionMonitor started for logical gpu 0
+[Scheduler] physical gpu 0 (logical 0) launched
+MoveOut thread started
+[runner] fetched rid=0x63000000 rows=1024 cols=3072
+TAPID direct stage-5 slice 0 [0,3072) fetched
+[runner] fetched rid=0x63000001 rows=1024 cols=3072
+TAPID direct stage-5 slice 1 [3072,6144) fetched
+[runner] fetched rid=0x63000002 rows=1024 cols=3072
+TAPID direct stage-5 slice 2 [6144,8192) fetched
+[feed] request=1660944384 origin=0 mixer_mask=0
+[feed] request=1660944385 origin=0 mixer_mask=0
+[feed] request=1660944386 origin=0 mixer_mask=0
+[ActionMonitor] gpu 0 exiting
+ActionMonitor thread joined
+MoveIn thread joined
+MoveOut thread stopping
+MoveOut thread joined
+{
+  "schema": "ep188.gdn.stage5_direct_no_residual.v1",
+  "layer": 34,
+  "rows": [
+    147,
+    890
+  ],
+  "reference_sha256": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+  "library_sha256": "103e9d663af232cbbc335c982a8c9063061d784a15121c853ffcac9cdc49e8fe",
+  "hf_chunk_mixer_replays_reference_bitwise": true,
+  "method": "debug-only stage6 copies raw stage5 scratch slices without projection or residual",
+  "per_row": {
+    "147": {
+      "tapid_vs_hf_chunk": {
+        "rms": 2.0021215869216995e-08,
+        "max_abs": 2.682209014892578e-07,
+        "rel_rms": 8.131471565403977e-07
+      },
+      "tapid_vs_hf_recurrent": {
+        "rms": 1.700138717712799e-08,
+        "max_abs": 2.682209014892578e-07,
+        "rel_rms": 6.904989524367408e-07
+      },
+      "hf_recurrent_vs_chunk": {
+        "rms": 1.127422819194319e-08,
+        "max_abs": 1.9371509552001953e-07,
+        "rel_rms": 4.5789459822775126e-07
+      }
+    },
+    "890": {
+      "tapid_vs_hf_chunk": {
+        "rms": 2.508054460898042e-08,
+        "max_abs": 4.6938657760620117e-07,
+        "rel_rms": 2.42371450833468e-06
+      },
+      "tapid_vs_hf_recurrent": {
+        "rms": 8.785417386258902e-09,
+        "max_abs": 2.5331974029541016e-07,
+        "rel_rms": 8.489977138605717e-07
+      },
+      "hf_recurrent_vs_chunk": {
+        "rms": 2.4846257686999107e-08,
+        "max_abs": 5.289912223815918e-07,
+        "rel_rms": 2.401073667763943e-06
+      }
+    }
+  }
+}
+[Host] entered destructor
+[Host] current device: 0 (error: no error)
+[Host] expected device: 0
+[Host] data substrate arenas/pools freed

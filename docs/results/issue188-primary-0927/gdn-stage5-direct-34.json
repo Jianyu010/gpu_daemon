@@ -1,0 +1,48 @@
+{
+  "schema": "ep188.gdn.stage5_direct_no_residual.v1",
+  "layer": 34,
+  "rows": [
+    147,
+    890
+  ],
+  "reference_sha256": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+  "library_sha256": "103e9d663af232cbbc335c982a8c9063061d784a15121c853ffcac9cdc49e8fe",
+  "hf_chunk_mixer_replays_reference_bitwise": true,
+  "method": "debug-only stage6 copies raw stage5 scratch slices without projection or residual",
+  "per_row": {
+    "147": {
+      "tapid_vs_hf_chunk": {
+        "rms": 2.0021215869216995e-08,
+        "max_abs": 2.682209014892578e-07,
+        "rel_rms": 8.131471565403977e-07
+      },
+      "tapid_vs_hf_recurrent": {
+        "rms": 1.700138717712799e-08,
+        "max_abs": 2.682209014892578e-07,
+        "rel_rms": 6.904989524367408e-07
+      },
+      "hf_recurrent_vs_chunk": {
+        "rms": 1.127422819194319e-08,
+        "max_abs": 1.9371509552001953e-07,
+        "rel_rms": 4.5789459822775126e-07
+      }
+    },
+    "890": {
+      "tapid_vs_hf_chunk": {
+        "rms": 2.508054460898042e-08,
+        "max_abs": 4.6938657760620117e-07,
+        "rel_rms": 2.42371450833468e-06
+      },
+      "tapid_vs_hf_recurrent": {
+        "rms": 8.785417386258902e-09,
+        "max_abs": 2.5331974029541016e-07,
+        "rel_rms": 8.489977138605717e-07
+      },
+      "hf_recurrent_vs_chunk": {
+        "rms": 2.4846257686999107e-08,
+        "max_abs": 5.289912223815918e-07,
+        "rel_rms": 2.401073667763943e-06
+      }
+    }
+  }
+}

@@ -38,6 +38,7 @@ def main() -> None:
     p.add_argument("--reference", type=Path, required=True)
     p.add_argument("--tapid-capture", type=Path, required=True)
     p.add_argument("--stage5", type=Path, required=True)
+    p.add_argument("--direct-stage5", type=Path)
     p.add_argument("--serial-source", type=Path, required=True)
     p.add_argument("--cpu-threads", type=int, default=8)
     p.add_argument("--output", type=Path, required=True)
@@ -50,6 +51,15 @@ def main() -> None:
         stage = {key: f.get_tensor(key) for key in f.keys()}
     if tuple(stage["tapid_normed"].shape) != (2, 8192):
         raise ValueError("expected captured stage-5 rows 147 and 890")
+    direct = None
+    if args.direct_stage5 is not None:
+        with safe_open(str(args.direct_stage5), framework="pt", device="cpu") as f:
+            direct = {key: f.get_tensor(key) for key in f.keys()}
+        if tuple(direct["tapid_normed"].shape) != (2, 8192):
+            raise ValueError("unexpected direct stage-5 shape")
+        for key in ("hf_chunk_normed", "hf_recurrent_normed"):
+            if not torch.equal(direct[key], stage[key]):
+                raise ValueError(f"direct and identity-slice HF captures differ: {key}")
     with safe_open(str(args.tapid_capture), framework="pt", device="cpu") as f:
         actual = f.get_tensor("mixed")
         golden = f.get_tensor("mixgold")
@@ -68,12 +78,19 @@ def main() -> None:
     residual_rows = residual[list(rows)]
     residual_slices = torch.cat((residual_rows, residual_rows,
                                  residual_rows[:, :2048]), dim=1)
+    if direct is not None:
+        if not torch.equal(direct["tapid_normed"] + residual_slices,
+                           stage["tapid_paired"]):
+            raise ValueError("direct stage-5 plus residual differs from GPU identity slice")
+        stage["tapid_direct_normed"] = direct["tapid_normed"]
     stage["hf_recurrent_reconstructed"] = (
         stage["hf_recurrent_paired"].double() - residual_slices.double()).float()
     stage["hf_chunk_reconstructed"] = (
         stage["hf_chunk_paired"].double() - residual_slices.double()).float()
-    names = ("tapid_normed", "hf_recurrent_normed", "hf_chunk_normed",
-             "hf_recurrent_reconstructed", "hf_chunk_reconstructed")
+    names = ["tapid_normed", "hf_recurrent_normed", "hf_chunk_normed",
+             "hf_recurrent_reconstructed", "hf_chunk_reconstructed"]
+    if direct is not None:
+        names.append("tapid_direct_normed")
     projected = {}
     for name in names:
         x = stage[name].float().contiguous().numpy()
@@ -81,6 +98,7 @@ def main() -> None:
             x, weight, args.serial_source, args.cpu_threads), copy=True))
     report = {"schema": "ep188.gdn.stage5_projection_replay.v1",
               "stage5_sha256": sha256(args.stage5),
+              "direct_stage5_sha256": sha256(args.direct_stage5) if args.direct_stage5 else None,
               "tapid_capture_sha256": sha256(args.tapid_capture),
               "reference_sha256": sha256(args.reference),
               "serial_source_sha256": sha256(args.serial_source),
@@ -120,6 +138,16 @@ def main() -> None:
                 (actual_error-pred_tapid_error).square().mean().sqrt() /
                 actual_error.square().mean().sqrt()),
         }
+        if direct is not None:
+            pred_direct = base + projected["tapid_direct_normed"][i]
+            direct_error = pred_direct.double() - golden[row].double()
+            report["rows"][str(row)]["direct_tapid_serial_vs_actual"] = metrics(
+                pred_direct, actual[row])
+            report["rows"][str(row)]["direct_stage5_error_vs_actual_error"] = metrics(
+                direct_error, actual_error)
+            report["rows"][str(row)]["remaining_after_direct_replay_over_actual_error_rms"] = float(
+                (actual_error-direct_error).square().mean().sqrt() /
+                actual_error.square().mean().sqrt())
     args.output.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
 
