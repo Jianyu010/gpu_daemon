@@ -471,6 +471,32 @@ not separate stage-3 preparation arithmetic from differences inherited from
 earlier norm, projection, or convolution stages. No production fix is
 justified from this boundary comparison alone.
 
+The next diagnostic-only library retained stages 0–2 and copied stage-2
+`[conv_q|conv_k|conv_v|z|b|a|dims]` before scan preparation. Its seven SOPs
+reuse the prior raw-copy WorkerOPs (`gdn-stage2-direct-on-stage3.patch`).
+The separate `/data/ljy/worktrees/ep188-gdn-stage2-0929` build exited 0;
+library SHA-256
+`7545f483efc63789cda08712954e319e368300437997a9cd6f035ae03dec36be`.
+The queued one-GPU run exited 0 and fetched all seven 1024-row slices
+(`gdn-stage2-direct-34.log`, `gdn-stage2-direct-34.json`). Its HF Conv1d
+hook captured the forward-path sliced/SiLU output and in-projection hooks
+captured raw z/b/a; chunk replay matched the saved mixer golden bitwise.
+I loaded all twelve raw F32 fields, checked shapes and finiteness, and
+independently recomputed the reported RMS values. TAPID stage-2 z and
+conv-v are **bitwise identical** to their earlier stage-3 pass-through
+captures. Raw file:
+`/data/ljy/issue188/primary-0927/gdn-stage2-direct-34/gdn-stage2-direct-rows.safetensors`,
+SHA-256 `b10bc9ef49885a91d376725e7b9cc2624d271b2b1db252222e0af7c570a4578a`.
+
+At rows 147/890, TAPID versus HF RMS is conv-q
+4.255e-8/2.951e-8, conv-k 1.306e-8/9.491e-9, conv-v
+9.441e-9/7.556e-9, z 3.525e-7/2.605e-7, raw b
+3.030e-6/5.364e-6, and raw a 5.181e-6/9.863e-6. The pass-through
+z/b/a differences already exist before scan preparation; conv q/k/v
+differences exist before the stage-3 preparation as well. This still does
+not distinguish the initial normalization, input projection, and convolution
+arithmetic. No production correction is justified yet.
+
 An additional one-card GPU check ran only layer 34's mixer/router on the exact
 HF layer-33 residual. It matched all 1024 HF expert-ID sets and selected expert
 21 on row 147; mixer relative RMS was 9.20e-7 (`isolated-layer34.json`). This

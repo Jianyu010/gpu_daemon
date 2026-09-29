@@ -1,0 +1,159 @@
+Reserved 1 GPU(s): [0] for command execution (timeout: 0h 45m 0s)
+Released automatically if no GPU usage is detected for 30m
+runner_sha256=c5fdfc418df7d71ac4bf325ae27916e47d3f064e584f9607cc7319d55c2edb75  /data/ljy/worktrees/ep188-gdn-stage2-0929/tests/st/real_weights/qwen35_122b_gdn_stage2_direct.py
+library_sha256=7545f483efc63789cda08712954e319e368300437997a9cd6f035ae03dec36be  /data/ljy/worktrees/ep188-gdn-stage2-0929/build/libtapid_py.so
+patch_sha256=6ee148c6649d04d03fc210e295c41a23c8c840e56af110bb8e2c1f553e78e2b2  /data/ljy/issue188/primary-0927/ep188-gdn-stage2-direct-on-stage3.patch
+direct stage2 slice 0: [0,3072)
+direct stage2 slice 1: [3072,6144)
+direct stage2 slice 2: [6144,9216)
+direct stage2 slice 3: [9216,12288)
+direct stage2 slice 4: [12288,15360)
+direct stage2 slice 5: [15360,18432)
+direct stage2 slice 6: [18432,20612)
+[transformers] The fast path is not available because one of the required library is not installed. Falling back to torch implementation. To install follow https://github.com/fla-org/flash-linear-attention#installation and https://github.com/Dao-AILab/causal-conv1d
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (9 local slabs + 4 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+[Scheduler] no execution plan installed; awaiting set_program or set_pipeline
+[Scheduler] shared ExpertRouterMap allocated and initialized
+[SyntheticExpertPool] gpu 0: 64 experts, 16.0 GiB, ids [0..63]
+[gpu0] expert pool bound: base=0x7fb2c0000000 n=64 dtype=0 owned=0
+[Scheduler] DeviceConfig uploaded to logical gpu 0 (physical 0)
+[Scheduler] ActionMonitor started for logical gpu 0
+[Scheduler] physical gpu 0 (logical 0) launched
+MoveOut thread started
+[runner] fetched rid=0x63000000 rows=1024 cols=3072
+TAPID direct stage-2 slice 0 [0,3072) fetched
+[runner] fetched rid=0x63000001 rows=1024 cols=3072
+TAPID direct stage-2 slice 1 [3072,6144) fetched
+[runner] fetched rid=0x63000002 rows=1024 cols=3072
+TAPID direct stage-2 slice 2 [6144,9216) fetched
+[runner] fetched rid=0x63000003 rows=1024 cols=3072
+TAPID direct stage-2 slice 3 [9216,12288) fetched
+[runner] fetched rid=0x63000004 rows=1024 cols=3072
+TAPID direct stage-2 slice 4 [12288,15360) fetched
+[runner] fetched rid=0x63000005 rows=1024 cols=3072
+TAPID direct stage-2 slice 5 [15360,18432) fetched
+[runner] fetched rid=0x63000006 rows=1024 cols=3072
+TAPID direct stage-2 slice 6 [18432,20612) fetched
+[feed] request=1660944384 origin=0 mixer_mask=0
+[feed] request=1660944385 origin=0 mixer_mask=0
+[feed] request=1660944386 origin=0 mixer_mask=0
+[feed] request=1660944387 origin=0 mixer_mask=0
+[feed] request=1660944388 origin=0 mixer_mask=0
+[feed] request=1660944389 origin=0 mixer_mask=0
+[feed] request=1660944390 origin=0 mixer_mask=0
+MoveOut thread stopping
+[ActionMonitor] gpu 0 exiting
+ActionMonitor thread joined
+MoveIn thread joined
+MoveOut thread joined
+{
+  "schema": "ep188.gdn.stage2_direct_no_residual.v1",
+  "layer": 34,
+  "rows": [
+    147,
+    890
+  ],
+  "reference_sha256": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+  "library_sha256": "7545f483efc63789cda08712954e319e368300437997a9cd6f035ae03dec36be",
+  "hf_chunk_mixer_replays_reference_bitwise": true,
+  "stage2_z_v_equal_prior_stage3_bitwise": true,
+  "method": "debug-only terminal copies raw stage2 [conv_q|conv_k|conv_v|z|b|a|dims] scratch",
+  "per_row": {
+    "147": {
+      "conv_q": {
+        "rms": 4.254758065294904e-08,
+        "max_abs": 7.748603820800781e-07,
+        "rel_rms": 3.3092909051683197e-07
+      },
+      "conv_k": {
+        "rms": 1.3059837516594891e-08,
+        "max_abs": 1.4901161193847656e-07,
+        "rel_rms": 2.073139883261061e-07
+      },
+      "conv_v": {
+        "rms": 9.441349767180265e-09,
+        "max_abs": 7.152557373046875e-07,
+        "rel_rms": 1.495840913467133e-07
+      },
+      "z": {
+        "rms": 3.5245306608355293e-07,
+        "max_abs": 2.384185791015625e-06,
+        "rel_rms": 2.592703096745015e-07
+      },
+      "b": {
+        "rms": 3.029513745810501e-06,
+        "max_abs": 1.239776611328125e-05,
+        "rel_rms": 1.3866081608104167e-06
+      },
+      "a": {
+        "rms": 5.180586442299492e-06,
+        "max_abs": 2.002716064453125e-05,
+        "rel_rms": 1.3224847407950177e-06
+      }
+    },
+    "890": {
+      "conv_q": {
+        "rms": 2.951402685217469e-08,
+        "max_abs": 6.556510925292969e-07,
+        "rel_rms": 2.5877158432534896e-07
+      },
+      "conv_k": {
+        "rms": 9.490904747783117e-09,
+        "max_abs": 1.1920928955078125e-07,
+        "rel_rms": 9.749848094922574e-08
+      },
+      "conv_v": {
+        "rms": 7.555785127945431e-09,
+        "max_abs": 4.76837158203125e-07,
+        "rel_rms": 1.0636095165325611e-07
+      },
+      "z": {
+        "rms": 2.604804756654081e-07,
+        "max_abs": 2.384185791015625e-06,
+        "rel_rms": 1.8787155638938508e-07
+      },
+      "b": {
+        "rms": 5.3641754923818525e-06,
+        "max_abs": 2.6702880859375e-05,
+        "rel_rms": 1.84096560577902e-06
+      },
+      "a": {
+        "rms": 9.863051072823966e-06,
+        "max_abs": 4.00543212890625e-05,
+        "rel_rms": 1.3495942011543876e-06
+      }
+    }
+  }
+}
+[Host] entered destructor
+[Host] current device: 0 (error: no error)
+[Host] expected device: 0
+[Host] data substrate arenas/pools freed
