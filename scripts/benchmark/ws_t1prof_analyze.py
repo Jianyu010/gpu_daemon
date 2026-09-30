@@ -19,7 +19,7 @@ import json
 import statistics
 from pathlib import Path
 
-from tp_k1_decompose import _decompose_rank, _class_summary, fit
+from tp_k1_decompose import _class_summary, _decompose_rank, fit
 
 # WorkerOp (core-profile) name -> model SOP node_kind name (Qwen3.6-27B dense).
 OP_TO_SOP = {
@@ -81,9 +81,17 @@ def _per_op_table(configs):
 
 
 def _intra_sop_handoff(configs):
-    """median SOP body span (trace) vs sum of stage bodies (core profile), per SOP."""
-    sop_body = {}   # sop_name -> list of body-span sums (ns)
-    stage_body = {}  # sop_name -> list of stage-body totals (ns)
+    """Median SOP body span (trace) and per-op stage mean, per SOP.
+
+    At T=1 every GEMM stage is one wave (jobs <= workers), so a stage's
+    critical-path time is its mean job time; the intra-SOP handoff is the SOP
+    body span minus the sum of its stages' mean job times. We return per-SOP
+    critical-path body (trace) and the summed stage mean (core profile), leaving
+    the handoff (and the per-request ms) to the caller.
+    """
+    sop_body = {}    # sop_name -> list of critical-path body-span sums (ns)
+    sop_count = {}   # sop_name -> list of instance counts
+    stage_mean = {}  # sop_name -> list of summed per-op mean_job_ns (ns)
     for cfg in configs:
         node_names = cfg.get("node_kind_names", {})
         tp = cfg["config"]["tp_degree"]
@@ -96,23 +104,25 @@ def _intra_sop_handoff(configs):
                     if sop is None:
                         continue
                     stage_totals[sop] = stage_totals.get(sop, 0.0) + float(
-                        o.get("body_total_ns_estimate", 0.0))
+                        o.get("body", {}).get("mean_ns", 0.0))
                 for sop, total in stage_totals.items():
-                    stage_body.setdefault(sop, []).append(total)
+                    stage_mean.setdefault(sop, []).append(total)
             for rank in range(tp):
                 steps, _ = _decompose_rank(
                     w["trace"][rank]["records"], node_names, rank)
                 for sop_name, c in _class_summary(steps).items():
                     if c.get("body_sum_ns"):
                         sop_body.setdefault(sop_name, []).append(c["body_sum_ns"])
+                        sop_count.setdefault(sop_name, []).append(c["count"])
     out = {}
-    for sop in sorted(set(sop_body) | set(stage_body)):
+    for sop in sorted(set(sop_body) | set(stage_mean)):
         sb = _median(sop_body.get(sop, []))
-        st = _median(stage_body.get(sop, []))
+        st = _median(stage_mean.get(sop, []))
+        cnt = _median(sop_count.get(sop, []))
         out[sop] = {
             "sop_body_ns": sb,
-            "stage_body_sum_ns": st,
-            "handoff_ns": (sb - st) if (sb and st) else float("nan"),
+            "stage_mean_sum_ns": st,
+            "instances": cnt,
         }
     return out
 
@@ -158,18 +168,20 @@ def main(argv=None):
               f"{a.get('peak_ctas',0):>9d} {b.get('peak_ctas',0):>9d} "
               f"{da/1e6:>12.3f} {db/1e6:>12.3f} {(db-da)/1e6:>9.3f}")
 
-    print("\n# intra-SOP handoff (SOP body vs sum of stage bodies, ms)\n")
+    print("\n# intra-SOP handoff per request (SOP body - instances*stage-mean, ms)\n")
     h120 = handoff["p120"]; h240 = handoff["p240"]
     print(f"{'SOP':18s} {'p120 SOP body':>13s} {'p120 stages':>12s} {'p120 handoff':>12s} "
           f"{'p240 SOP body':>13s} {'p240 stages':>12s} {'p240 handoff':>12s}")
     for sop in sorted(set(h120) | set(h240)):
         a = h120.get(sop, {}); b = h240.get(sop, {})
+        ah = (a.get("sop_body_ns", 0) - a.get("instances", 0) * a.get("stage_mean_sum_ns", 0)) / 1e6
+        bh = (b.get("sop_body_ns", 0) - b.get("instances", 0) * b.get("stage_mean_sum_ns", 0)) / 1e6
         print(f"{sop:18s} {a.get('sop_body_ns',0)/1e6:>13.3f} "
-              f"{a.get('stage_body_sum_ns',0)/1e6:>12.3f} "
-              f"{a.get('handoff_ns',float('nan'))/1e6:>12.3f} "
+              f"{a.get('instances',0)*a.get('stage_mean_sum_ns',0)/1e6:>12.3f} "
+              f"{ah:>12.3f} "
               f"{b.get('sop_body_ns',0)/1e6:>13.3f} "
-              f"{b.get('stage_body_sum_ns',0)/1e6:>12.3f} "
-              f"{b.get('handoff_ns',float('nan'))/1e6:>12.3f}")
+              f"{b.get('instances',0)*b.get('stage_mean_sum_ns',0)/1e6:>12.3f} "
+              f"{bh:>12.3f}")
 
 
 if __name__ == "__main__":
