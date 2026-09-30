@@ -5,21 +5,63 @@ Branch `claude/ws-sopmerge` (from `origin/claude/worker-size`). Session prompt:
 
 ## Summary
 
-- **Status**: RUNNING (S1–S3 done: mechanism implemented + builds green, colouring verified host-side;
-  S4 correctness + S5 A/B/profile running on gpu_node GPU 5).
-- **Hypothesis (the owner's question)**: merging each layer's mixer SOP and MLP SOP into a single
-  SOP removes 64 of the 129 SOP boundaries. At K=1 T=1 each boundary costs ≈ 190 µs while an
-  intra-SOP stage handoff costs ≈ 20–25 µs, so the predicted saving is ≈ 64 × (190 − 25) µs ≈
-  10.5 ms per T=1 request (≈ −16% of the ≈ 67 ms production wall), and ≈ the same absolute saving
-  at T=4 (≈ −12.5% of ≈ 86 ms). Verdict pending S4/S5 measurement.
-- **Implementation (all default OFF)**: `SOP::residual_src_stage[MAX_PIPELINE_STAGES]` (0 = source
-  residual, r>0 = output of stage r), honoured only by `AssignStaticSlabs`; `TAPID_MAX_STAGES_PER_NODE`
-  override; merged SOPs `qwen27b_gdn_mlp`/`qwen27b_fa_mlp` (kinds 52/56) gated behind the override;
-  `--merged` flag in sb_bench/tp_k1_profile/prefill_core_profile. Merged SOPs colour to **4 slabs**
-  (M_MAX unchanged) — the source slot dies when the retained mixer out_proj is born and is reused.
-- **Verdict**: none yet.
-- **Branch / final commit**: `claude/ws-sopmerge` @ `303816a`.
-- **Evidence dir**: `/data/ljy/ws-sopmerge/` (run in progress).
+- **Status: DONE (S1–S5); S6 (4-GPU gates) NOT run.** The hp-laptop agent stopped on an API budget limit after the
+  gpu_node chain `/data/ljy/ws-sopmerge/run_sopmerge.sh` had finished (`run_meta.txt`: all steps rc=0, DONE
+  2026-09-30 11:09 UTC, commit `303816a`, GPU 5). The coordinator (Claude, 2026-10-01) wrote S4/S5 and this
+  Summary from the raw JSONs; decompositions `s5/decompose-T{1,4}.txt` were produced by the coordinator.
+- **Verdict: VERIFIED — merging each layer's mixer SOP and MLP SOP into one SOP makes small batches faster,
+  bit-identically; the saving is 57% of the prediction.** Production K=1: T=1 67.23 → 61.24 ms (**−8.9%**,
+  −6.0 ms; prediction −10.5 ms, refutation bar −3.2 ms), T=4 86.78 → 80.88 (**−6.8%**), T=16 −3.5%, T=64 −4.1%,
+  T=1024 −0.9%; K=4 throughput flat (T=4 +1.0%, 32/64/1024 −0.2…−0.8%). Every output bit-identical; strict G1.0 PASS
+  (rel_rms 0.003905662999636448 = expected).
+- **Per layer (profile build, T=1):** GDN then MLP = 373.8 (GDN body) + 156.8 (boundary: MLP pickup 58.5 + gap 98.3)
+  + 407.6 (MLP body) = 938.2 µs; GDN+MLP merged body = 799.6 µs → **−138.6 µs per layer**; the new intra-SOP
+  handoff at the merge point costs +18.2 µs (799.6 − 781.4). FA then MLP = 871.7 µs vs FA+MLP 731.6 µs → −140.1 µs
+  (+16.7 µs merge handoff). T=4: −144 µs (GDN) / −143 µs (FA) per layer.
+- **Why 57% of the prediction:** the removed boundary is ≈ 157 µs, not 190 µs, the merge handoff is ≈ 17 µs, and
+  the 65 remaining boundaries got dearer (merged-SOP pickup 86 → 107 µs, gap 107 → 120 µs: the issuer plans and
+  stamps 10 stages instead of 7). Profile accounting: pickup 9.1 → 6.7 ms, boundary gap 13.1 → 7.6 ms, bodies
+  48.9 → 50.1 ms, wall 72.1 → 65.5 ms.
+- **Mechanism (all default OFF, nothing merged):** `SOP::residual_src_stage[]` (0 = the SOP source as today; r > 0 =
+  output of stage r) honoured by `AssignStaticSlabs`' interval colouring, so the MLP's DownAccum residual is the
+  retained mixer out_proj output; `TAPID_MAX_STAGES_PER_NODE` override (≥ 10); merged SOPs `qwen27b_gdn_mlp` /
+  `qwen27b_fa_mlp` (node kinds 52/56) registered only under the override; `--merged` flag in sb_bench,
+  tp_k1_profile and prefill_core_profile. Merged SOPs colour to 4 slabs (the source slot is reused once the
+  retained out_proj output is born), so no extra buffer capacity.
+- **Branch:** `claude/ws-sopmerge` (measured code `303816a`). **Evidence:** `/data/ljy/ws-sopmerge/` (`s4/` correctness,
+  `g10/` strict G1.0, `s5/` A/B JSONs + profiles + decompositions, `run_sopmerge.sh`, `run_meta.txt`).
+
+## S4 — correctness (GPU 5, 2026-09-30 10:44–11:09 UTC, `/data/ljy/ws-sopmerge/s4/`, `g10/`)
+
+- `sb_bench` K=1 T=1/4/16/64/1024 and K=4 T=4/32/64/1024, flag OFF and ON: `all_bit_identical=True`,
+  `max_rel_delta=0.0` vs `/data/ljy/sb/base/ref` (`s4/{OFF,ON}.log`).
+- `prefill_core_profile.py --expect-rel-rms strict --merged`, 4 tokens × 3 repeats: `correct: true`,
+  `rel_rms 0.003905662999636448` = `rel_rms_expected` (`g10/tokens-0004-mode-off-repeat-0*.json`; "mode-off" is the
+  profiler mode, the program is the merged one).
+
+## S5 — A/B (same build, flag OFF vs ON, interleaved ×3, fresh process each; `/data/ljy/ws-sopmerge/s5/`)
+
+Median of 3 per-process medians [per process] (`sb_summary.py --ref OFF`):
+
+| arm | K=1 T=1 ms | T=4 | T=16 | T=64 | T=1024 | K=4 T=4 tok/s | T=32 | T=64 | T=1024 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| OFF (two SOPs/layer) | 67.23 [66.70/67.23/67.31] | 86.78 | 173.95 | 572.38 | 2925.3 | 87.82 | 149.52 | 139.47 | 415.57 |
+| ON (merged) | **61.24** (−8.9%) [61.25/61.04/61.24] | **80.88** (−6.8%) | 167.80 (−3.5%) | 548.77 (−4.1%) | 2900.2 (−0.9%) | 88.67 (+1.0%) | 149.21 (−0.2%) | 138.31 (−0.8%) | 413.86 (−0.4%) |
+
+Profile build (`tp_k1_profile.py --repeats 5`, `tp_k1_decompose.py` → `s5/decompose-T{1,4}.txt`):
+
+| T=1 | wall ms | bodies | pickup | boundary gap | SOP boundaries |
+|---|---:|---:|---:|---:|---:|
+| OFF | 72.12 | 48.95 | 9.12 | 13.05 | 129 |
+| ON | 65.49 | 50.09 | 6.71 | 7.63 | 65 |
+
+| per class, T=1 (µs, mean) | body | pickup | gap |
+|---|---:|---:|---:|
+| qwen27b_gdn / qwen27b_mlp / qwen27b_fa (OFF) | 373.8 / 407.6 / 307.3 | 86.2 / 58.5 / 74.2 | 107.5 / 98.3 / 101.7 |
+| qwen27b_gdn_mlp / qwen27b_fa_mlp (ON) | 799.6 / 731.6 | 107.2 / 94.7 | 120.2 / 116.6 |
+
+T=4 (same files): OFF wall 92.4 ms / 129 boundaries, ON 86.2 ms / 65; gdn 550.6 + mlp 553.8 + boundary 160.0 µs vs
+gdn_mlp 1120.1 µs; fa 423.5 + mlp 553.8 + 160.0 vs fa_mlp 994.2 µs.
 
 ## S1 — how a SOP binds operands, how the program is assembled, how weights reach stages
 
@@ -173,3 +215,4 @@ Boundary removal saves `(190 − 25) µs = 165 µs` per merged layer, × 64 laye
 |---|---|---|---|
 | 2026-09-30 | S1 documented (operand colouring, residual in(1), program assembly, weight resolution); S2 design + prediction written | `5939037` | this doc |
 | 2026-09-30 | S3 implemented: residual_src_stage selector, TAPID_MAX_STAGES_PER_NODE, merged SOPs, --merged flag; merged + default builds green; host-side colouring check n_slabs=4 | `9854394` `bfe41fc` `303816a` | `/data/ljy/worktrees/ws-sopmerge/build-merged/`, `/tmp/slab_check` output (below) |
+| 2026-10-01 | (coordinator) S4/S5 results + verdict written from `/data/ljy/ws-sopmerge/` after the agent hit its API budget; decompositions run | this commit | `s4/`, `g10/`, `s5/`, `s5/decompose-T{1,4}.txt` |
