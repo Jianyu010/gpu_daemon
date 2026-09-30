@@ -356,3 +356,14 @@ restated in the small-batch doc §"Harness"/header, since the source prompt is n
 
 ---
 
+## 进度记录
+
+| date | step | commit | evidence |
+|---|---|---|---|
+| 2026-09-30 | branch `claude/ws-xsop` from `origin/claude/worker-size`; read JobIssuer/CleanupTail/PersistentCore/graph_orchestration/buffer_types + sb-issmark & sb-plan-memo docs | `38ff3c5` | — |
+| 2026-09-30 | Q1 dependency table (5 completion-bound hazards, VERIFIED file:line) | `38ff3c5` | this doc §Q1 |
+| 2026-09-30 | Q2 issue-ahead/release-on-completion mechanism (2-slot publish surfaces + colour depth +1 + one-`fetch_sub` gate) | Q2 commit | this doc §Q2 |
+| 2026-09-30 | Q3 intermediate (2-way `(pc,rows)` plan memo, ≈83 µs/SOP) + Q4 savings/risks/staged plan | Q4 commit | this doc §Q3/§Q4 |
+| 2026-09-30 | final Summary + 进度记录; **status DONE**; no measurement run (all numbers carried from read-only evidence) | this commit | `/data/ljy/sb-issmark/`, `/data/ljy/sb-planmemo/`, `/data/ljy/sb/h6warm/` (read-only) |
+
+
