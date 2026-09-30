@@ -23,10 +23,12 @@
 #include "merged_sop.cuh"
 #include "qwen_tiling.cuh"
 
-// The merged SOPs need 10 stages (kMaxStagesPerNode >= 10) and, with the mixer
-// out_proj output held as the MLP residual, 5 slabs (M_MAX >= 5). Both are
-// compile-time gates; without them this TU registers nothing and the shipped
-// per-half program is unchanged.
+// The merged SOPs need 10 stages (kMaxStagesPerNode >= 10). They do NOT need a
+// larger reserved set than the shipped 7-stage GDN SOP: the interval colouring
+// reuses the free source slot for the MLP half's ping-pong, so they still colour
+// to M_MAX = 4 (source + 2 scratch + sink). The only compile-time gate is the
+// stage cap; without it this TU registers nothing and the shipped per-half
+// program is unchanged.
 #if defined(TAPID_MAX_STAGES_PER_NODE) && TAPID_MAX_STAGES_PER_NODE >= 10
 
 namespace {

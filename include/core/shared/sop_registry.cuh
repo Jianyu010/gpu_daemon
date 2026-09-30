@@ -185,24 +185,6 @@ __host__ __device__ inline uint32_t SopChainScratchSlabs(const SOP& sop)
     return sop.n_stages == 2u ? 1u : 2u;
 }
 
-// Interior (scratch) buffers the interval colouring will actually assign, including
-// the extra retention a merged mixer+MLP SOP needs: when a stage's residual comes
-// from an EARLIER interior output (SOP::residual_src_stage[s] = r, 0 < r < s) that
-// buffer is held past its chain lifetime and the colouring needs one more slab
-// beyond the 2-slot chain ping-pong. Descriptor-only (no KernelDescriptor), so it
-// is callable from the device-side demand path where n_inputs is not reachable.
-// Source-residual stages and no-residual stages both contribute 0 extra, which is
-// why residual_src_stage==0 (source) and "no residual" can share a default.
-__host__ __device__ inline uint32_t SopScratchSlabs(const SOP& sop)
-{
-    uint32_t scratch = SopChainScratchSlabs(sop);
-    for (uint32_t s = 0u; s < sop.n_stages; s++) {
-        const uint8_t r = sop.residual_src_stage[s];
-        if (r != 0u && r < s) scratch += 1u;
-    }
-    return scratch;
-}
-
 // Load-time vocabulary check: a node kind is program-loadable exactly when it has
 // a registered SOP in this binary (the "real SOP registry" replacement
 // IMPLEMENT_step3 §"Existing Code Facts" calls for). Core keeps no hard-coded

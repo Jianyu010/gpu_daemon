@@ -75,8 +75,9 @@ Runtime binding (src/core/device_side/daemon/scheduler_daemons.cu), all colour-d
 - `n_pinned` must be 0 (reserved for the PINNED held-source lease; validated at registries.cu:215).
 
 For the shipped 7-stage GDN SOP this colours to **source(1) + 2 scratch + sink(1) = 4 slabs**,
-exactly `M_MAX`. A 10-stage merged SOP that additionally holds the mixer out_proj output as the MLP
-residual needs **3 scratch ⇒ 5 slabs** (see S2), which is why `M_MAX` must be overridden too.
+exactly `M_MAX`. The merged SOP also colours to 4 (verified in S2): the source slot dies exactly
+when the retained mixer out_proj output is born, so it is reused for the MLP half's ping-pong and
+no `M_MAX` override is needed.
 
 ### S1.4 Program assembly and install
 
@@ -125,10 +126,7 @@ the frozen contract in model_spec.cuh:39-57 and mirrored in python
    (`GroupNodeStorage.groups[]`, `ranges[]/slots[]`, `kDeviceGraphGroupCap`, `kDynamicMaxGroups`)
    grows with it; the shipped default is untouched.
 
-2. **`M_MAX` override** (`config.cuh`): `TAPID_M_MAX`, default 4; merged build passes
-   `-DTAPID_M_MAX=5`. Needed because the merged SOP colours to 5 slabs (see below).
-
-3. **Per-stage residual-source selector** — one new byte-per-stage field on `SOP`
+2. **Per-stage residual-source selector** — one new byte-per-stage field on `SOP`
    (`uint8_t residual_src_stage[MAX_PIPELINE_STAGES]`, default 0 = "residual is the SOP source",
    which is byte-for-byte today's behaviour for the existing zero-initialised SOPs). A stage `s`
    with `residual_src_stage[s] = r > 0` takes `in(1)` from the **output of stage `r`** (an interior
@@ -137,21 +135,22 @@ the frozen contract in model_spec.cuh:39-57 and mirrored in python
      "overwritten two stages later" hazard), and
    - sets `res_slot[s] = slots[1+r]` instead of `slots[0]`.
    The issuer and every other runtime path are **unchanged**: they already bind `in(1)` from
-   `res_slot[stage]`. Only `AssignStaticSlabs`, `SopWorkDemand` and `ValidateSopEnvelope`'s block-set
-   cap learn the selector, via a new descriptor-only helper `SopScratchSlabs(sop)` =
-   `SopChainScratchSlabs(sop)` + (#stages with an intermediate residual source).
+   `res_slot[stage]`. Only `AssignStaticSlabs` learns the selector.
 
-4. **Colouring check for the merged GDN+MLP (10 stages)**. Residual consumers: stage 6 (GDN
-   OutProjAccum → source), stage 9 (MLP DownAccum → stage 6 output). Intervals: source {0,6},
-   chain s0..s5 (2-slot ping-pong), s6 output {6,9} (retained), s7 {7,8}, s8 {8,9}, s9 final sink.
-   Live non-dedicated buffers at stage 8 = {s6 out, s7 out, s8 out} ⇒ **3 scratch + source + sink =
-   5 slabs**, so `M_MAX` must be 5. FA+MLP (8 stages) is the same shape (source {0,4}, s4 out
-   {4,7}, s5..s6, s7 final) ⇒ also 5 slabs.
+3. **Colouring check for the merged GDN+MLP (10 stages)** — VERIFIED with a host-side
+   `AssignStaticSlabs` harness (see below): residual consumers are stage 6 (GDN OutProjAccum →
+   source) and stage 9 (MLP DownAccum → stage 6 output). The colouring gives **4 slabs**, not 5:
+   source {0,6} dies exactly when stage 6 writes the retained mixer output {6,9}, so the freed
+   source slot is reused for the MLP half's ping-pong, and the retained mixer output only needs its
+   own slot. `res_slot[9] = slot of stage 6's output`, `res_slot[6] = slot 0`. Hence **no
+   `M_MAX` override is needed** — the merged SOPs fit the shipped `M_MAX = 4`. FA+MLP is the same
+   (source {0,4}, s4 out {4,7}, `res_slot[7] = slot of stage 4`).
 
-5. **Merged SOPs** are new node kinds (`qwen27b_gdn_mlp`, `qwen27b_fa_mlp`) compiled only when
-   `TAPID_MAX_STAGES_PER_NODE >= 10`; the existing SOPs/kind/program are untouched. `REGISTER_SOP_TILING`
-   is extended to accept 10 stage functions. A python flag/env var (`--merged` /
-   `TAPID_SOP_MERGE=1`) selects a merged program variant; default is today's program.
+4. **Merged SOPs** are new node kinds (`qwen27b_gdn_mlp` = BlockClass 52, `qwen27b_fa_mlp` = 56)
+   compiled only when `TAPID_MAX_STAGES_PER_NODE >= 10`; the existing SOPs/kinds/program are
+   untouched. `REGISTER_SOP_TILING` is extended to accept 10 stage functions. A python flag
+   (`--merged`, threaded into `production_pipeline(..., merged=...)`) selects a merged program
+   variant; default is today's program.
 
 ### Prediction (stated before coding)
 
