@@ -247,3 +247,112 @@ slot"), which is precisely the "ahead-of-time graph direction" flagged in the sm
 recommendation.
 
 ---
+
+## Q3 — cheaper intermediate step (pre-stamp plan, publish at completion)
+
+The Q2 mechanism needs two publish surfaces and a colour-depth change — correct, but larger than the
+first move. A **cheaper intermediate** exists and is precisely the part of Q2 that does *not* touch the
+ledger or the workers: precompute the **plan half** of the issuer serial (Q1 rows 2/5/9/16-partial =
+everything that is a pure function of `(pc, rows, cols, program version, weight-pool epoch)`) while the
+issuer idles, and on completion run only the **publish half** (Q1 rows 1/7/8/10/11/12/13/14/15).
+
+This is H6 (`claude/sb-plan-memo`) done right. H6's own verdict was REFUTED *not* because the plan is
+non-memoizable, but because its key — a single entry per pc including `grid_rows` — thrashes under
+sb_bench's interleaved-T protocol (K=1 hits 0/2580) and only hits off the critical path at K=4 (46 %).
+The fix is the memo's *index*, not its contents: a small **2-way set-associative table keyed by
+`(pc, grid_rows)`** (two rows per pc suffices to remember the T that recurs) — the H6 doc itself names
+this as its own limitation ("one entry per (pc, grid_rows), e.g. a small set-associative or 2–3-way
+table").
+
+### Estimated saving, from the sb-issmark per-checkpoint table
+
+The plan half = sum over the early-computable blocks (sb-issmark §"Issuer serial (thread 0)", T=1,
+median µs/SOP, 129 SOPs):
+
+| block (start→end) | µs/SOP | source | early? |
+|---|---:|---|---|
+| got_source → sop_resolved | 4.80 | sb-issmark table | yes |
+| gather_bound → pinned_opened | 1.38 | (dormant no-op) | yes |
+| pinned_opened → window_recipe | 1.86 | (program flags) | yes |
+| scoreboard_claimed → tile_plan_done | 15.71 | | yes |
+| StampStart → stage0 (prototype stamp, ABI half) | 15.30 | | partial (~all but 2 pointer fields) |
+| stage1→…→stage6 prototype stamps | 7.36+8.16+6.72+7.36+7.42+7.42 ≈ 44.44 | | partial |
+| **plan half subtotal** | **≈ 83.5 µs** | | |
+
+The prototype stamps are only *partial*: their `in[0]/output` pointers come from
+`BuildGraphSlabTable` (completion-bound, `scheduler_daemons.cu:3212-3233`), so ~2 pointer stores per
+stage re-resolve at publish. Net publish-half cost ≈ 122.4 − 83.5 + (small re-bind) ≈ **40 µs/SOP**
+instead of 122.4. Hidden ≈ **83 µs/SOP**.
+
+- **T=1:** 129 SOPs × 83 µs ≈ **10.7 ms** (≈ 16 % of 67 ms). Compare H6's *failed* 1-entry memo which
+  measured −1.9 ms; the difference is that a 2-way `(pc, rows)` key actually hits under interleaved T.
+- **T=4:** the issuer serial blocks are T-independent (sb-issmark §T=4: tile-plan 15.84, stage0 15.30,
+  etc. — only `init_sb_done→graph_published` grows with T), so the same ≈ 83 µs/SOP ≈ **10.7 ms** of
+  86 ms (≈ 12 %).
+
+**Refutation bar (pre-stated):** the intermediate is worth shipping only if it clears T=1 −2 ms
+(H6's own bar, small-batch doc §H6) — it predicts −10.7 ms. It does **not** require the colour change,
+a second graph instance, or any worker/scheduler edit: it is a memo read/write on thread 0 plus the
+re-bind, fully behind a default-off macro.
+
+---
+
+## Q4 — estimated savings, risks, staged implementation plan
+
+### Savings arithmetic (shown)
+
+Inputs (all VERIFIED measurements): boundary = 190 µs/SOP at T=1 (128 boundaries), = 195 µs at T=4;
+issuer serial 122.4 µs, source-wait 17.5 µs, CleanupTail 31.8 µs, pickup 4.2 µs
+(sb-issmark §"Full-boundary accounting"); 129 SOPs/request; production T=1 ≈ 67 ms, T=4 ≈ 86 ms.
+
+**Q2 (full issue-ahead).** Hidden per boundary = issuer serial + source-wait = 122.4 + 17.5 = 139.9 µs,
+minus the replacement handoff (the gate `fetch_sub` *replaces* the `ParkPublish` store at
+`scheduler_daemons.cu:3903-3914`, so ≈ 0 net; the issuer's issue-ahead work runs during the ≈ 427 µs
+idle, off the critical path). Remaining boundary ≈ CleanupTail 31.8 + release ~1 + pickup 4.2 ≈ **37 µs**.
+
+- **T=1:** 129 × 139.9 ≈ **18.05 ms** saved ⇒ 67 → **≈ 49 ms** (≈ **27 %**).
+- **T=4:** boundary 195 µs, issuer 125.2 + wait 18.1 = 143.3 µs/SOP ⇒ 129 × 143.3 ≈ **18.5 ms** ⇒
+  86 → ≈ 67.5 ms (≈ **21 %**; smaller share because compute bodies dominate at T=4).
+
+This matches the prompt's stated upper bound (129 × (122 + 17.5) ≈ 18 ms).
+
+**Q3 (plan memo only).** ≈ 83 µs/SOP ⇒ **10.7 ms** at T=1 (≈ 16 %), ≈ 10.7 ms at T=4 (≈ 12 %).
+
+### Risks (each with a mitigation)
+
+| # | risk | severity | mitigation |
+|---|---|---|---|
+| 1 | colour depth +1 raises per-batch `reserve_peak` → fewer concurrent requests at fixed work-pool/slab cap | medium | bound the two-live-SOP depth to K=1–4 decode only; `SopWorkDemand`/`set_program` validation already refuse over-demand (`graph_orchestration.cu:72`, W2 `InvalidTileChoice` lesson) |
+| 2 | two graph slots per request halves effective concurrency at `N_SCORE_BOARD=16` | medium | the *boards* are not duplicated (only graph instances + `NodeRuntime`), so `N_SCORE_BOARD` unchanged; worst case pin 2 graph slots/request ⇒ raise `kDynamicMaxLists` capacity headroom, not the board count |
+| 3 | cross-SOP `deps` token must never double-release or be released before n's retire | high | the release is anchored at the existing single-writer `RetireDynamicJob` node verdict (`workers.cu:368-390`); poison on error path (Q2) |
+| 4 | `DynamicFrontierPop`/`AcquireDynamicJob` rotation could starve a request with two live lists | low | the parked n+1 lists are *not* published until released, so the frontier never sees two lists of one request simultaneously |
+| 5 | TP/multi-card regression | high | explicitly excluded from stage 1; device-boundary SOPs keep today's serial issue (Q2) |
+| 6 | trace/profiler consumers (`sb_issuer_marks.py`, `prefill_core_profile.py`) rely on event order | medium | add events by append (like `IssuerMark`); keep `FirstJobStart`/`LastJobEnd`/`StampComplete` anchors |
+
+### Staged implementation plan (gates at each stage)
+
+- **Stage 0 — measure (already done).** The sb-issmark table and small-batch "Line 3" numbers are the
+  baseline; no new run needed. Gate: none.
+- **Stage 1 — Q3 plan memo, 2-way `(pc, rows)` key, default-off macro.** Build (no GPU):
+  `make ARCH=sm_89 -j32 tapid-pyshim tapid-profile-pyshim op-body-bench`. Verify bit-identity and the
+  −2 ms bar with an interleaved `sb_bench` A/B (memo ON vs OFF, one `gpu run`, fresh process per arm).
+  Gates: `scripts/run_gates.sh --arch sm_89 --gpus "0 1 2 3"`, `sop_test`, pipeline tests; strict G1.0
+  (`prefill_core_profile.py --expect-rel-rms strict`).
+- **Stage 2 — Q2 mechanism, single-card, decode-only.** 2-slot `NodeRuntime`/`DynamicGraphInstance` +
+  colour depth +1 + parked lists + `CleanupTail` gate release. Same A/B + gates; `all_bit_identical`
+  must be true (the release order changes nothing about per-output k-order).
+- **Stage 3 — K>1 and multi-card.** Enable issue-ahead for K=2–4 and the non-device-boundary multi-card
+  SOPs; re-run the K=4 throughput A/B and TP2 gates; prove no regression at the boundary (movement gate).
+- **Stage 4 — owner decision.** Ship only if Stage 2/3 clear the acceptance rules below.
+
+### Acceptance rules (from `docs/superpowers/prompts/2026-09-29-worker-size-exploration.md`,
+restated in the small-batch doc §"Harness"/header, since the source prompt is not in this worktree)
+
+1. Strict G1.0 correctness: every `sb_bench` output bit-identical to `/data/ljy/sb/base/ref`
+   (`all_bit_identical == true`, `max_rel_rms_relative_delta == 0.0`).
+2. No deterioration at K=1 T=1/4/16/64/1024 and K=4 4/32/64/1024 beyond inter-process spread.
+3. Measurable improvement (Q3: T=1 −2 ms bar; Q2: T=1 −5 ms to be worth the architectural cost).
+4. Full 4-GPU `scripts/run_gates.sh` ALL PASS (20/20).
+
+---
+
