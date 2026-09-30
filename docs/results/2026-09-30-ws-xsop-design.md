@@ -28,7 +28,7 @@ marked `VERIFIED` (read in code) or `ASSUMED`, and carries `file:line`.
   by `(pc, rows)`): hides only the plan half, ≈ **80 µs/SOP ≈ 10 ms per T=1 request**.
 - **Q4.** Arithmetic, risks, and a 4-stage implementation plan with the existing gates
   (`scripts/run_gates.sh`, `sop_test`, pipeline tests) and the acceptance rules.
-- **branch / final commit:** `claude/ws-xsop` (see 进度记录).
+- **branch / final commit:** `claude/ws-xsop` @ `6f04287`.
 - **evidence:** none produced (measurement-free); referenced read-only evidence:
   `/data/ljy/sb-issmark/`, `/data/ljy/sb-planmemo/`, `/data/ljy/sb/h6warm/`, `/data/ljy/sb/base/ref`.
 
