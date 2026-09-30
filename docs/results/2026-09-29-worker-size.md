@@ -327,6 +327,24 @@ Numbers from these jobs are to be checked against the gpu_node logs before being
 | `ws-tilemech` | is the T=16/64 gain a tiling effect (feed tiling n_workers=240 at 120 workers), and does it help production | `claude/ws-tilemech` | `docs/results/2026-09-30-ws-tilemech.md` | `/data/ljy/ws-tilemech/` | `docs/superpowers/prompts/2026-09-30-hplaptop-ws-tilemech.txt` | `WS_TILEMECH_END` |
 | `ws-xsop` | design study (no core change): issue SOP n+1 before SOP n completes, release on completion | `claude/ws-xsop` | `docs/results/2026-09-30-ws-xsop-design.md` | `/data/ljy/ws-xsop/` (only if measured) | `docs/superpowers/prompts/2026-09-30-hplaptop-ws-xsop.txt` | `WS_XSOP_END` |
 
+### Outcomes (all three DONE 2026-09-30; coordinator re-read the production sb_bench JSONs on gpu_node — medians match)
+
+- **ws-t1prof** (`claude/ws-t1prof` @ `f38a5d3`, `/data/ljy/ws-t1prof/`): production T=1 lb2w120 74.19 ms vs lb2w240
+  82.40 ms (3 processes each, bit-identical). Profile decomposition (agent-derived, not re-derived by me): the
+  +8.2 ms is intra-SOP stage handoff +5.98, worker pickup +2.23, SOP boundary gap +2.13, stage bodies −1.66 ms
+  (bodies got FASTER: staged down 157 → 118 µs/job). Step 2 forced 48-column staged tiles at 240 workers: T=1
+  88.13 ms (worse), handoff/pickup/gap unchanged → the loss is not the tiling; it scales with the worker count.
+  "Frontier polling by 240 workers" is the agent's inference, not measured.
+- **ws-tilemech** (`claude/ws-tilemech` @ `6a6a10b`, `/data/ljy/ws-tilemech/`): H-M REFUTED — 120 workers at 128 regs
+  with tiling fed n_workers=240 recovers only 17.2% (T=16) / 9.8% (T=64) of the lb2w240 gain, and is +33% slower
+  at T=4 (two waves of finer tiles); the gain needs the 240 real CTAs. H-P REFUTED — production fed n_workers=240:
+  T=1 +8.9%, T=4 +39.3%, T=16 +13.4%, K=4 T=4 −34.8%, T=64 −1.9%, T=1024 +0.2%. No change recommended.
+- **ws-xsop** (`claude/ws-xsop` @ `6f04287`, design only, no run): issuer serial work = plan half ≈ 80 µs (function of
+  pc + rows) + publish half ≈ 72 µs (blocked by per-request ScoreBoard/DynamicGraphInstance/NodeRuntime reuse, ledger
+  slab WAR, predecessor sink published only in CleanupTail). Mechanism: double-buffered publish surfaces +
+  a cross-SOP dependency counter released by one fetch_sub in CleanupTail; bound ≈ 18 ms per T=1 request.
+  Cheaper step: 2-way plan memo keyed (pc, rows) ≈ 10 ms per T=1 request (estimate; H6's 1-way memo measured −1.9 ms).
+
 Prepared but NOT dispatched (value dropped after the W2 verdict; only relevant if a ≤ 128-register design is
 reopened): `2026-09-30-hplaptop-ws-thinu128.txt`, `2026-09-30-hplaptop-ws-gumicro128.txt`.
 
@@ -346,3 +364,4 @@ reopened): `2026-09-30-hplaptop-ws-thinu128.txt`, `2026-09-30-hplaptop-ws-gumicr
 | 2026-09-30 | W2 run 2: all bit-identical; **W2 verdict REFUTED** (T=1 +10.9% vs lb2w120, staged stages not faster at 2 CTAs/SM; T=16/64 −37/−30% unexplained); W3 not opened | this commit | `/data/ljy/ws/w2b/summary.md`, `w2b/big/` |
 
 | 2026-09-30 | dispatched hp-laptop ws-t1prof / ws-tilemech / ws-xsop (index above) | this commit | `~/oc-tasks/ws-*/` on hp-laptop |
+| 2026-09-30 | hp-laptop jobs DONE; outcomes recorded (t1prof: loss = handoff/pickup, not bodies; tilemech: H-M/H-P refuted; xsop: design ≤ 18 ms/T=1) | this commit | branches `claude/ws-{t1prof,tilemech,xsop}` |
