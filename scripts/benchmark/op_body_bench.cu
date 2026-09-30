@@ -63,6 +63,7 @@ constexpr uint32_t kStride = (uint32_t)TOKEN_COL_CAP;
 constexpr uint32_t kWorkerBlockX = 16u;
 constexpr uint32_t kWorkerBlockY = 16u;
 constexpr uint32_t kRngSeed = 20260914u;
+constexpr uint32_t kTraceJobs = 64u;   // ws-thrcta T1: per-CTA first-job records
 
 struct Plan {
     FuncType op;
@@ -80,6 +81,15 @@ struct Plan {
     uint64_t* span_ns;
     uint32_t* failed;
     uint32_t* peak_ctas;
+    // ws-thrcta T1 (measurement-only, gated by --trace): per-CTA %smid and
+    // per-job start/end globaltimer records for the first kTraceJobs jobs of
+    // each CTA, plus the first-job start time. default off (all null).
+    uint32_t trace;
+    uint32_t* smid;
+    uint64_t* first_start;
+    uint64_t* job_start;
+    uint64_t* job_end;
+    uint32_t* job_cnt;
 };
 
 __device__ __forceinline__ uint64_t Now()
@@ -87,6 +97,13 @@ __device__ __forceinline__ uint64_t Now()
     uint64_t t = 0;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
     return t;
+}
+
+__device__ __forceinline__ uint32_t Smid()
+{
+    uint32_t smid = 0;
+    asm volatile("mov.u32 %0, %%smid;" : "=r"(smid));
+    return smid;
 }
 
 __device__ uint64_t AgreeEpoch(AU64* epoch, uint64_t startup_ns)
@@ -120,17 +137,20 @@ void BodyKernel(const Plan* p)
     // concurrent-CTA peak for this shape (min(requested CTAs, jobs, residency)).
     if (t.linear_id == 0u) atomicAdd((unsigned int*)p->peak_ctas, 1u);
     const tapid::WorkerBodyFn body = WorkerBodyFor(p->op);
+    const uint32_t trace = p->trace;
 
     uint64_t win_beg = 0u, win_end = 0u;
     if (t.linear_id == 0u) {
         s_stop = 0u;
         win_beg = AgreeEpoch(p->epoch, p->startup_ns) + p->warm_ns;
         win_end = win_beg + p->window_ns;
+        if (trace) p->smid[b] = Smid();
     }
     __syncthreads();
 
     uint32_t j = b;
     uint64_t done = 0u, first = 0u, last = 0u;
+    uint32_t jt = 0u;    // trace: records written for this CTA
     while (true) {
         const uint32_t rg = j / p->col_groups, cg = j % p->col_groups;
         tapid::TileCtx ctx{};
@@ -155,6 +175,8 @@ void BodyKernel(const Plan* p)
         ctx.n_wt = p->n_wt;
         ctx.params.extended.metadata = p->param_metadata;
         ctx.tl = t;
+        uint64_t t_pre = 0u;
+        if (t.linear_id == 0u && trace && jt < kTraceJobs) t_pre = Now();
         const bool ok = body != nullptr && body(ctx);
         if (!__syncthreads_and(ok) && t.linear_id == 0u) p->failed[b] = 1u;
         j += p->W;
@@ -164,7 +186,15 @@ void BodyKernel(const Plan* p)
             if (now >= win_end) {
                 s_stop = 1u;
             } else if (now >= win_beg) {
-                if (done == 0u) first = now;
+                if (done == 0u) {
+                    first = now;
+                    if (trace) p->first_start[b] = t_pre;
+                }
+                if (trace && jt < kTraceJobs) {
+                    p->job_start[b * kTraceJobs + jt] = t_pre;
+                    p->job_end[b * kTraceJobs + jt] = now;
+                    p->job_cnt[b] = ++jt;
+                }
                 last = now;
                 done++;
             }
@@ -212,6 +242,7 @@ int main(int argc, char** argv)
     std::vector<std::string> shapes_s{"4x256", "32x128"};   // rows x cols per job
     std::string label = "lib";
     bool list_ops = false;
+    bool trace = false;
     for (int a = 1; a < argc; a++) {
         const std::string k = argv[a];
         auto val = [&]() { return a + 1 < argc ? std::string(argv[++a]) : std::string(); };
@@ -223,11 +254,13 @@ int main(int argc, char** argv)
         else if (k == "--window-ms") window_ms = (uint32_t)std::stoul(val());
         else if (k == "--label") label = val();
         else if (k == "--list-ops") list_ops = true;
+        else if (k == "--trace") trace = true;
         else {
             std::printf("usage: op_body_bench [--ops gate_up,down_accum,...] "
                         "[--shapes 4x256,32x128]\n"
                         "  [--ctas N_WORKERS_PER_DEVICE] [--rounds 3] [--window-ms 1200] [--label L] "
-                        "[--list-ops]\n");
+                        "[--list-ops]\n"
+                        "  [--trace] (ws-thrcta T1: per-CTA %%smid + per-job timing walk)\n");
             return 2;
         }
     }
@@ -320,12 +353,24 @@ int main(int argc, char** argv)
     uint64_t* span = nullptr;
     uint32_t* failed = nullptr;
     uint32_t* peak_ctas = nullptr;
+    uint32_t* smid = nullptr;
+    uint64_t* first_start = nullptr;
+    uint64_t* job_start = nullptr;
+    uint64_t* job_end = nullptr;
+    uint32_t* job_cnt = nullptr;
     CU_OK(cudaMallocManaged(&plan, sizeof(Plan)));
     CU_OK(cudaMallocManaged(&epoch, sizeof(AU64)));
     CU_OK(cudaMallocManaged(&done, W * sizeof(uint64_t)));
     CU_OK(cudaMallocManaged(&span, W * sizeof(uint64_t)));
     CU_OK(cudaMallocManaged(&failed, W * sizeof(uint32_t)));
     CU_OK(cudaMallocManaged(&peak_ctas, sizeof(uint32_t)));
+    if (trace) {
+        CU_OK(cudaMallocManaged(&smid, W * sizeof(uint32_t)));
+        CU_OK(cudaMallocManaged(&first_start, W * sizeof(uint64_t)));
+        CU_OK(cudaMallocManaged(&job_start, W * kTraceJobs * sizeof(uint64_t)));
+        CU_OK(cudaMallocManaged(&job_end, W * kTraceJobs * sizeof(uint64_t)));
+        CU_OK(cudaMallocManaged(&job_cnt, W * sizeof(uint32_t)));
+    }
 
     // Two activation blocks (input, residual) and one output, DataBlock-shaped.
     const size_t act_elems = (size_t)max_rows * kStride;
@@ -412,11 +457,24 @@ int main(int argc, char** argv)
                 plan->span_ns = span;
                 plan->failed = failed;
                 plan->peak_ctas = peak_ctas;
+                plan->trace = trace ? 1u : 0u;
+                plan->smid = smid;
+                plan->first_start = first_start;
+                plan->job_start = job_start;
+                plan->job_end = job_end;
+                plan->job_cnt = job_cnt;
                 epoch->store(0u, cuda::memory_order_relaxed);
                 std::memset(done, 0, W * sizeof(uint64_t));
                 std::memset(span, 0, W * sizeof(uint64_t));
                 std::memset(failed, 0, W * sizeof(uint32_t));
                 *peak_ctas = 0u;
+                if (trace) {
+                    std::memset(smid, 0, W * sizeof(uint32_t));
+                    std::memset(first_start, 0, W * sizeof(uint64_t));
+                    std::memset(job_start, 0, W * kTraceJobs * sizeof(uint64_t));
+                    std::memset(job_end, 0, W * kTraceJobs * sizeof(uint64_t));
+                    std::memset(job_cnt, 0, W * sizeof(uint32_t));
+                }
                 const dim3 block(kWorkerBlockX, kWorkerBlockY);
                 BodyKernel<<<W, block, kSmemBytes>>>(plan);
                 CU_OK(cudaGetLastError());
@@ -443,6 +501,39 @@ int main(int argc, char** argv)
                             peak, occupancy_ctas,
                             Median(us), stage, wall, aggregate_cta_seconds, n_failed);
                 std::fflush(stdout);
+                if (trace && round == 0u) {
+                    // Per-CTA walk: smid, done, us/job (ns), first-job start, then
+                    // up to 8 (start,end) job timestamp pairs, all %globaltimer ns.
+                    for (uint32_t b = 0; b < active; b++) {
+                        const double us_ns = done[b] >= 2u ? (double)span[b] / (double)(done[b] - 1u) : 0.0;
+                        std::printf("trace,%s,%s,%u,%u,%u,%u,%u,%.0f,%llu",
+                                    label.c_str(), spec->name, rows, cols, b, smid[b], done[b],
+                                    us_ns, (unsigned long long)first_start[b]);
+                        const uint32_t nt = job_cnt[b] < 8u ? job_cnt[b] : 8u;
+                        for (uint32_t t2 = 0; t2 < nt; t2++) {
+                            std::printf(",%llu,%llu",
+                                        (unsigned long long)job_start[b * kTraceJobs + t2],
+                                        (unsigned long long)job_end[b * kTraceJobs + t2]);
+                        }
+                        std::printf("\n");
+                    }
+                    // Per-SM co-residency: which CTAs share one %smid, and their us/job.
+                    std::vector<std::vector<std::pair<uint32_t, double>>> by_sm;
+                    for (uint32_t b = 0; b < active; b++) {
+                        const uint32_t s = smid[b];
+                        if (s >= by_sm.size()) by_sm.resize(s + 1u);
+                        const double us_ns = done[b] >= 2u ? (double)span[b] / (double)(done[b] - 1u) : 0.0;
+                        by_sm[s].push_back({b, us_ns / 1e3});
+                    }
+                    for (uint32_t s = 0; s < by_sm.size(); s++) {
+                        if (by_sm[s].empty()) continue;
+                        std::printf("smid,%s,%s,%u,%u,%u", label.c_str(), spec->name, rows, cols, s);
+                        for (const auto& pr : by_sm[s]) {
+                            std::printf(",%u=%.2f", pr.first, pr.second);
+                        }
+                        std::printf("\n");
+                    }
+                }
                 results.push_back(Res{spec->name, rows, cols, plan->jobs, Median(us), stage, wall});
             }
         }
@@ -464,6 +555,10 @@ int main(int argc, char** argv)
             std::printf("%-18s %5u %5u %5u %9.1f %9.2f %8.3f\n", op_name.c_str(), rows, cols,
                         jobs, Median(u), Median(st), Median(wa));
         }
+    }
+    if (trace) {
+        cudaFree(smid); cudaFree(first_start);
+        cudaFree(job_start); cudaFree(job_end); cudaFree(job_cnt);
     }
     return 0;
 }
