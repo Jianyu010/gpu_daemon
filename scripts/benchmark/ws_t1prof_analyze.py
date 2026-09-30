@@ -103,8 +103,8 @@ def _intra_sop_handoff(configs):
                 steps, _ = _decompose_rank(
                     w["trace"][rank]["records"], node_names, rank)
                 for sop_name, c in _class_summary(steps).items():
-                    if c["body"]:
-                        sop_body.setdefault(sop_name, []).append(sum(c["body"]))
+                    if c.get("body_sum_ns"):
+                        sop_body.setdefault(sop_name, []).append(c["body_sum_ns"])
     out = {}
     for sop in sorted(set(sop_body) | set(stage_body)):
         sb = _median(sop_body.get(sop, []))
