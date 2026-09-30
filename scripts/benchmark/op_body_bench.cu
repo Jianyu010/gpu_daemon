@@ -60,8 +60,8 @@ using AU64 = cuda::atomic<uint64_t, cuda::thread_scope_device>;
 constexpr uint32_t kBenchmarkVersion = 2u;
 constexpr uint32_t kSmemBytes = (uint32_t)WORKER_OP_MAX_SMEM_BYTES;
 constexpr uint32_t kStride = (uint32_t)TOKEN_COL_CAP;
-constexpr uint32_t kWorkerBlockX = 16u;
-constexpr uint32_t kWorkerBlockY = 16u;
+constexpr uint32_t kWorkerBlockX = (uint32_t)WORKER_BLOCK_X;
+constexpr uint32_t kWorkerBlockY = (uint32_t)WORKER_BLOCK_Y;   // = N_THREADS_PER_WORKER / 16
 constexpr uint32_t kRngSeed = 20260914u;
 constexpr uint32_t kTraceJobs = 64u;   // ws-thrcta T1: per-CTA first-job records
 
@@ -123,7 +123,7 @@ __device__ uint64_t AgreeEpoch(AU64* epoch, uint64_t startup_ns)
 #define N_OMNI_MIN_BLOCKS_PER_SM 1
 #endif
 // Same residency / register cap as omni_entry (config.cuh).
-__global__ __launch_bounds__(256, N_OMNI_MIN_BLOCKS_PER_SM)
+__global__ __launch_bounds__(N_THREADS_PER_WORKER, N_OMNI_MIN_BLOCKS_PER_SM)
 void BodyKernel(const Plan* p)
 {
     __shared__ uint32_t s_stop;
@@ -208,6 +208,45 @@ void BodyKernel(const Plan* p)
     }
 }
 
+// ws-thrcta T2: single-shot output pass for bit-identity checking. Grid = jobs;
+// CTA b runs job b exactly once and exits, so every output element is written
+// exactly once (bit-identity of the same-shape run across thread counts).
+__global__ __launch_bounds__(N_THREADS_PER_WORKER, N_OMNI_MIN_BLOCKS_PER_SM)
+void ChecksumKernel(const Plan* p)
+{
+    ThreadLayout t;
+    t.linear_id = threadIdx.y * blockDim.x + threadIdx.x;
+    t.stride = blockDim.x * blockDim.y;
+    const uint32_t b = blockIdx.x;
+    if (b >= p->jobs) return;
+    const tapid::WorkerBodyFn body = WorkerBodyFor(p->op);
+    const uint32_t rg = b / p->col_groups, cg = b % p->col_groups;
+    tapid::TileCtx ctx{};
+    ctx.row_beg = rg * p->rpg;
+    ctx.row_end = min(ctx.row_beg + p->rpg, p->R);
+    ctx.col_beg = cg * p->cpj;
+    ctx.col_end = min(ctx.col_beg + p->cpj, p->N);
+    ctx.K = p->K;
+    ctx.N = p->N;
+    ctx.in_stride = kStride;
+    ctx.out_stride = kStride;
+    ctx.weight_stride = p->weight_stride;
+    for (uint32_t i = 0u; i < MAX_JOB_INPUTS; i++) ctx.in_[i] = p->in[i];
+    for (uint32_t i = 0u; i < MAX_JOB_WEIGHTS; i++) {
+        ctx.wt_[i] = p->wt[i];
+        ctx.wt_dtype[i] = DType::BF16;
+    }
+    ctx.out_ = p->out;
+    ctx.in_dtype = DType::F32;
+    ctx.out_dtype = DType::F32;
+    ctx.n_in = p->n_in;
+    ctx.n_wt = p->n_wt;
+    ctx.params.extended.metadata = p->param_metadata;
+    ctx.tl = t;
+    const bool ok = body != nullptr && body(ctx);
+    if (!__syncthreads_and(ok) && t.linear_id == 0u) p->failed[b] = 1u;
+}
+
 std::vector<std::string> Split(const std::string& s)
 {
     std::vector<std::string> out;
@@ -229,6 +268,17 @@ double Median(std::vector<double> v)
     return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
 }
 
+// ws-thrcta T2: FNV-1a 64 over the raw bytes of the valid output region.
+uint64_t Fnv1a64(const uint8_t* p, size_t n)
+{
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; i < n; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
 }  // namespace obb
 
 using namespace obb;
@@ -243,6 +293,8 @@ int main(int argc, char** argv)
     std::string label = "lib";
     bool list_ops = false;
     bool trace = false;
+    bool checksum = false;
+    std::string dump_out;
     for (int a = 1; a < argc; a++) {
         const std::string k = argv[a];
         auto val = [&]() { return a + 1 < argc ? std::string(argv[++a]) : std::string(); };
@@ -255,12 +307,15 @@ int main(int argc, char** argv)
         else if (k == "--label") label = val();
         else if (k == "--list-ops") list_ops = true;
         else if (k == "--trace") trace = true;
+        else if (k == "--checksum") checksum = true;
+        else if (k == "--dump-out") dump_out = val();
         else {
             std::printf("usage: op_body_bench [--ops gate_up,down_accum,...] "
                         "[--shapes 4x256,32x128]\n"
                         "  [--ctas N_WORKERS_PER_DEVICE] [--rounds 3] [--window-ms 1200] [--label L] "
                         "[--list-ops]\n"
-                        "  [--trace] (ws-thrcta T1: per-CTA %%smid + per-job timing walk)\n");
+                        "  [--trace] (ws-thrcta T1: per-CTA %%smid + per-job timing walk)\n"
+                        "  [--checksum] [--dump-out DIR] (ws-thrcta T2: single-shot output checksum)\n");
             return 2;
         }
     }
@@ -318,6 +373,10 @@ int main(int argc, char** argv)
     // explicitly, exactly as omni_entry and qwen27b_kernel_test do.
     CU_OK(cudaFuncSetAttribute(BodyKernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
                                (int)kSmemBytes));
+    if (checksum) {
+        CU_OK(cudaFuncSetAttribute(ChecksumKernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                   (int)kSmemBytes));
+    }
 
     // Theoretical residency ceiling for the body kernel at its fixed smem
     // reservation: per-SM CTA count x SM count. Every body runs through the same
@@ -533,6 +592,36 @@ int main(int argc, char** argv)
                             std::printf(",%u=%.2f", pr.first, pr.second);
                         }
                         std::printf("\n");
+                    }
+                }
+                if (checksum && round == 0u) {
+                    // ws-thrcta T2: one clean single-shot pass so every output is
+                    // written exactly once, then FNV-1a over the valid rows x N region.
+                    CU_OK(cudaMemset(d_out, 0, act_elems * sizeof(float)));
+                    ChecksumKernel<<<plan->jobs, block, kSmemBytes>>>(plan);
+                    CU_OK(cudaGetLastError());
+                    CU_OK(cudaDeviceSynchronize());
+                    const size_t ncols = spec->N;
+                    std::vector<float> h_out((size_t)rows * ncols);
+                    for (uint32_t r = 0; r < rows; r++) {
+                        CU_OK(cudaMemcpy(h_out.data() + (size_t)r * ncols,
+                                         d_out + (size_t)r * kStride,
+                                         ncols * sizeof(float), cudaMemcpyDeviceToHost));
+                    }
+                    const uint64_t fnv = Fnv1a64((const uint8_t*)h_out.data(),
+                                                 h_out.size() * sizeof(float));
+                    std::printf("checksum,%s,%s,%u,%u,%016llx\n",
+                                label.c_str(), spec->name, rows, cols, (unsigned long long)fnv);
+                    std::fflush(stdout);
+                    if (!dump_out.empty()) {
+                        const std::string fn = dump_out + "/" + spec->name + "-" +
+                                               std::to_string(rows) + "x" + std::to_string(cols) +
+                                               "-" + label + ".bin";
+                        std::FILE* f = std::fopen(fn.c_str(), "wb");
+                        if (f != nullptr) {
+                            std::fwrite(h_out.data(), sizeof(float), h_out.size(), f);
+                            std::fclose(f);
+                        }
                     }
                 }
                 results.push_back(Res{spec->name, rows, cols, plan->jobs, Median(us), stage, wall});

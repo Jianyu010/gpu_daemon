@@ -21,7 +21,15 @@ inline constexpr uint32_t kWorkersPerDevice = TAPID_WORKERS_PER_DEVICE;
 #else
 inline constexpr uint32_t kWorkersPerDevice = 120u;
 #endif
+// TAPID_THREADS_PER_WORKER overrides the worker CTA thread count for measurement
+// builds only (ws-thrcta T2, op_body_bench-only; the micro-tile bodies and
+// full_attn_prefill assume 256 and are NOT run at other values). Shipped value
+// is 256.
+#ifdef TAPID_THREADS_PER_WORKER
+inline constexpr uint32_t kThreadsPerWorker = TAPID_THREADS_PER_WORKER;
+#else
 inline constexpr uint32_t kThreadsPerWorker = 256u;
+#endif
 inline constexpr uint32_t kMaxTokens = 10240u;
 // TAPID_LIST_GROUP_CAP (measurement builds only, worker-size W2): keep the
 // row-group granularity at the shipped 120 while the worker count changes, so
