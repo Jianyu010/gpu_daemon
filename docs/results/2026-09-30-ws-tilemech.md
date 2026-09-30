@@ -15,7 +15,8 @@ Branch `claude/ws-tilemech` (cut from `origin/claude/worker-size` @ `f440627`). 
   workers): **REFUTED** — no gain; a loss: T=1 +8.9%, T=4 **+39.3%**, T=16 +13.4%, K=4 T=4
   **−34.8%**, K=4 T=32 −9.3%; only T=64 (−1.9%) and T=1024 (+0.2%) are flat. No candidate change is
   recommended.
-- Branch `claude/ws-tilemech`, final commit `e304797`. Evidence: `/data/ljy/ws-tilemech/`.
+- Branch `claude/ws-tilemech` (tip = this commit; substantive work + verdicts in `3f9913a`).
+  Evidence: `/data/ljy/ws-tilemech/`.
 
 ## Facts (from `docs/results/2026-09-29-worker-size.md`, `/data/ljy/ws/w2b/summary.md`)
 
