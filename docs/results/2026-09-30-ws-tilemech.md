@@ -88,8 +88,58 @@ regressed because the list-group cap (120) forces large row tiles regardless.
 | A | build-… `--maxrregcount=128 -DTAPID_OMNI_MIN_BLOCKS_PER_SM=2 -DTAPID_TILING_N_WORKERS=240` | 120 | 1 (126≤132) | 128 | **240** |
 | lb2w240 | ws-w2 `build-lb2w240g` | 240 | 2 | 128 | 240 (real) |
 
+## Offline tile dump (CPU, step 2)
+
+Tool `scripts/benchmark/tile_dump.cu` (`make tile-dump`, runs with no GPU; host registry mirrors fill at
+static-init). It reproduces the host-side extent + tiling resolution of
+`graph_builder.cuh::ResolveSopChoicesAtRows` exactly, sweeping only the `TileQuery.n_workers` field
+over {120, 240} with `kListGroupCap` and the cost table held at shipped values. Full raw dump:
+`/data/ljy/ws-tilemech/tile_dump.txt` (commit `33fb7a2`). Below, the tile **changes** between
+n_workers 120 → 240 at rows 16 and 64 (the rows with the W2 gain); rows 1/4/1024 differ only where noted.
+
+### rows = 16 (the −37.5% W2 gain row)
+
+| stage | nw=120 | nw=240 | change at cap 128 |
+|---|---|---|---|
+| gate_up | 16×256 thin (68 jobs, 1 wave) | 8×256 thin (136 jobs, 1 wave) | **16-row thin → 8-row**: the 16-row thin chain collapses +216% at 128 regs (W1) |
+| qkv_proj | 8×256 thin (112 jobs) | 16×64 staged (224 jobs) | thin 8-row → **staged 16-row 64-col** (staged fits 128 regs, ≤ +7%) |
+| gdn_input_proj | 4×256 thin (260 jobs, 3 waves) | 8×256 thin (130 jobs, 1 wave) | 3 waves → 1 wave; 4→8 rows |
+| down_accum | 16×48 staged (107 jobs) | 16×24 staged (214 jobs) | staged narrower (no reg cost either way) |
+| out_proj_accum | 16×48 staged (107 jobs) | 16×24 staged (214 jobs) | staged narrower |
+
+### rows = 64 (the −29.8% W2 gain row)
+
+| stage | nw=120 | nw=240 | change at cap 128 |
+|---|---|---|---|
+| down_accum | 4×256 thin (320 jobs, 3 waves) | 8×256 thin (160 jobs, 1 wave) | 4-row thin → 8-row thin; 3→1 wave |
+| out_proj_accum | 4×256 thin (320 jobs, 3 waves) | 8×256 thin (160 jobs, 1 wave) | 4-row thin → 8-row thin; 3→1 wave |
+| fa_out_proj | 4×256 thin (320 jobs, 3 waves) | 8×256 thin (160 jobs, 1 wave) | 4-row thin → 8-row thin; 3→1 wave |
+| gate_up | 8×256 (544 jobs, 5 waves) | 8×256 (544 jobs, 3 waves) | same tile, fewer waves (extra-CTA effect) |
+| qkv_proj | 8×256 (448 jobs, 4 waves) | 8×256 (448 jobs, 2 waves) | same tile, fewer waves |
+
+### rows = 1 / 4 / 1024 (no tile change, or a change that hurts at T=1)
+
+- rows=1: every GEMM tile is IDENTICAL at 120 vs 240 (the 240 build only narrows the *staged* tiles
+  down/out_proj/fa_out/qkv 48→24 cols, which W2 measured as wall-neutral); the T=1 +10.9% loss of lb2w240
+  is therefore NOT a tiling effect — consistent with the W2 "unexplained T=1 loss" note and with
+  `ws-t1prof` (a separate job).
+- rows=4: gate_up 4×256→2×256, gdn_input 4→2 rows, qkv 2×256→4×64 staged; down/out_proj staged narrower.
+- rows=1024: every GEMM tile is 128×128 at BOTH 120 and 240 (only waves halve) — so feeding n_workers=240
+  cannot rescue T=1024 at 128 regs; the +182% regression is a real 128-reg cost, not a tiling artifact.
+
+### Reading (offline, no GPU)
+
+Feeding `n_workers=240` changes the cost-driven GEMM choices exactly where W2 measured the gain: at T=16
+the collapse-prone 16-row thin bodies (gate_up) and 4-row-thin gdn_input are replaced by 8-row thin /
+16-row staged; at T=64 the 4-row thin down/out_proj/fa_out become 8-row thin and drop from 3 waves to 1.
+This is precisely the set of bodies W1 showed collapsing at 128 registers. The offline mechanism is
+consistent with H-M; the A/B (step 5) now tests whether a 120-worker 128-reg build fed n_workers=240
+reproduces the gain (i.e. the tile choice, not the extra CTAs, is the cause).
+
 ## 进度记录
 
 | date | step | commit | evidence |
 |---|---|---|---|
 | 2026-09-30 | branch `claude/ws-tilemech`; doc with facts + H-M/H-P + plan | (this commit) | — |
+
+| 2026-09-30 | step 2 offline tile dump (tile_dump.cu): tile choices at nw 120/240; mechanism consistent with H-M | `33fb7a2` | `/data/ljy/ws-tilemech/tile_dump.txt` |
