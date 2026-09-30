@@ -237,7 +237,14 @@ static const size_t   MAX_SECTION_STEPS    = 8;            // steps in one secti
 static const size_t   MAX_PROGRAM_SECTIONS = 4;            // sections per SetProgramPayload
 // Linear single-device reserved-set cap: source + sink + scratch + reversal spare.
 // Cross-device and Reduction SOP budgets use their own ledgers.
+// TAPID_M_MAX (measurement builds only, ws-sopmerge): a merged mixer+MLP SOP holds
+// the mixer out_proj output as the MLP residual (source + 3 scratch + sink = 5), so
+// a merge build raises this to 5. The shipped value is 4.
+#ifdef TAPID_M_MAX
+static const size_t   M_MAX                = TAPID_M_MAX;
+#else
 static const size_t   M_MAX                = 4;
+#endif
 // WeightPool HBM capacity cap (ABI reservation; real value from the loader in Phase 5b).
 // Decoupled from the legacy MATRIX_BYTES*N_LOCAL derivation: must admit the largest
 // useful single-device placement (whole Qwen3.6 text model = 64.56 GiB BF16) with

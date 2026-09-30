@@ -31,7 +31,14 @@ inline constexpr uint32_t kListGroupCap = TAPID_LIST_GROUP_CAP;
 #else
 inline constexpr uint32_t kListGroupCap = kWorkersPerDevice;
 #endif
+// TAPID_MAX_STAGES_PER_NODE (measurement builds only, ws-sopmerge): the merged
+// GDN+MLP SOP has 10 stages, so a merge build raises this to >= 10. The shipped
+// value is 7; every array the graph builder sizes by this constant grows with it.
+#ifdef TAPID_MAX_STAGES_PER_NODE
+inline constexpr uint32_t kMaxStagesPerNode = TAPID_MAX_STAGES_PER_NODE;
+#else
 inline constexpr uint32_t kMaxStagesPerNode = 7u;
+#endif
 // Dynamic-smem reservation of the persistent worker launch (omni_entry).
 // The value is OWNED by the models tree: it must equal the largest dynamic
 // smem demand of any registered WorkerOP body, and that body's static_assert

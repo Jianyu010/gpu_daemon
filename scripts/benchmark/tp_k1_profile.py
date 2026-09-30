@@ -270,7 +270,8 @@ def run(args):
     weight_bytes_by_node = _weight_bytes_by_node_kind(bundles, weights_deployment)
     del raw
 
-    pipeline = common.production_pipeline(abi, include_final_norm=True)
+    pipeline = common.production_pipeline(abi, include_final_norm=True,
+                                          merged=args.merged)
     work_slabs = args.work_slabs if args.work_slabs is not None else bench.quota_work_slabs(args.quota)
     recv_depth = args.recv_depth if args.recv_depth is not None else bench.quota_recv_ring_depth(args.quota)
 
@@ -413,6 +414,9 @@ def parse_args(argv=None):
     p.add_argument("--timeout-ms", type=int, default=3_600_000)
     p.add_argument("--lib", type=Path,
                    help="libtapid_profile_py.so (profile) or libtapid_py.so (production)")
+    p.add_argument("--merged", action="store_true",
+                   help="use the merged GDN+MLP / FA+MLP SOP program (needs a "
+                        "TAPID_MAX_STAGES_PER_NODE>=10 build)")
     p.add_argument("--rel-rms-relative-tolerance", type=float,
                    default=bench.TP_GOLDEN_REL_RMS_RELATIVE_TOLERANCE)
     args = p.parse_args(argv)

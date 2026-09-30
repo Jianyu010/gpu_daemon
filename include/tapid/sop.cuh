@@ -64,9 +64,9 @@
 // One __host__ __device__ policy per SOP stage.  The host descriptor is used
 // by load-time validation; the device descriptor is fetched from a CUDA symbol
 // so its function pointers are valid in device code.
-#define TAPID_SOP_TILING_NARG_IMPL(_1,_2,_3,_4,_5,_6,_7,N,...) N
+#define TAPID_SOP_TILING_NARG_IMPL(_1,_2,_3,_4,_5,_6,_7,_8,_9,_10,_11,_12,_13,_14,_15,_16,N,...) N
 #define TAPID_SOP_TILING_NARG(...)                                                \
-    TAPID_SOP_TILING_NARG_IMPL(__VA_ARGS__,7,6,5,4,3,2,1,0)
+    TAPID_SOP_TILING_NARG_IMPL(__VA_ARGS__,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0)
 #define REGISTER_SOP_TILING(tag, node_kind, ...)                                  \
     __device__ ::tapid::SopTiling _tapid_sop_tiling_dev_##tag{                   \
         TAPID_SOP_TILING_NARG(__VA_ARGS__), 0u, {__VA_ARGS__}};                  \

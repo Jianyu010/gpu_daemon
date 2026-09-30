@@ -253,7 +253,7 @@ bool ValidateSopEnvelope(const SOP& s, const char* name, bool verbose)
             ? (uint32_t)s.combine_rule.expected_static
             : 1u;
     // Source + sink + the colouring's interior buffers must fit the ledger cap.
-    if (fetch_sources + fanout_sinks + SopChainScratchSlabs(s) +
+    if (fetch_sources + fanout_sinks + SopScratchSlabs(s) +
             (uint32_t)s.n_pinned > (uint32_t)M_MAX) {
         if (verbose) printf("[tapid] REGISTER_SOP %s: block-set exceeds M_MAX=%zu\n", name, M_MAX);
         return false;
@@ -723,6 +723,6 @@ __host__ __device__ uint32_t SopWorkDemand(BlockClass kind, uint8_t step_flags)
     // admission budget has to be sized against. Registration checks that a
     // SOP's n_pingpong agrees with this.
     uint32_t d = fetch_sources + (terminal_meta ? 0u : fanout_sinks) +
-                 SopChainScratchSlabs(*s) + (uint32_t)s->n_pinned;
+                 SopScratchSlabs(*s) + (uint32_t)s->n_pinned;
     return (d == 0u) ? 1u : d;
 }

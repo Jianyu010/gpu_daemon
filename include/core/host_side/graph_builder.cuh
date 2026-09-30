@@ -193,12 +193,22 @@ inline SlabColorStatus AssignStaticSlabs(
 
     const KernelDescriptor* desc[tapid::capacity::kMaxStagesPerNode]{};
     uint16_t source_last_consumer = 0u;
+    // Per-stage residual source: 0 = SOP source (default), r > 0 = output of stage r.
+    // For source-residual stages the source lives until the LAST such consumer; for
+    // intermediate-residual stages the interior output `r` lives until stage `s`.
+    uint16_t retained_until[tapid::capacity::kMaxStagesPerNode]{};
     for (uint32_t stage = 0u; stage < sop.n_stages; ++stage) {
         desc[stage] = HostWorkerDescriptorFor(sop.stage[stage].func);
         if (desc[stage] == nullptr)
             return SlabColorStatus::MissingWorkerDescriptor;
-        if (stage != 0u && desc[stage]->n_inputs > 1u)
-            source_last_consumer = (uint16_t)stage;
+        if (stage != 0u && desc[stage]->n_inputs > 1u) {
+            const uint8_t rs = sop.residual_src_stage[stage];
+            if (rs == 0u) {
+                source_last_consumer = (uint16_t)stage;
+            } else if (rs < stage && rs + 1u < sop.n_stages) {
+                if ((uint16_t)stage > retained_until[rs]) retained_until[rs] = (uint16_t)stage;
+            }
+        }
     }
 
     // source + one output per stage + the fan-out's extra sinks. Every sink is
@@ -212,8 +222,11 @@ inline SlabColorStatus AssignStaticSlabs(
     const uint32_t n_ranges = (uint32_t)sop.n_stages + 1u + extra_sinks;
     ranges[0] = LogicalBufferRange{0u, source_last_consumer, false};
     for (uint32_t stage = 0u; stage + 1u < sop.n_stages; ++stage) {
+        const uint16_t last = retained_until[stage] > stage + 1u
+                                  ? retained_until[stage]
+                                  : (uint16_t)(stage + 1u);
         ranges[1u + stage] = LogicalBufferRange{
-            (uint16_t)stage, (uint16_t)(stage + 1u), false};
+            (uint16_t)stage, last, false};
     }
     ranges[sop.n_stages] = LogicalBufferRange{
         (uint16_t)(sop.n_stages - 1u), sop.n_stages, true};
@@ -230,9 +243,15 @@ inline SlabColorStatus AssignStaticSlabs(
     for (uint32_t stage = 0u; stage < sop.n_stages; ++stage) {
         in_slot[stage] = slots[stage == 0u ? 0u : stage];
         out_slot[stage] = slots[stage + 1u];
-        res_slot[stage] =
-            stage != 0u && desc[stage]->n_inputs > 1u
-                ? slots[0] : kInvalidSlabSlot;
+        if (stage != 0u && desc[stage]->n_inputs > 1u) {
+            const uint8_t rs = sop.residual_src_stage[stage];
+            res_slot[stage] =
+                (rs != 0u && rs < stage && rs + 1u < sop.n_stages)
+                    ? slots[1u + rs]
+                    : slots[0];
+        } else {
+            res_slot[stage] = kInvalidSlabSlot;
+        }
     }
     // The runtime binds colours out of a ReservedSet whose linear capacity is
     // M_MAX, and ReadNodeSlabSlots refuses a wider table. Refusing HERE makes

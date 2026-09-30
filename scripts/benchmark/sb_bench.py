@@ -162,8 +162,9 @@ def run(args):
         del weights
         session.launch()
         time.sleep(0.3)
-        session.set_program(common.production_pipeline(abi, include_final_norm=True).payload(),
-                            timeout_ms=args.timeout_ms)
+        session.set_program(
+            common.production_pipeline(abi, include_final_norm=True, merged=args.merged).payload(),
+            timeout_ms=args.timeout_ms)
 
         def one(tokens):
             r = rid()
@@ -256,6 +257,9 @@ def parse_args(argv=None):
     p.add_argument("--k", type=int, default=4)
     p.add_argument("--warmups", type=int, default=1)
     p.add_argument("--timeout-ms", type=int, default=3_600_000)
+    p.add_argument("--merged", action="store_true",
+                   help="use the merged GDN+MLP / FA+MLP SOP program (needs a "
+                        "TAPID_MAX_STAGES_PER_NODE>=10 build)")
     # qwen36_tp2_benchmark.load_cases reads these.
     p.add_argument("--rel-rms-relative-tolerance", type=float, default=0.0)
     return p.parse_args(argv)

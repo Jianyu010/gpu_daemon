@@ -326,10 +326,19 @@ struct SOP {
     uint8_t  has_combine;   // 0 = combine_rule unused (non-Recombine SOP)
     uint16_t _pad;
     CombineRule combine_rule;
+    // Per-stage residual source (ws-sopmerge, default OFF). 0 = the SOP source
+    // (today's issue-#68 behaviour, and what every existing zero-initialised SOP
+    // means); r > 0 = the OUTPUT of stage `r` (an interior buffer). Only read for
+    // stages whose WorkerOp declares n_inputs >= 2; the interval colouring
+    // (graph_builder.cuh AssignStaticSlabs) is the authority that turns this into
+    // res_slot[stage] and the retained intermediate buffer's lifetime. Ignored
+    // everywhere else.
+    uint8_t  residual_src_stage[MAX_PIPELINE_STAGES];
     StageDirective stage[MAX_PIPELINE_STAGES];  // op (FuncType) + dep + KernelParams per stage
 };
 
-static_assert(sizeof(SOP) == 12 + sizeof(CombineRule) + MAX_PIPELINE_STAGES * sizeof(StageDirective),
+static_assert(sizeof(SOP) == 12 + sizeof(CombineRule) + MAX_PIPELINE_STAGES +
+                                   MAX_PIPELINE_STAGES * sizeof(StageDirective),
               "SOP is a POD host-loadable descriptor (D3.1); no hidden padding drift");
 
 // Lookup result: a missing registry entry must be distinguishable from a valid SOP at any id

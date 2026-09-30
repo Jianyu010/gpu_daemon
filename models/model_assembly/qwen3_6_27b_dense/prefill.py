@@ -226,26 +226,45 @@ def layout_gdn_projections(qkv, z, b, a, conv) -> dict[str, object]:
     }
 
 
-def production_pipeline(abi, *, include_final_norm: bool = True):
-    """Build the folded production-width 64-layer text-prefill program."""
+def production_pipeline(abi, *, include_final_norm: bool = True,
+                        merged: bool = False):
+    """Build the folded production-width 64-layer text-prefill program.
 
+    ``merged`` (ws-sopmerge, default False) selects the merged-SOP variant: each
+    layer's mixer and MLP collapse into a single ``qwen27b_gdn_mlp`` /
+    ``qwen27b_fa_mlp`` node (one SOP boundary per layer instead of two). The
+    merged node kinds exist only in a ``TAPID_MAX_STAGES_PER_NODE >= 10`` build;
+    passing ``merged=True`` against a default build fails loudly at resolution.
+    """
     from tapid.bench.pipeline import Node, Pipeline, Repeat
 
-    group = (
-        Node("qwen27b_gdn", 0, delta=0, marks=TP_PARTIAL_MARK),
-        Node("qwen27b_mlp", 0, delta=0, marks=TP_PARTIAL_MARK),
-        Node("qwen27b_gdn", 0, delta=1, marks=TP_PARTIAL_MARK),
-        Node("qwen27b_mlp", 0, delta=1, marks=TP_PARTIAL_MARK),
-        Node("qwen27b_gdn", 0, delta=2, marks=TP_PARTIAL_MARK),
-        Node("qwen27b_mlp", 0, delta=2, marks=TP_PARTIAL_MARK),
-        Node("qwen27b_fa", 0, delta=3, marks=TP_PARTIAL_MARK),
-        Node("qwen27b_mlp", 0, delta=3, marks=TP_PARTIAL_MARK),
-    )
-    nodes = [Repeat(group, count=15, stride=4, base=0)]
-    for layer in range(60, 64):
-        mixer = "qwen27b_fa" if is_full_attention_layer(layer) else "qwen27b_gdn"
-        nodes.extend((Node(mixer, layer, marks=TP_PARTIAL_MARK),
-                      Node("qwen27b_mlp", layer, marks=TP_PARTIAL_MARK)))
+    if merged:
+        group = (
+            Node("qwen27b_gdn_mlp", 0, delta=0, marks=TP_PARTIAL_MARK),
+            Node("qwen27b_gdn_mlp", 0, delta=1, marks=TP_PARTIAL_MARK),
+            Node("qwen27b_gdn_mlp", 0, delta=2, marks=TP_PARTIAL_MARK),
+            Node("qwen27b_fa_mlp", 0, delta=3, marks=TP_PARTIAL_MARK),
+        )
+        nodes = [Repeat(group, count=15, stride=4, base=0)]
+        for layer in range(60, 64):
+            mixer = "qwen27b_fa_mlp" if is_full_attention_layer(layer) else "qwen27b_gdn_mlp"
+            nodes.append(Node(mixer, layer, marks=TP_PARTIAL_MARK))
+    else:
+        group = (
+            Node("qwen27b_gdn", 0, delta=0, marks=TP_PARTIAL_MARK),
+            Node("qwen27b_mlp", 0, delta=0, marks=TP_PARTIAL_MARK),
+            Node("qwen27b_gdn", 0, delta=1, marks=TP_PARTIAL_MARK),
+            Node("qwen27b_mlp", 0, delta=1, marks=TP_PARTIAL_MARK),
+            Node("qwen27b_gdn", 0, delta=2, marks=TP_PARTIAL_MARK),
+            Node("qwen27b_mlp", 0, delta=2, marks=TP_PARTIAL_MARK),
+            Node("qwen27b_fa", 0, delta=3, marks=TP_PARTIAL_MARK),
+            Node("qwen27b_mlp", 0, delta=3, marks=TP_PARTIAL_MARK),
+        )
+        nodes = [Repeat(group, count=15, stride=4, base=0)]
+        for layer in range(60, 64):
+            mixer = "qwen27b_fa" if is_full_attention_layer(layer) else "qwen27b_gdn"
+            nodes.extend((Node(mixer, layer, marks=TP_PARTIAL_MARK),
+                          Node("qwen27b_mlp", layer, marks=TP_PARTIAL_MARK)))
     if include_final_norm:
         nodes.append(Node("qwen27b_final_norm", 63))
     return Pipeline(nodes, abi)
