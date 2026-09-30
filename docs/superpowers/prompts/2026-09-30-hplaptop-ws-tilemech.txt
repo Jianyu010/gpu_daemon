@@ -1,0 +1,113 @@
+=== GPU_NODE PROTOCOL (non-negotiable) ===
+gpu_node is SHARED. The ONLY permitted way to use a GPU is the queue:
+    gpu run --gpus N --wait 1d --timeout 6h --note '<job> <what>' -- <command>
+- NEVER `gpu reserve`. NEVER run any CUDA binary/script/gate/benchmark outside `gpu run`.
+- Never pick GPU ids, set CUDA_VISIBLE_DEVICES to grab GPUs, or touch other users' GPUs, processes or
+  reservations. Kill only your own processes, by PID (pkill -f can kill your own ssh).
+- Smallest N that works (these jobs need --gpus 1). `--timeout` whole units (`45m`, `3h`). Builds need no GPU
+  and must not be queued.
+- Box is busy: queue waits can be hours; do CPU work meanwhile; never bypass the queue.
+- nvcc: `export PATH=/usr/local/cuda/bin:$PATH`; build `make ARCH=sm_89 -j32 <target>`.
+- One TAPID python Session per process; fresh process per config.
+- A clear hang of your own run: copy the log, kill by PID, record it, move on.
+- For long chains, run a script on gpu_node with `setsid nohup` so an ssh drop cannot kill it.
+- Record loadavg per run.
+- To CANCEL a queued/running `gpu run`: kill the script's own process tree, NOT just the `gpu run` wrapper
+  (that orphans the script onto an UNRESERVED GPU; then kill the orphan by PID and `gpu release -G <id>`).
+=== END PROTOCOL ===
+
+CONTEXT. Repo = TAPID (persistent CUDA megakernel runtime) running Qwen3.6-27B on one L20X (cc 9.0, 132 SMs;
+repo builds ARCH=sm_89). Laptop worktree = your cwd (a git worktree of git@github.com:Jianyu010/gpu_daemon.git).
+gpu_node (`ssh gpu_node`): repo clone /data/ljy/software/gpu_daemon; create YOUR OWN gpu_node worktree with
+`git -C /data/ljy/software/gpu_daemon fetch origin && git -C /data/ljy/software/gpu_daemon worktree add --detach /data/ljy/worktrees/<JOB> origin/<YOUR BRANCH>`
+and re-sync it with `git fetch && git checkout --detach origin/<YOUR BRANCH>` after each push. Build separate
+configs with `BUILD_DIR=build-<name> NVCC="nvcc <flags>"` (e.g. `make ARCH=sm_89 -j32 BUILD_DIR=build-c128
+NVCC="nvcc --maxrregcount=128 -Xptxas -v" tapid-pyshim op-body-bench`). Python for sb_bench: system python3 with
+`PYTHONPATH=<worktree>:<worktree>/python`. Checkpoint /data/models/Qwen3.6-27B.
+
+READ FIRST (in your worktree): docs/results/2026-09-29-worker-size.md (W1 register findings + W2 = 240 workers
+× 2 CTAs/SM; the tables you extend), docs/results/2026-09-29-small-batch-single-card.md (thin/staged body history), 
+models/workerop/common/thin_gemm.cuh, scripts/benchmark/{op_body_bench.cu,sb_bench.py,sb_summary.py,reg_usage.py}.
+Existing gpu_node evidence you may reuse as references (READ-ONLY, never write there): /data/ljy/ws/,
+/data/ljy/sb/base/ref (sb_bench reference outputs), prebuilt libs
+/data/ljy/worktrees/ws-base/build-c255/libtapid_py.so (dev, production) and build-c128 (dev, --maxrregcount=128),
+each dir also has op_body_bench. W2 builds (READ-ONLY): /data/ljy/worktrees/ws-w2/build-lb2w120 (120 workers,
+`--maxrregcount=128 -DTAPID_OMNI_MIN_BLOCKS_PER_SM=2`) and build-lb2w240g (+ `-DTAPID_WORKERS_PER_DEVICE=240
+-DTAPID_LIST_GROUP_CAP=120`); W2 E2E evidence /data/ljy/ws/w2b/. Build flags that exist on your base branch:
+TAPID_WORKERS_PER_DEVICE, TAPID_OMNI_MIN_BLOCKS_PER_SM, TAPID_LIST_GROUP_CAP (include/core/shared/{capacity,config}.cuh).
+Under -rdc a 2-CTA/SM build MUST also pass --maxrregcount=128 (nvlink rejects launch bounds alone).
+
+TOOLS YOU ALREADY HAVE (examples):
+  op_body_bench:  <build>/op_body_bench --ops gate_up,down_accum --shapes 1x256,4x256 --ctas 120 --rounds 3 --label X
+  sb_bench:       python3 scripts/benchmark/sb_bench.py --lib <build>/libtapid_py.so --ref-dir /data/ljy/sb/base/ref \
+                    --k1-tokens 1 4 16 64 --k1-repeats 5 --k4-tokens 4 --k4-repeats 5 --output O.json --tag T
+                  (asserts bit-identity of every output vs the reference; all_bit_identical must be true)
+  sb_summary:     python3 scripts/benchmark/sb_summary.py --dir <dir with ARM-N.json> --ref <arm>
+  reg_usage:      python3 scripts/benchmark/reg_usage.py --lib a=<lib> --lib b=<lib> --ptxas a=<ptxas -v build log> ...
+A/B protocol: all arms in ONE `gpu run` reservation, interleaved (A,B,A,B... fresh process each), never compare
+numbers across reservations.
+
+RULES.
+- AUTONOMY: every response you produce must contain a tool call until you print the end marker given below.
+  Never stop to ask; decide, record the decision, continue.
+- After EVERY step: git commit, add a row to your results doc's "进度记录" table (date | step | commit | evidence
+  path), git push. Push only your own branch; never push to vllm_qwen3-6-27B_dev, main or claude/worker-size.
+- Never claim a pass/number without showing the command and the output tail (paste into the doc).
+- Correctness is non-negotiable: every sb_bench output bit-identical to /data/ljy/sb/base/ref (all_bit_identical
+  true, max_rel_rms_relative_delta 0.0). A change that alters any output is a FAILED arm, reported as such.
+- Each hypothesis gets a written verdict (VERIFIED / REFUTED / INCONCLUSIVE + numbers + log path) before the next.
+  Do not chain "this looks like the cause" probes.
+- You cannot use `gh`. Do not open PRs. The coordinator reads your branch + doc.
+- Stay inside your isolation block.
+
+DOCUMENTATION (the owner is travelling; your doc is the only record, make it self-sufficient):
+- Your results doc starts with a "## Summary" section kept current: status (RUNNING/DONE/BLOCKED), each
+  hypothesis with verdict + the one key number, branch + final commit, evidence dir.
+- Every table cites its evidence file path; every run records gpu_node GPU id, time window, loadavg.
+- Evidence dir must contain README.md listing each file/script and what it is.
+- Copy the exact scripts you ran (run_*.sh) into the evidence dir AND commit them under scripts/benchmark/ if reusable.
+- If you are blocked (build error you cannot fix, queue > 12 h, budget), write the state + what remains into the
+  Summary as BLOCKED, commit, push, then print the end marker.
+
+JOB ws-tilemech — is the T=16 / T=64 gain of 240 workers a TILING effect, and does it transfer to production?
+
+ISOLATION. You own: laptop worktree ~/wt/ws-tilemech (your cwd), branch claude/ws-tilemech (created from
+origin/claude/worker-size), gpu_node worktree /data/ljy/worktrees/ws-tilemech, evidence dir /data/ljy/ws-tilemech/,
+results doc docs/results/2026-09-30-ws-tilemech.md. Do NOT touch any other worktree/branch/evidence dir
+(esp. /data/ljy/ws/ and /data/ljy/sb/ are read-only), the laptop main checkout ~/software/gpu_daemon, or jobs named
+ep188-*, codex-*, mc-*, ws-t1prof, ws-xsop.
+
+FACT (docs/results/2026-09-29-worker-size.md "W2 measurements", /data/ljy/ws/w2b/summary.md): with identical
+128-register code, 240 workers vs 120 workers: K=1 T=16 179.07 vs 286.48 ms (−37.5%), T=64 579.53 vs 826.05 ms
+(−29.8%); production (255 regs, 120 workers) is 173.95 / 568.07 ms. W1 showed the 128-register code collapses on
+16-row thin jobs (+216%) and on the gate_up 128×128 micro-tile (×6.8). Tiling: models/sop/qwen3_6_27b_dense/
+qwen_tiling.cuh `CostDrivenGemmTiling` picks tm by argmin(waves × cost-table time) with waves =
+ceil(jobs / n_workers), and n_workers comes from `TileQuery` built with N_WORKERS_PER_DEVICE in
+include/core/host_side/graph_builder.cuh (~line 321) and src/core/device_side/daemon/scheduler_daemons.cu (~line 2704).
+
+HYPOTHESIS H-M (mechanism). The T=16/T=64 gain comes from the tile choices n_workers=240 produces (smaller row
+tiles / thin instead of 128×128), not from the extra CTAs. Prediction: a 120-worker 128-register build whose tiling
+is FED n_workers=240 reproduces ≥ 70% of the lb2w240 gain at T=16 and T=64. Refuted if it recovers < 30%.
+
+HYPOTHESIS H-P (production transfer, the valuable one). If H-M holds, the same tiling input may also help the
+PRODUCTION build (255 regs, 120 workers) at mid T, because the cost table would then favour more, smaller jobs.
+Prediction: none — measure. Any gain must come with no loss at T=1/4 and T=1024 beyond spread.
+
+STEPS.
+1. Doc with facts, hypotheses, plan. Commit + push.
+2. Offline tile dump (CPU): a tiny host program or test (the tiling functions are __host__ __device__) that prints,
+   for every Qwen GEMM and non-GEMM stage (read the SOP definitions under models/sop/qwen3_6_27b_dense/), the
+   TileChoice / jobs / waves at rows ∈ {1,4,16,64,1024} and n_workers ∈ {120,240}. Put the table in the doc.
+   Commit the tool under scripts/benchmark/ with a make target or a one-line nvcc command in its header.
+3. Add a measurement-only macro TAPID_TILING_N_WORKERS (default N_WORKERS_PER_DEVICE) used for the n_workers field
+   of BOTH TileQuery constructions (host + device must agree!). Shipped behaviour unchanged. Commit + push.
+4. Builds (CPU): (A) lb2w120 + -DTAPID_TILING_N_WORKERS=240; (B) production flags + -DTAPID_TILING_N_WORKERS=240;
+   optionally (C) production + 180. References: /data/ljy/worktrees/ws-base/build-c255 (prod), ws-w2/build-lb2w120,
+   ws-w2/build-lb2w240g.
+5. One `gpu run --gpus 1` reservation, interleaved ×3, sb_bench `--k1-tokens 1 4 16 64 --k1-repeats 5 --k4-tokens 4
+   --k4-repeats 5`, arms: prod(c255), B, lb2w120, A, lb2w240g. Then one process each of prod and B at
+   `--k1-tokens 1024 --k1-repeats 3 --k4-tokens 32 64 1024 --k4-repeats 3`. All outputs bit-identical or the arm is
+   FAILED. Tables via sb_summary.py.
+6. Verdicts H-M and H-P. If H-P shows a gain at some T with no loss elsewhere, state the exact candidate change
+   (e.g. a cost-table/waves rule, not a hack) as a RECOMMENDATION only — do not change production defaults.
+Finish: Summary complete, 进度记录 rows, push. Then print exactly: WS_TILEMECH_END

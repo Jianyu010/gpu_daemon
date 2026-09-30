@@ -313,6 +313,23 @@ the production staged tile at each worker count:
 Nothing from W2 ships: the measurement macros (`TAPID_WORKERS_PER_DEVICE`, `TAPID_OMNI_MIN_BLOCKS_PER_SM`,
 `TAPID_LIST_GROUP_CAP`) default to the shipped values and are only a harness.
 
+## Follow-up jobs on hp-laptop (dispatched 2026-09-30, owner away)
+
+Each job works on its own branch cut from `claude/worker-size`, keeps a results doc whose `## Summary` section
+states status + verdicts, and writes evidence to its own gpu_node dir (with a README.md). Prompts are committed
+verbatim. To check: `git fetch origin && git show origin/<branch>:<doc>`; on hp-laptop
+`oc-task ls | grep ws-`, `oc-task log <job> 50`, `~/oc-tasks/<job>/`. Done = the end marker in the log.
+Numbers from these jobs are to be checked against the gpu_node logs before being relied on.
+
+| job | question | branch | results doc | evidence (gpu_node) | prompt | end marker |
+|---|---|---|---|---|---|---|
+| `ws-t1prof` | why 240 workers are +10.9% slower at T=1 (profile-build decomposition, then ≤ 1 follow-up hypothesis) | `claude/ws-t1prof` | `docs/results/2026-09-30-ws-t1prof.md` | `/data/ljy/ws-t1prof/` | `docs/superpowers/prompts/2026-09-30-hplaptop-ws-t1prof.txt` | `WS_T1PROF_END` |
+| `ws-tilemech` | is the T=16/64 gain a tiling effect (feed tiling n_workers=240 at 120 workers), and does it help production | `claude/ws-tilemech` | `docs/results/2026-09-30-ws-tilemech.md` | `/data/ljy/ws-tilemech/` | `docs/superpowers/prompts/2026-09-30-hplaptop-ws-tilemech.txt` | `WS_TILEMECH_END` |
+| `ws-xsop` | design study (no core change): issue SOP n+1 before SOP n completes, release on completion | `claude/ws-xsop` | `docs/results/2026-09-30-ws-xsop-design.md` | `/data/ljy/ws-xsop/` (only if measured) | `docs/superpowers/prompts/2026-09-30-hplaptop-ws-xsop.txt` | `WS_XSOP_END` |
+
+Prepared but NOT dispatched (value dropped after the W2 verdict; only relevant if a ≤ 128-register design is
+reopened): `2026-09-30-hplaptop-ws-thinu128.txt`, `2026-09-30-hplaptop-ws-gumicro128.txt`.
+
 ## 进度记录
 
 | date | step | commit | evidence |
@@ -327,3 +344,5 @@ Nothing from W2 ships: the measurement macros (`TAPID_WORKERS_PER_DEVICE`, `TAPI
 | 2026-09-30 | W2 builds (need `--maxrregcount=128` too: nvlink rejects launch-bounds-only); W2 run started GPU 7 | this commit | `/data/ljy/ws/run_w2.sh`, `/data/ljy/ws/w2/` |
 | 2026-09-30 | W2 run 1: lb2w240 rejected (InvalidTileChoice: 239 groups × 68 > job cap); `TAPID_LIST_GROUP_CAP` override | `49b1bc2` | `/data/ljy/ws/w2/` |
 | 2026-09-30 | W2 run 2: all bit-identical; **W2 verdict REFUTED** (T=1 +10.9% vs lb2w120, staged stages not faster at 2 CTAs/SM; T=16/64 −37/−30% unexplained); W3 not opened | this commit | `/data/ljy/ws/w2b/summary.md`, `w2b/big/` |
+
+| 2026-09-30 | dispatched hp-laptop ws-t1prof / ws-tilemech / ws-xsop (index above) | this commit | `~/oc-tasks/ws-*/` on hp-laptop |

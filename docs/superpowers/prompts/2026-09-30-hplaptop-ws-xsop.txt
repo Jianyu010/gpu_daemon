@@ -1,0 +1,106 @@
+=== GPU_NODE PROTOCOL (non-negotiable) ===
+gpu_node is SHARED. The ONLY permitted way to use a GPU is the queue:
+    gpu run --gpus N --wait 1d --timeout 6h --note '<job> <what>' -- <command>
+- NEVER `gpu reserve`. NEVER run any CUDA binary/script/gate/benchmark outside `gpu run`.
+- Never pick GPU ids, set CUDA_VISIBLE_DEVICES to grab GPUs, or touch other users' GPUs, processes or
+  reservations. Kill only your own processes, by PID (pkill -f can kill your own ssh).
+- Smallest N that works (these jobs need --gpus 1). `--timeout` whole units (`45m`, `3h`). Builds need no GPU
+  and must not be queued.
+- Box is busy: queue waits can be hours; do CPU work meanwhile; never bypass the queue.
+- nvcc: `export PATH=/usr/local/cuda/bin:$PATH`; build `make ARCH=sm_89 -j32 <target>`.
+- One TAPID python Session per process; fresh process per config.
+- A clear hang of your own run: copy the log, kill by PID, record it, move on.
+- For long chains, run a script on gpu_node with `setsid nohup` so an ssh drop cannot kill it.
+- Record loadavg per run.
+- To CANCEL a queued/running `gpu run`: kill the script's own process tree, NOT just the `gpu run` wrapper
+  (that orphans the script onto an UNRESERVED GPU; then kill the orphan by PID and `gpu release -G <id>`).
+=== END PROTOCOL ===
+
+CONTEXT. Repo = TAPID (persistent CUDA megakernel runtime) running Qwen3.6-27B on one L20X (cc 9.0, 132 SMs;
+repo builds ARCH=sm_89). Laptop worktree = your cwd (a git worktree of git@github.com:Jianyu010/gpu_daemon.git).
+gpu_node (`ssh gpu_node`): repo clone /data/ljy/software/gpu_daemon; create YOUR OWN gpu_node worktree with
+`git -C /data/ljy/software/gpu_daemon fetch origin && git -C /data/ljy/software/gpu_daemon worktree add --detach /data/ljy/worktrees/<JOB> origin/<YOUR BRANCH>`
+and re-sync it with `git fetch && git checkout --detach origin/<YOUR BRANCH>` after each push. Build separate
+configs with `BUILD_DIR=build-<name> NVCC="nvcc <flags>"` (e.g. `make ARCH=sm_89 -j32 BUILD_DIR=build-c128
+NVCC="nvcc --maxrregcount=128 -Xptxas -v" tapid-pyshim op-body-bench`). Python for sb_bench: system python3 with
+`PYTHONPATH=<worktree>:<worktree>/python`. Checkpoint /data/models/Qwen3.6-27B.
+
+READ FIRST (in your worktree): docs/results/2026-09-29-worker-size.md (W1 register findings + W2 = 240 workers
+× 2 CTAs/SM; the tables you extend), docs/results/2026-09-29-small-batch-single-card.md (thin/staged body history), 
+models/workerop/common/thin_gemm.cuh, scripts/benchmark/{op_body_bench.cu,sb_bench.py,sb_summary.py,reg_usage.py}.
+Existing gpu_node evidence you may reuse as references (READ-ONLY, never write there): /data/ljy/ws/,
+/data/ljy/sb/base/ref (sb_bench reference outputs), prebuilt libs
+/data/ljy/worktrees/ws-base/build-c255/libtapid_py.so (dev, production) and build-c128 (dev, --maxrregcount=128),
+each dir also has op_body_bench. W2 builds (READ-ONLY): /data/ljy/worktrees/ws-w2/build-lb2w120 (120 workers,
+`--maxrregcount=128 -DTAPID_OMNI_MIN_BLOCKS_PER_SM=2`) and build-lb2w240g (+ `-DTAPID_WORKERS_PER_DEVICE=240
+-DTAPID_LIST_GROUP_CAP=120`); W2 E2E evidence /data/ljy/ws/w2b/. Build flags that exist on your base branch:
+TAPID_WORKERS_PER_DEVICE, TAPID_OMNI_MIN_BLOCKS_PER_SM, TAPID_LIST_GROUP_CAP (include/core/shared/{capacity,config}.cuh).
+Under -rdc a 2-CTA/SM build MUST also pass --maxrregcount=128 (nvlink rejects launch bounds alone).
+
+TOOLS YOU ALREADY HAVE (examples):
+  op_body_bench:  <build>/op_body_bench --ops gate_up,down_accum --shapes 1x256,4x256 --ctas 120 --rounds 3 --label X
+  sb_bench:       python3 scripts/benchmark/sb_bench.py --lib <build>/libtapid_py.so --ref-dir /data/ljy/sb/base/ref \
+                    --k1-tokens 1 4 16 64 --k1-repeats 5 --k4-tokens 4 --k4-repeats 5 --output O.json --tag T
+                  (asserts bit-identity of every output vs the reference; all_bit_identical must be true)
+  sb_summary:     python3 scripts/benchmark/sb_summary.py --dir <dir with ARM-N.json> --ref <arm>
+  reg_usage:      python3 scripts/benchmark/reg_usage.py --lib a=<lib> --lib b=<lib> --ptxas a=<ptxas -v build log> ...
+A/B protocol: all arms in ONE `gpu run` reservation, interleaved (A,B,A,B... fresh process each), never compare
+numbers across reservations.
+
+RULES.
+- AUTONOMY: every response you produce must contain a tool call until you print the end marker given below.
+  Never stop to ask; decide, record the decision, continue.
+- After EVERY step: git commit, add a row to your results doc's "进度记录" table (date | step | commit | evidence
+  path), git push. Push only your own branch; never push to vllm_qwen3-6-27B_dev, main or claude/worker-size.
+- Never claim a pass/number without showing the command and the output tail (paste into the doc).
+- Correctness is non-negotiable: every sb_bench output bit-identical to /data/ljy/sb/base/ref (all_bit_identical
+  true, max_rel_rms_relative_delta 0.0). A change that alters any output is a FAILED arm, reported as such.
+- Each hypothesis gets a written verdict (VERIFIED / REFUTED / INCONCLUSIVE + numbers + log path) before the next.
+  Do not chain "this looks like the cause" probes.
+- You cannot use `gh`. Do not open PRs. The coordinator reads your branch + doc.
+- Stay inside your isolation block.
+
+DOCUMENTATION (the owner is travelling; your doc is the only record, make it self-sufficient):
+- Your results doc starts with a "## Summary" section kept current: status (RUNNING/DONE/BLOCKED), each
+  hypothesis with verdict + the one key number, branch + final commit, evidence dir.
+- Every table cites its evidence file path; every run records gpu_node GPU id, time window, loadavg.
+- Evidence dir must contain README.md listing each file/script and what it is.
+- Copy the exact scripts you ran (run_*.sh) into the evidence dir AND commit them under scripts/benchmark/ if reusable.
+- If you are blocked (build error you cannot fix, queue > 12 h, budget), write the state + what remains into the
+  Summary as BLOCKED, commit, push, then print the end marker.
+
+JOB ws-xsop — DESIGN STUDY (no core behaviour change): issue the next SOP before the current one finishes.
+
+ISOLATION. You own: laptop worktree ~/wt/ws-xsop (your cwd), branch claude/ws-xsop (created from
+origin/claude/worker-size), results doc docs/results/2026-09-30-ws-xsop-design.md, gpu_node evidence dir
+/data/ljy/ws-xsop/ (only if you run measurements). Do NOT touch any other worktree/branch/evidence dir, the laptop
+main checkout ~/software/gpu_daemon, or jobs named ep188-*, codex-*, mc-*, ws-t1prof, ws-tilemech.
+This is an owner-decision architectural topic: you write a design + evidence, you do NOT change scheduler/core
+behaviour. Measurement-only instrumentation behind a default-off macro is allowed if a number is missing.
+
+BACKGROUND (read: docs/results/2026-09-29-small-batch-single-card.md "Line 3 — SOP boundary" and "Line 3
+recommendation"; git show origin/claude/sb-issuer-marks:docs/results/2026-09-29-sb-issuer-marks.md;
+git show origin/claude/sb-plan-memo:docs/results/2026-09-29-sb-plan-memo.md). At K=1 T=1 (production ≈ 67 ms) each
+of the 129 SOP boundaries costs ≈ 190 µs with ALL workers idle: CleanupTail ≈ 32 + issuer source-wait 17.5 +
+issuer serial ≈ 122 + pickup ≈ 4 µs (≈ 30% of T=1). Meanwhile the JobIssuer sits idle polling for the
+predecessor's completion (≈ 427 µs per SOP at T=1). A per-pc plan memo (H6) saved only ≈ 15 µs/SOP. Upper bound of
+hiding the issuer serial + wait: ≈ 129 × (122 + 17.5) µs ≈ 18 ms per T=1 request.
+
+QUESTIONS the design must answer, from the code (src/core/device_side/daemon/scheduler_daemons.cu JobIssuer +
+CleanupTail, src/core/device_side/worker/workers.cu PersistentCore, graph_orchestration.*, buffer_types.cuh
+Scoreboard/DataBlock status, include/tapid/*):
+1. Exactly which JobIssuer steps for SOP n+1 depend on SOP n having COMPLETED (source DataBlock valid/ready,
+   scoreboard slot, sink claim, reserved sets, graph template publish, work budget) and which only depend on the
+   program (pc, node kind, rows). Table: step → depends on → can it run early? → what it must not publish early.
+2. A concrete mechanism for "issue ahead, release on completion": e.g. stamp SOP n+1's jobs parked behind a
+   dependency counter / gate that CleanupTail of SOP n releases (one store), so workers pick them up with no
+   issuer on the critical path. Cover: buffer lifetime (n+1's source = n's sink; the WAR hazard on n's source
+   block being recycled), scoreboard/slot capacity (two SOPs live at once), K>1 requests interleaving, TP/multi-card
+   paths (must not regress: say what stays unchanged), failure/abort paths, and the trace/profiler events.
+3. A cheaper intermediate step if one exists (e.g. pre-claim sink + pre-stamp prototypes while waiting, publish at
+   completion) with its own estimated saving from the sb-issmark per-checkpoint table.
+4. Estimated savings per T=1 / T=4 request with the arithmetic shown, risks, and a staged implementation plan
+   with gates (which existing gates/tests cover it: scripts/run_gates.sh, sop_test, pipeline tests) and the
+   acceptance rules of docs/superpowers/prompts/2026-09-29-worker-size-exploration.md.
+Cite file:line for every claim about the code. Mark each claim VERIFIED (read in code) or ASSUMED.
+Commit + push after each section with a 进度记录 row. Then print exactly: WS_XSOP_END
