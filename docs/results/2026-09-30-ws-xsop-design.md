@@ -131,4 +131,119 @@ because the successor's input rows/cols = n's output rows/cols.
   `this_buffer_in->bound_sb`, `:2633-2635`). Scarcity only appears when a *second* board is provisioned
   per request (Q2/Q4).
 
-*(Q2–Q4 below.)*
+---
+
+## Q2 — concrete mechanism: issue ahead, release on completion
+
+### Design shape (prescription, not implementation)
+
+Keep the request's **single `ScoreBoard` + `ReservedSet`** ownership unchanged (the ledger is the
+authority for which physical slabs a batch owns and how they are released — do not split it across
+boards). Double-buffer only the two *immutable publish surfaces* workers read to derive jobs, and add
+**one extra slab** to the interval colouring so two SOPs' sources/sinks coexist. Then SOP n+1 is fully
+issued — plan, prototypes, graph lists, counters — while n is still running, but its stage-0 lists are
+**parked** behind a cross-SOP dependency counter; `CleanupTail(n)` releases it with **one store**.
+
+Concretely (all changes local to the device-side runtime + loader; `VERIFIED` anchors cited):
+
+1. **Parity-swapped `NodeRuntime` + second `DynamicGraphInstance`.**
+   - Today: one `DynamicGraphInstance` per board (`device_agent.cu:902-913`), one `NodeRuntime[sb]`
+     slot (`d_config.node_rt[sb_idx]`, filled `scheduler_daemons.cu:3044-3062`, `proto[]` at `:3444-3449`).
+   - Change: allocate `NodeRuntime[2]` per board and `DynamicGraphInstance[2]` per board; SOP of a
+     request uses slot `parity = (pc parity / layer index) & 1`. n uses slot 0, n+1 uses slot 1, n+2
+     reuses 0 (now drained). This is the only way to satisfy hazard #1/#2 of Q1 without a second full
+     `ScoreBoard`.
+2. **Interval-colouring depth +1 (WAR removal).** n+1's sink is a `Spare` slab (Q1 hazard #3). With the
+   current colouring the *only* slab that frees up during the batch is n's source, spare-ified at n's
+   `CleanupTail` (`:3870-3879`). So n+1's sink physically *is* n's source — which n is still reading.
+   The loader's interval colouring (`ReadNodeSlabSlots`, `graph_orchestration.cuh:257-292`;
+   `BuildGraphSlabTable` runtime half `:1403-1443`) must assign each node a sink colour whose physical
+   slab is *not* the predecessor's source; that needs the per-node slab count to go from the current
+   `M_MAX=4` envelope (`config.cuh:240`) to 5 for the two-live-SOP depth, with the demand calc
+   (`SopWorkDemand`/`reserve_peak`, `ReadProgramReservePeak` `:462-484`) raised to match. `M_MAX=5`
+   touches `ReservedSet.slab[M_MAX]` (`buffer_types.cuh:727-735`) and `graph_slabs[M_MAX]`
+   (`scheduler_daemons.cu:2107`) — both are compile-time array extents, a rebuild, no ABI break.
+3. **Parked lists + one cross-SOP dependency.** n+1's stage-0 lists are realized into `DynamicGraphInstance[1]`
+   by `InitDynamicBatch` as today (`graph_orchestration.cu:18-171`), but their `deps` are initialized
+   with a synthetic predecessor barrier instead of being published to the frontier. The existing retire
+   machinery already implements exactly the needed gate: a list becomes claimable when
+   `successor.deps.fetch_sub(1) == 1 && jobs_expected != 0` → `DynamicFrontierPublish`
+   (`graph_orchestration.cuh:179-185`). Add, for n+1's stage-0 lists, `deps = 1` (the "SOP n complete"
+   token) in addition to their intra-node deps; do **not** publish them at init. Then:
+   - `CleanupTail(n)`, which already owns the single-writer completion point on the completing worker's
+     thread 0 (`scheduler_daemons.cu:3707`), issues **one `fetch_sub(1, acq_rel)`** on n+1's stage-0
+     `deps` token — replacing/absorbing today's `ParkPublish` store (`:3903-3914`). When it hits 0 the
+     list is published to the frontier and workers (`AcquireDynamicJob`, `workers.cu:260-264`) pick n+1's
+     jobs up with **no issuer on the critical path**.
+   - This is a *cross-node* use of the *intra-node* dependency primitive: n+1's stage-0 jobs depend on
+     "n's whole node finished", i.e. the same predicate `RetireDynamicJob` already evaluates
+     (`graph_orchestration.cuh:193-195`), so the release is naturally anchored at the point where
+     `s_sop_complete` is already known (`workers.cu:368-390`).
+4. **Who does the issue-ahead work.** The `JobIssuer` still issues SOP n+1 — but *right after issuing n*,
+   into slot 1, while n's body runs (the issuer idles ≈ 427 µs/SOP at T=1 — small-batch doc §Line 3).
+   Its own source-wait for n+1 is removed because n+1's source (n's sink) is known the moment n is
+   issued (n's `token_row_n/col_n` stamped at issue, `:2976-2985`). The issuer no longer blocks on
+   `FetchHighestPcReady` for the *successor*; it only blocks for a *new batch* (entry), which is
+   unchanged (Mode T / feed order preserved).
+
+### The hazard checklist (each answered, not assumed)
+
+- **Buffer lifetime / WAR on n's source.** Solved by colour-depth +1 (§2 above) *plus* an explicit rule:
+  n+1's sink slab must never equal n's source or n+1's source (`BuildGraphSlabTable` already excludes
+  `source`/`sink` and role==Source/Sink/active, `:1421-1432`); the +1 depth gives the allocator a slab
+  that satisfies this for the doubled pipeline. n's source is spare-ified *only* at n's `CleanupTail`
+  (`:3870-3879`), i.e. after n's `jobs_finished_total==expected`, so by the time it is reusable as a
+  Spare for a *later* SOP its readers are gone.
+- **Scoreboard/slot capacity (two SOPs live at once).** Per request we now hold two `DynamicGraphInstance`
+  + two `NodeRuntime` slots, not two boards; the `ScoreBoard` counters (`n_jobs_expected/finished`,
+  `buffer_types.cuh:1039-1042`) are only the watchdog's input (`SampleHealth`, `graph_orchestration.cu:208-279`)
+  and are made per-parity or derived from the graph instance so a parked-vs-running pair is not
+  misclassified as stalled/complete. `N_SCORE_BOARD = N_TOKEN_BUFFER = 16` (`config.cuh:125-126`) is
+  unchanged; memory cost = 16 extra `DynamicGraphInstance` (~ kDynamicMaxLists × ~28 B ≈ 240 lists × 28 B
+  ≈ 6.7 KB each — negligible) + `NodeRuntime[16]`.
+- **K>1 interleaving.** Admission order (`feed_seq`, `tapid::ps::EntryAdmissible`/`NoteEntryAdmitted`,
+  `:977-979`, `:2505-2507`) and Mode-T highest-pc frontier selection (`FetchHighestPcReady`,
+  `:1038-1148`) are **unchanged**; the two-slot parity is *per request*, so two in-flight requests each
+  interleave their own SOPs on their own two slots, and the frontier-scan priority across requests is
+  untouched. The only cost is that a request now pins two graph slots, so the effective max concurrent
+  pipelines at fixed capacity halves if slots are the binding constraint — quantified in Q4 risks.
+- **TP / multi-card (must not regress).** Unchanged, by construction: `ClaimMaskedFanoutOutputs` +
+  reception rings (`:1597-1650`, `:524-624`), `BoundaryLeave`/`BoundaryArrive`/`Terminal` trace + remote
+  `B_READY` flips (`CleanupTail` `:3920-3937`), the combine-window consume/emit (`:626-930`), and the
+  Mode-L/P traced-follow admission (`:1216-1351`) all operate on the *boundary* semantics, not on the
+  intra-node SOP chain the mechanism re-times. The design must gate n+1's *device-leaving* (`STEP_FLAG_DEVICE_BOUNDARY`)
+  issue exactly as today (the parked gate releases at the same point `ParkPublish` did). A multi-card
+  SOP whose successor is on another device is explicitly excluded from issue-ahead in stage 1 (see Q4).
+- **Failure / abort.** If n's issue or body fails (`b_exit`/`Termination`, `:3475-3487`, `:3520-3537`), the
+  parked n+1 lists in slot 1 must be discarded: the failure path already releases the batch's
+  `ReservedSet` and `ReleaseIssueClaims` (`:1898-1983`); extend it to clear slot-1 lists + frontier and
+  drop the cross-SOP token, and mark the successor source `B_ERROR` (`SubstrateTerminalHintStore` `:1174`,
+  `:2320`). A predecessor that errors must **release the gate with a poison flag** (one store), so parked
+  n+1 jobs are never picked up against a dead source.
+- **Trace / profiler events.** Keep `FirstJobStart`/`LastJobEnd` per-epoch (already keyed on epoch,
+  `EmitEpochWorkerTrace` `:61-95`); add one `TraceEvent::GatedRelease` (append to enum, `buffer_types.cuh:346-380`,
+  like `sb-issmark` did with `IssuerMark`) emitted by `CleanupTail(n)` at the `fetch_sub`, and a
+  `ParkedPublish` at n+1's init. `StampComplete`/`ParkPublish` semantics shift to "parked" but the
+  ordering anchors are preserved so `sb_issuer_marks.py`-style decompositions still line up.
+
+### Why this is safe with *one* board but *two* publish surfaces
+
+The `ScoreBoard` (ledger + counters + `in_use`) serializes the *batch lifecycle*, which we do **not**
+parallelize — a batch's SOPs still execute in order. What we parallelize is the *issuer's plan+publish
+work* against the *worker body* of the predecessor. The only state that must be duplicated to do that is
+what workers read to derive jobs (`DynamicGraphInstance` lists/frontier + `NodeRuntime.proto[]`), which
+is exactly what Q1 hazards #1/#2 name. The ledger (hazard #3) is fixed with one more slab, not with a
+second board, so the release/witness invariants (`ReleaseReservedSetToCleaned`, `DropSurplusReserved`,
+`FinalizeDroppedReserved`, `:1811-1896`) stay single-owner.
+
+### Verdict on Q2 (design-level)
+
+The mechanism is **coherent and bounded**: it reuses the existing `deps`/frontier/retire primitives and
+the existing single-writer completion point, and it confines the change to (a) 2-slot publish surfaces,
+(b) colour depth +1, (c) a one-line gate release in `CleanupTail`, (d) a parked-list init. Its upper
+bound (arithmetic in Q4) is **≈ 18 ms saved per T=1 request**. It is an owner-decision architectural
+change (issue/park ownership moves from "issuer blocks on predecessor" to "issuer issues into a parked
+slot"), which is precisely the "ahead-of-time graph direction" flagged in the small-batch doc §Line 3
+recommendation.
+
+---
