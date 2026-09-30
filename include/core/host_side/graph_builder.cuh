@@ -320,7 +320,7 @@ inline GraphBuildStatus ResolveSopChoicesAtRows(
         logical_cols = extent.cols;
         const TileQuery query{
             StageDirectiveShape(stage), stage.dep, extent.rows, extent.cols,
-            extent.inner_K, (uint32_t)N_WORKERS_PER_DEVICE};
+            extent.inner_K, (uint32_t)TILING_N_WORKERS};
         TileChoice choice{};
         if (!tiling.stage[stage_idx](query, &choice))
             return GraphBuildStatus::TilingStrategyRejected;

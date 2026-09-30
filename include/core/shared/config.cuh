@@ -47,6 +47,15 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // deriving this from the device at runtime.
 static const size_t N_WORKERS_PER_DEVICE =
     tapid::capacity::kWorkersPerDevice;   // 120 + 6 daemons = 126 (L20X=132 SMs)
+// ws-tilemech measurement-only override: the worker count FED to each tiling
+// policy's TileQuery.n_workers, while the launched worker count stays
+// N_WORKERS_PER_DEVICE. Default = N_WORKERS_PER_DEVICE (shipped behaviour
+// unchanged). docs/results/2026-09-30-ws-tilemech.md.
+#ifdef TAPID_TILING_N_WORKERS
+static const size_t TILING_N_WORKERS = TAPID_TILING_N_WORKERS;
+#else
+static const size_t TILING_N_WORKERS = N_WORKERS_PER_DEVICE;
+#endif
 // Minimum number of SMs the omni_entry launch grid must leave idle.
 // DeviceAgent::LaunchKernels enforces grid <= occupancy-derived resident
 // capacity - this margin before the persistent kernel starts. Measured on

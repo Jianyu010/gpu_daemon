@@ -2701,7 +2701,7 @@ __device__ void JobIssuer()
                             StageDirectiveShape(pipeline_snapshot.stages[s]),
                             pipeline_snapshot.stages[s].dep,
                             ext.rows, ext.cols, ext.inner_K,
-                            (uint32_t)N_WORKERS_PER_DEVICE};
+                            (uint32_t)TILING_N_WORKERS};
                         const bool choice_ok = tiling_fn != nullptr &&
                             tiling_fn(tile_query, &tile_choice);
 
