@@ -206,6 +206,45 @@ Additional config gate: `additional_config["tapid"]["decode"] = true`
    `finished_req_ids`) → `kv_release(slot)` + slot back to the free list.
    `--max-num-seqs` must stay ≤ 8 (= N_TERMINAL = the slot pool).
 
+### Paged KV (2026-09-30, own page table + pluggable filler)
+
+The FA segment of the kv_cache_mgr pool is now a **page pool**: one page =
+`KV_PAGE_SIZE = 16` tokens × all FA layers (wide page), addressed through a
+per-slot page table `KvCacheState::fa_pages[slot]` shared by every FA layer
+of the sequence. GDN regions stay contiguous overwrite blocks. The device
+contract is TAPID's own table; **who fills it is pluggable**:
+
+* **Standalone** (decode_smoke): the built-in host allocator hands out pages
+  at `kv_alloc` (`ceil((prompt_len + max_new_tokens) / 16)` pages) and takes
+  them back at `kv_release`. `TAPID_KV_SCRAMBLE=1` makes the allocator hand
+  out a fixed-seed scattered permutation — an end-to-end exercise of the
+  paged gather; outputs must be byte-identical either way.
+* **vLLM filler** (`tapid_model_runner._tapid_fill_pages`): each decode step
+  copies the full-attention cache group's block ids
+  (`input_batch.block_table[0]`, group 0) into the slot's row via the new
+  `tapid_kv_set_pages(slot, ids, n)` — the engine owns page-allocation
+  decisions, the device never sees a vLLM data structure. `kv_set_pages`
+  zeroes only pages new to the slot (vLLM reuses freed blocks with stale
+  content) and hands back any pages the internal allocator gave the slot.
+
+Invariants worth remembering when touching this:
+
+* **Publish order is page row BEFORE region row** — the device must never
+  see a cap/in_use covering page ids that are not yet visible. Release goes
+  region row first (in_use=0 stops new reads), then pages return.
+* The FA region `cap` narrows to `allocated_pages × 16` at alloc/fill, so the
+  device's `pos < cap` guard can never map a position through an unpublished
+  page entry.
+* v0 does **not** save device memory: the pool still covers the worst case
+  (`max_slots × ceil(max_len/16)` pages). The wins are the interface (prefix
+  caching becomes possible later), the per-admission memset dropping from
+  the full max_len span to the allocated pages, and the scramble testability.
+* The runner still passes `budget = max_model_len - prompt_len` (it cannot
+  see SamplingParams), so in vLLM mode `kv_alloc` still zero-touches the full
+  span before `kv_set_pages` replaces the row — same admission cost as
+  pre-paging. Threading the request's real max_tokens into `kv_alloc` is the
+  follow-up that removes it.
+
 ### Cloud verification (M0 → M3)
 
 Prereqs: same as the prefill flow, plus rebuild the shim (new ABI):

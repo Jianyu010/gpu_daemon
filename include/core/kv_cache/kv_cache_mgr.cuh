@@ -33,59 +33,92 @@ __device__ inline bool KvSlotInUse(uint32_t slot)
     return st->regions[slot][0].in_use != 0u;
 }
 
+// Wide-page FA token-row base (paged KV, issue #190 §3.1 evolution). Maps
+// absolute token position pos_abs through the slot's page list:
+//   page = fa_pages[slot][pos_abs / page_size]
+//   row  = page * (page_size * n_fa_layers) + fa_row * page_size + pos_abs % page_size
+// and returns the storage-typed pointer to the token's row start (col 0) in
+// the region's pool. Returns nullptr when unconfigured / out of range —
+// callers keep the pre-paging nullptr semantics (skip the write; read 0.0,
+// which is the pos-mask's arithmetic identity).
+//
+// The FA layout is a WIDE page: one page holds KV_PAGE_SIZE tokens of ALL FA
+// layers (page table is per slot, shared by every FA layer of the sequence).
+// GDN regions are NOT paged — callers keep using d.base for them.
+__device__ inline void* KvFaTokenPtr(const KvRegionDesc& d, uint32_t slot,
+                                     uint32_t pos_abs)
+{
+    const KvCacheState* st = d_config.kv_cache;
+    if (st == nullptr || st->configured == 0u) return nullptr;
+    if (slot >= st->max_slots || d.kind != (uint32_t)KvRegionKind::FaKv)
+        return nullptr;
+    if (pos_abs >= d.cap) return nullptr;   // same drop/clamp as contiguous cap
+    const uint32_t page = st->fa_pages[slot][pos_abs / st->page_size];
+    const uint64_t row =
+        (uint64_t)page * ((uint64_t)st->page_size * st->n_fa_layers) +
+        (uint64_t)d.fa_row * st->page_size + (pos_abs % st->page_size);
+    return (char*)d.base + row * d.stride_elems * elem_size_bytes(d.dtype);
+}
+
 // Append/overwrite n_elems F32 values at absolute position pos_abs of the
 // region, converting to the region's storage dtype. Bounds-checked: a write
 // past the region is dropped (audit surfaces it) rather than corrupting a
 // neighbor. Callers guarantee single-writer per (slot, layer) via the
 // program-chain serialization (design §3.1).
-__device__ inline void KvWriteRange(const KvRegionDesc& d, uint32_t pos_abs,
-                                    const float* src, uint32_t n_elems)
+__device__ inline void KvWriteRange(uint32_t slot, const KvRegionDesc& d,
+                                    uint32_t pos_abs, const float* src,
+                                    uint32_t n_elems)
 {
     if (d.base == nullptr || src == nullptr || n_elems == 0u) return;
-    const uint64_t region_elems =
-        (d.kind == (uint32_t)KvRegionKind::FaKv)
-            ? (uint64_t)d.cap * d.stride_elems
-            : (uint64_t)d.stride_elems;
-    const uint64_t off =
-        (d.kind == (uint32_t)KvRegionKind::FaKv)
-            ? (uint64_t)pos_abs * d.stride_elems
-            : 0ull;
-    if (off + (uint64_t)n_elems > region_elems) return;   // bounds: drop, don't corrupt
+    if (d.dtype != DType::BF16 && d.dtype != DType::F32) return;
+    char* base;
+    if (d.kind == (uint32_t)KvRegionKind::FaKv) {
+        // Paged FA: one call writes one token row (n_elems ≤ stride_elems).
+        void* row = KvFaTokenPtr(d, slot, pos_abs);
+        if (row == nullptr || n_elems > d.stride_elems) return;
+        base = (char*)row;
+    } else {
+        // GDN overwrite block: the whole region is the "row" (pos ignored,
+        // matching the pre-paging layout).
+        if (n_elems > d.stride_elems) return;
+        base = (char*)d.base;
+    }
     if (d.dtype == DType::BF16) {
-        __nv_bfloat16* dst = (__nv_bfloat16*)d.base + off;
+        __nv_bfloat16* dst = (__nv_bfloat16*)base;
         for (uint32_t i = 0; i < n_elems; i++) dst[i] = __float2bfloat16(src[i]);
-    } else if (d.dtype == DType::F32) {
-        float* dst = (float*)d.base + off;
+    } else {
+        float* dst = (float*)base;
         for (uint32_t i = 0; i < n_elems; i++) dst[i] = src[i];
     }
-    // Other dtypes: region stays untouched (Configure only publishes BF16/F32).
 }
 
 // Read n_elems elements at absolute position pos_abs, widening to F32. Reads
 // past the region clamp to zero-fill (the FA read path is pos-masked by the
 // caller anyway; zero is the mask's arithmetic identity, not a data source).
-__device__ inline void KvReadRange(const KvRegionDesc& d, uint32_t pos_abs,
-                                   float* dst, uint32_t n_elems)
+__device__ inline void KvReadRange(uint32_t slot, const KvRegionDesc& d,
+                                   uint32_t pos_abs, float* dst,
+                                   uint32_t n_elems)
 {
     if (d.base == nullptr || dst == nullptr || n_elems == 0u) return;
-    const uint64_t region_elems =
-        (d.kind == (uint32_t)KvRegionKind::FaKv)
-            ? (uint64_t)d.cap * d.stride_elems
-            : (uint64_t)d.stride_elems;
-    const uint64_t off =
-        (d.kind == (uint32_t)KvRegionKind::FaKv)
-            ? (uint64_t)pos_abs * d.stride_elems
-            : 0ull;
+    char* base = nullptr;
+    if (d.kind == (uint32_t)KvRegionKind::FaKv) {
+        void* row = KvFaTokenPtr(d, slot, pos_abs);
+        if (row != nullptr && n_elems <= d.stride_elems) base = (char*)row;
+    } else if (n_elems <= d.stride_elems) {
+        base = (char*)d.base;
+    }
+    if (base == nullptr) {
+        for (uint32_t i = 0; i < n_elems; i++) dst[i] = 0.0f;
+        return;
+    }
     if (d.dtype == DType::BF16) {
-        const __nv_bfloat16* src = (const __nv_bfloat16*)d.base + off;
-        for (uint32_t i = 0; i < n_elems; i++) {
-            dst[i] = (off + i < region_elems) ? __bfloat162float(src[i]) : 0.0f;
-        }
+        const __nv_bfloat16* src = (const __nv_bfloat16*)base;
+        for (uint32_t i = 0; i < n_elems; i++) dst[i] = __bfloat162float(src[i]);
     } else if (d.dtype == DType::F32) {
-        const float* src = (const float*)d.base + off;
-        for (uint32_t i = 0; i < n_elems; i++) {
-            dst[i] = (off + i < region_elems) ? src[i] : 0.0f;
-        }
+        const float* src = (const float*)base;
+        for (uint32_t i = 0; i < n_elems; i++) dst[i] = src[i];
+    } else {
+        for (uint32_t i = 0; i < n_elems; i++) dst[i] = 0.0f;
     }
 }
 

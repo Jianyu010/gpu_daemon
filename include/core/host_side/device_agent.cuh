@@ -198,6 +198,12 @@ public:
     bool KvAllocSequence(uint32_t slot, uint32_t prompt_len,
                          uint32_t max_new_tokens, std::string& error);
     bool KvReleaseSequence(uint32_t slot, std::string& error);
+    // External page-table filler (vLLM mode): replace the slot's FA page row
+    // with caller-supplied page ids. Zeroes only pages new to the slot; hands
+    // back any pages the internal allocator gave this slot (the filler takes
+    // over ownership). Publishes page row before region row.
+    bool KvSetPages(uint32_t slot, const uint32_t* page_ids, uint32_t n_pages,
+                    std::string& error);
     bool KvDumpAudit(std::string& out);
     tapid::KvCacheState*  GetDeviceKvCache()   const { return d_kv_cache_; }
     tapid::DecodeLoopCtl* GetDeviceDecodeCtl() const { return d_decode_ctl_; }
@@ -445,6 +451,17 @@ private:
     tapid::KvCacheState*  h_kv_cache_staging_{nullptr};   // pinned, host mirror
     void*                 d_kv_pool_{nullptr};
     uint64_t              d_kv_pool_bytes_{0};
+    // FA page free list (paged KV). Built once at KvConfigure — identity
+    // order, or a fixed-seed Fisher-Yates permutation when
+    // TAPID_KV_SCRAMBLE=1 (deterministic scatter so the device's paged gather
+    // is exercised end-to-end). Alloc pops, Release pushes back.
+    std::vector<uint32_t> kv_free_pages_;
+    uint64_t              kv_page_bytes_{0};   // one wide page, bytes
+    uint32_t              kv_total_pages_{0};  // free-list size at Configure
+    // Pages the INTERNAL allocator handed each slot (freed back at release).
+    // Empty once an external filler (KvSetPages) takes the slot over — the
+    // filler's ids are the caller's accounting, never re-mixed into the list.
+    std::vector<uint32_t> kv_slot_internal_pages_[MAX_DECODE_SLOTS];
     tapid::DecodeLoopCtl* d_decode_ctl_{nullptr};
     tapid::DecodeLoopCtl* h_decode_ctl_staging_{nullptr}; // pinned, host mirror
     uint32_t*    h_term_hint_stage_{nullptr};   // [2][N_TERMINAL], pinned

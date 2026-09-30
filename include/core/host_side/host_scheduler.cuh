@@ -101,6 +101,12 @@ public:
     bool KvAllocSequence(uint32_t slot, uint32_t prompt_len,
                          uint32_t max_new_tokens, std::string* error = nullptr);
     bool KvReleaseSequence(uint32_t slot, std::string* error = nullptr);
+    // External page-table filler (vLLM mode): same fan-out as alloc/release.
+    // Safe against live traffic — only the target slot's rows are touched, and
+    // the append-only tail property (see DeviceAgent::KvSetPages) closes the
+    // mid-generation race.
+    bool KvSetPages(uint32_t slot, const uint32_t* page_ids, uint32_t n_pages,
+                    std::string* error = nullptr);
     // Per-device audit dump, appended in logical-device order.
     bool KvDumpAudit(std::string& out);
 

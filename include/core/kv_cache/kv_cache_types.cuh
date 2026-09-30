@@ -30,6 +30,23 @@ namespace tapid {
 // usefully run concurrently (design §1.3 item 6).
 inline constexpr uint32_t MAX_DECODE_SLOTS = (uint32_t)N_TERMINAL;
 
+// ---------------------------------------------------------------------------
+// Paged FA KV (issue #190 §3.1 evolution): the FA pool is a page pool, one
+// page = KV_PAGE_SIZE tokens x ALL FA layers (wide page). One page-id list is
+// shared per slot (a sequence is one sequence across layers); GDN regions stay
+// contiguous overwrite blocks. The page table is the TAPID-owned device
+// contract: the host fills fa_pages[slot] — from the built-in allocator
+// (standalone mode) or from vLLM's block table (filler mode) — through the
+// same publish-per-row DMA path as the region descriptors.
+// ---------------------------------------------------------------------------
+inline constexpr uint32_t KV_PAGE_SIZE  = 16u;   // matches vLLM block_size
+inline constexpr uint32_t MAX_FA_PAGES  = 512u;  // per slot: 8192 tokens @16
+
+// Storage width of a region's dtype (BF16 = vLLM KV semantics, F32 = GDN).
+inline constexpr uint32_t elem_size_bytes(DType dt) {
+    return (dt == DType::BF16) ? 2u : 4u;
+}
+
 // Layer-kind codes passed host→host through the pyshim (core stays
 // model-agnostic; the model adapter computes the per-layer kind).
 inline constexpr uint32_t KV_LAYER_KIND_FA  = 0u;
@@ -38,10 +55,16 @@ inline constexpr uint32_t KV_LAYER_KIND_GDN = 1u;
 enum class KvRegionKind : uint32_t { FaKv = 0, GdnState = 1 };
 
 struct KvRegionDesc {
-    void*    base;          // region base (HBM)
+    void*    base;          // FA: FA page-pool base (shared by all FA rows);
+                            // GDN: region base (HBM)
     uint32_t len;           // FA: committed tokens (bookkeeping); GDN: 1
-    uint32_t cap;           // FA: max_len; GDN: 1
+    uint32_t cap;           // FA: max_len (tokens; device reads only pages
+                            //     < ceil(pos/16) published in fa_pages);
+                            // GDN: 1
     uint32_t in_use;        // AllocSequence sets, ReleaseSequence clears
+    uint32_t fa_row;        // FA: this layer's ordinal among FA layers (the
+                            //     per-layer offset inside a wide page);
+                            //     GDN: 0
     uint64_t stride_elems;  // FA: elems per token; GDN: whole-block elems
     DType    dtype;         // FA: BF16 (vLLM KV semantics); GDN: F32
     uint32_t kind;          // KvRegionKind
@@ -57,7 +80,16 @@ struct KvCacheState {
     uint32_t max_layers;
     uint32_t max_len;
     uint32_t configured;
+    uint32_t page_size;     // tokens per page (KV_PAGE_SIZE at Configure)
+    uint32_t n_fa_layers;   // FA-layer count (wide-page layer span)
+    uint32_t pad0;
+    uint32_t pad1;
     KvRegionDesc regions[MAX_DECODE_SLOTS][MAX_LAYERS];
+    // Per-slot page-id lists, shared by all FA layers of the slot. Entries
+    // beyond a slot's committed page count are 0 — a position maps through
+    // fa_pages[slot][pos / page_size] only for pos < cap, and the host
+    // publishes the page row BEFORE the region row that extends cap over it.
+    uint32_t fa_pages[MAX_DECODE_SLOTS][MAX_FA_PAGES];
 };
 
 // ---------------------------------------------------------------------------

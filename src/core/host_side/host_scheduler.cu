@@ -551,6 +551,21 @@ bool HostScheduler::KvReleaseSequence(uint32_t slot, std::string* error)
     return ok;
 }
 
+bool HostScheduler::KvSetPages(uint32_t slot, const uint32_t* page_ids,
+                               uint32_t n_pages, std::string* error)
+{
+    bool ok = true;
+    std::string first_error;
+    for (uint32_t i = 0; i < active_device_count_; i++) {
+        std::string local_error;
+        if (!agents_[i]->KvSetPages(slot, page_ids, n_pages, local_error)) {
+            if (ok) { ok = false; first_error = "[gpu" + std::to_string(i) + "] " + local_error; }
+        }
+    }
+    if (!ok && error != nullptr) *error = first_error;
+    return ok;
+}
+
 bool HostScheduler::KvDumpAudit(std::string& out)
 {
     bool ok = true;

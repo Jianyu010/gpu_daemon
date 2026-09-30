@@ -57,14 +57,18 @@ __device__ __forceinline__ void RoPEAngle(
 // layout: K at cols [0, K_DIM), V at cols [K_DIM, 2*K_DIM); stride_elems is
 // the row pitch in elements (2*KV_DIM). Called only by the CTA that owns the
 // (row, col) output element — single writer per element, no RMW needed.
+// Paged KV: `kv_row` is the token's paged row base, resolved ONCE per input
+// row via tapid::KvFaTokenPtr (page lookup is per row, not per element); a
+// null row (pos past cap / unconfigured) drops the store, exactly like the
+// pre-paging bounds guard.
 __device__ __forceinline__ void KvStoreElem(
-    const tapid::KvRegionDesc& reg, uint32_t pos_row, uint32_t col, float v)
+    void* kv_row, const tapid::KvRegionDesc& reg, uint32_t col, float v)
 {
-    const uint64_t idx = (uint64_t)pos_row * reg.stride_elems + col;
+    if (kv_row == nullptr) return;
     if (reg.dtype == DType::BF16) {
-        ((__nv_bfloat16*)reg.base)[idx] = __float2bfloat16(v);
+        ((__nv_bfloat16*)kv_row)[col] = __float2bfloat16(v);
     } else if (reg.dtype == DType::F32) {
-        ((float*)reg.base)[idx] = v;
+        ((float*)kv_row)[col] = v;
     }
 }
 
@@ -117,9 +121,14 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
         const TokenId* side = ctx.token_in_[0];
         const tapid::KvRegionDesc* reg = nullptr;
         uint32_t pos_row = row;
+        void* kv_row = nullptr;   // paged FA row base for this input row
         if (side != nullptr) {
             reg = tapid::KvLookup((uint32_t)side[row].seq_id, ctx.layer_idx);
-            if (reg != nullptr) pos_row = (uint32_t)side[row].pos;
+            if (reg != nullptr) {
+                pos_row = (uint32_t)side[row].pos;
+                kv_row = tapid::KvFaTokenPtr(*reg, (uint32_t)side[row].seq_id,
+                                             pos_row);
+            }
         }
 
         // Pass 1: per-head RMSNorm via warp reduction
@@ -195,13 +204,13 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
                 }
                 // §3.1: commit the normed+RoPE'd K into the slot's region
                 // (cols [0, K_DIM) of the row at pos_row).
-                if (reg != nullptr) KvStoreElem(*reg, pos_row, c_off, result);
+                if (reg != nullptr) KvStoreElem(kv_row, *reg, c_off, result);
             } else {
                 // v: pass through
                 result = v;
                 // §3.1: commit V into the region (cols [K_DIM, 2*K_DIM)).
                 if (reg != nullptr) {
-                    KvStoreElem(*reg, pos_row, K_DIM + (c - (K_OFF + K_DIM)),
+                    KvStoreElem(kv_row, *reg, K_DIM + (c - (K_OFF + K_DIM)),
                                 result);
                 }
             }

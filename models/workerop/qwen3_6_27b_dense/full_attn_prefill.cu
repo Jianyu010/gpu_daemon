@@ -94,6 +94,7 @@ __device__ bool FullAttnPrefillMicroBody(tapid::TileCtx& ctx)
         HD == qwen27b::kHeadDim) {
         const tapid::KvRegionDesc* reg = tapid::KvLookup(
             (uint32_t)dec_side[row_beg].seq_id, ctx.layer_idx);
+        const uint32_t dec_slot = (uint32_t)dec_side[row_beg].seq_id;
         const uint32_t dec_pos = (uint32_t)dec_side[row_beg].pos;
         if (reg != nullptr && dec_pos < reg->cap) {
             const uint32_t pos = dec_pos;
@@ -119,15 +120,23 @@ __device__ bool FullAttnPrefillMicroBody(tapid::TileCtx& ctx)
             float acc_w[kDimsPerLane] = {};
 
             for (uint32_t p = warp; p < n_keys; p += kWarps) {
+                // Paged KV: resolve this key position's token row once per
+                // position (page id is L1-friendly: consecutive p share a
+                // page for KV_PAGE_SIZE positions). A null row (unmapped
+                // page) reads as 0.0 — the pos-mask arithmetic identity.
+                const char* kvrow =
+                    (const char*)tapid::KvFaTokenPtr(*reg, dec_slot, p);
                 float score = 0.0f;
                 #pragma unroll
                 for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
                     const uint32_t d = lane + dd * 32u;
                     if (d < HD) {
-                        const uint64_t idx = (uint64_t)p * stride + k_col + d;
-                        const float kv = reg_is_bf16
-                            ? __bfloat162float(((__nv_bfloat16*)reg->base)[idx])
-                            : ((const float*)reg->base)[idx];
+                        const float kv = (kvrow == nullptr)
+                            ? 0.0f
+                            : (reg_is_bf16
+                                ? __bfloat162float(
+                                      ((__nv_bfloat16*)kvrow)[k_col + d])
+                                : ((const float*)kvrow)[k_col + d]);
                         score += q[dd] * kv;
                     }
                 }
@@ -144,12 +153,12 @@ __device__ bool FullAttnPrefillMicroBody(tapid::TileCtx& ctx)
                 for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
                     const uint32_t d = lane + dd * 32u;
                     if (d < HD) {
-                        const uint64_t idx =
-                            (uint64_t)p * stride + v_col + d;
-                        const float vv = reg_is_bf16
-                            ? __bfloat162float(
-                                  ((__nv_bfloat16*)reg->base)[idx])
-                            : ((const float*)reg->base)[idx];
+                        const float vv = (kvrow == nullptr)
+                            ? 0.0f
+                            : (reg_is_bf16
+                                ? __bfloat162float(
+                                      ((__nv_bfloat16*)kvrow)[v_col + d])
+                                : ((const float*)kvrow)[v_col + d]);
                         acc_w[dd] = acc_w[dd] * old_scale + weight * vv;
                     }
                 }
