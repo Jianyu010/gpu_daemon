@@ -99,10 +99,16 @@ void DumpSop(const char* tag, uint16_t node_kind, const uint32_t* rows_scan,
         const StageDirective& stage = sop->stage[s];
         const tapid::KernelDescriptor* desc = tapid::HostWorkerDescriptorFor(stage.func);
         const uint32_t red_width = desc != nullptr ? desc->reduction_width : 0u;
+        uint32_t logical_cols = input_cols;
+        for (uint32_t s0 = 0u; s0 < s; ++s0) {
+            tapid::KernelExtent prev{};
+            if (!ResolveExtent(sop->stage[s0], 1u, logical_cols, &prev)) break;
+            logical_cols = prev.cols;
+        }
         for (uint32_t ri = 0u; ri < n_rows; ++ri) {
             const uint32_t rows = rows_scan[ri];
             tapid::KernelExtent ext{};
-            if (!ResolveExtent(stage, rows, input_cols, &ext)) {
+            if (!ResolveExtent(stage, rows, logical_cols, &ext)) {
                 std::printf("| %s | %u | %s | — | — | — | extent rejected | — | — |\n",
                             StageName(stage.func), rows, ShapeName(StageDirectiveShape(stage)));
                 continue;
