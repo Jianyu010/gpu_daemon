@@ -461,7 +461,7 @@ private:
     // Pages the INTERNAL allocator handed each slot (freed back at release).
     // Empty once an external filler (KvSetPages) takes the slot over — the
     // filler's ids are the caller's accounting, never re-mixed into the list.
-    std::vector<uint32_t> kv_slot_internal_pages_[MAX_DECODE_SLOTS];
+    std::vector<uint32_t> kv_slot_internal_pages_[tapid::MAX_DECODE_SLOTS];
     tapid::DecodeLoopCtl* d_decode_ctl_{nullptr};
     tapid::DecodeLoopCtl* h_decode_ctl_staging_{nullptr}; // pinned, host mirror
     uint32_t*    h_term_hint_stage_{nullptr};   // [2][N_TERMINAL], pinned

@@ -208,14 +208,14 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
     {
         uint32_t n_fa_layers = 0u;
         for (uint32_t l = 0; l < n_layers; l++)
-            if (layer_kinds[l] == KV_LAYER_KIND_FA) n_fa_layers++;
+            if (layer_kinds[l] == tapid::KV_LAYER_KIND_FA) n_fa_layers++;
         kv_page_bytes_ = (uint64_t)tapid::KV_PAGE_SIZE * n_fa_layers *
                          fa_stride_elems * tapid::elem_size_bytes(fa_dtype);
         const uint32_t total_pages =
             max_slots * ((max_len + tapid::KV_PAGE_SIZE - 1u) /
                          tapid::KV_PAGE_SIZE);
         kv_total_pages_ = total_pages;
-        for (uint32_t s = 0; s < MAX_DECODE_SLOTS; s++)
+        for (uint32_t s = 0; s < tapid::MAX_DECODE_SLOTS; s++)
             kv_slot_internal_pages_[s].clear();
         kv_free_pages_.resize(total_pages);
         std::iota(kv_free_pages_.begin(), kv_free_pages_.end(), 0u);

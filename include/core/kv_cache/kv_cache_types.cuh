@@ -43,7 +43,7 @@ inline constexpr uint32_t KV_PAGE_SIZE  = 16u;   // matches vLLM block_size
 inline constexpr uint32_t MAX_FA_PAGES  = 512u;  // per slot: 8192 tokens @16
 
 // Storage width of a region's dtype (BF16 = vLLM KV semantics, F32 = GDN).
-inline constexpr uint32_t elem_size_bytes(DType dt) {
+__host__ __device__ inline constexpr uint32_t elem_size_bytes(DType dt) {
     return (dt == DType::BF16) ? 2u : 4u;
 }
 
