@@ -1,0 +1,110 @@
+=== GPU_NODE PROTOCOL (non-negotiable) ===
+gpu_node is SHARED. The ONLY permitted way to use a GPU is the queue:
+    gpu run --gpus N --wait 1d --timeout 6h --note '<job> <what>' -- <command>
+- NEVER `gpu reserve`. NEVER run any CUDA binary/script/gate/benchmark outside `gpu run`.
+- Never pick GPU ids, set CUDA_VISIBLE_DEVICES to grab GPUs, or touch other users' GPUs, processes or
+  reservations. Kill only your own processes, by PID (pkill -f can kill your own ssh).
+- Smallest N that works (these jobs need --gpus 1). `--timeout` whole units (`45m`, `3h`). Builds need no GPU
+  and must not be queued.
+- Box is busy: queue waits can be hours; do CPU work meanwhile; never bypass the queue.
+- nvcc: `export PATH=/usr/local/cuda/bin:$PATH`; build `make ARCH=sm_89 -j32 <target>`.
+- One TAPID python Session per process; fresh process per config.
+- A clear hang of your own run: copy the log, kill by PID, record it, move on.
+- For long chains, run a script on gpu_node with `setsid nohup` so an ssh drop cannot kill it.
+- Record loadavg per run.
+- To CANCEL a queued/running `gpu run`: kill the script's own process tree, NOT just the `gpu run` wrapper
+  (that orphans the script onto an UNRESERVED GPU; then kill the orphan by PID and `gpu release -G <id>`).
+=== END PROTOCOL ===
+
+CONTEXT. Repo = TAPID (persistent CUDA megakernel runtime) running Qwen3.6-27B on one L20X (cc 9.0, 132 SMs;
+repo builds ARCH=sm_89). Laptop worktree = your cwd (a git worktree of git@github.com:Jianyu010/gpu_daemon.git).
+gpu_node (`ssh gpu_node`): repo clone /data/ljy/software/gpu_daemon; create YOUR OWN gpu_node worktree with
+`git -C /data/ljy/software/gpu_daemon fetch origin && git -C /data/ljy/software/gpu_daemon worktree add --detach /data/ljy/worktrees/<JOB> origin/<YOUR BRANCH>`
+and re-sync it with `git fetch && git checkout --detach origin/<YOUR BRANCH>` after each push. Build separate
+configs with `BUILD_DIR=build-<name> NVCC="nvcc <flags>"` (e.g. `make ARCH=sm_89 -j32 BUILD_DIR=build-c128
+NVCC="nvcc --maxrregcount=128 -Xptxas -v" tapid-pyshim op-body-bench`). Python for sb_bench: system python3 with
+`PYTHONPATH=<worktree>:<worktree>/python`. Checkpoint /data/models/Qwen3.6-27B.
+
+READ FIRST (in your worktree): docs/results/2026-09-29-worker-size.md (W1 register findings + W2 = 240 workers
+× 2 CTAs/SM; the tables you extend), docs/results/2026-09-29-small-batch-single-card.md (thin/staged body history), 
+models/workerop/common/thin_gemm.cuh, scripts/benchmark/{op_body_bench.cu,sb_bench.py,sb_summary.py,reg_usage.py}.
+Existing gpu_node evidence you may reuse as references (READ-ONLY, never write there): /data/ljy/ws/,
+/data/ljy/sb/base/ref (sb_bench reference outputs), prebuilt libs
+/data/ljy/worktrees/ws-base/build-c255/libtapid_py.so (dev, production) and build-c128 (dev, --maxrregcount=128),
+each dir also has op_body_bench. W2 builds (READ-ONLY): /data/ljy/worktrees/ws-w2/build-lb2w120 (120 workers,
+`--maxrregcount=128 -DTAPID_OMNI_MIN_BLOCKS_PER_SM=2`) and build-lb2w240g (+ `-DTAPID_WORKERS_PER_DEVICE=240
+-DTAPID_LIST_GROUP_CAP=120`); W2 E2E evidence /data/ljy/ws/w2b/. Build flags that exist on your base branch:
+TAPID_WORKERS_PER_DEVICE, TAPID_OMNI_MIN_BLOCKS_PER_SM, TAPID_LIST_GROUP_CAP (include/core/shared/{capacity,config}.cuh).
+Under -rdc a 2-CTA/SM build MUST also pass --maxrregcount=128 (nvlink rejects launch bounds alone).
+
+TOOLS YOU ALREADY HAVE (examples):
+  op_body_bench:  <build>/op_body_bench --ops gate_up,down_accum --shapes 1x256,4x256 --ctas 120 --rounds 3 --label X
+  sb_bench:       python3 scripts/benchmark/sb_bench.py --lib <build>/libtapid_py.so --ref-dir /data/ljy/sb/base/ref \
+                    --k1-tokens 1 4 16 64 --k1-repeats 5 --k4-tokens 4 --k4-repeats 5 --output O.json --tag T
+                  (asserts bit-identity of every output vs the reference; all_bit_identical must be true)
+  sb_summary:     python3 scripts/benchmark/sb_summary.py --dir <dir with ARM-N.json> --ref <arm>
+  reg_usage:      python3 scripts/benchmark/reg_usage.py --lib a=<lib> --lib b=<lib> --ptxas a=<ptxas -v build log> ...
+A/B protocol: all arms in ONE `gpu run` reservation, interleaved (A,B,A,B... fresh process each), never compare
+numbers across reservations.
+
+RULES.
+- AUTONOMY: every response you produce must contain a tool call until you print the end marker given below.
+  Never stop to ask; decide, record the decision, continue.
+- After EVERY step: git commit, add a row to your results doc's "进度记录" table (date | step | commit | evidence
+  path), git push. Push only your own branch; never push to vllm_qwen3-6-27B_dev, main or claude/worker-size.
+- Never claim a pass/number without showing the command and the output tail (paste into the doc).
+- Correctness is non-negotiable: every sb_bench output bit-identical to /data/ljy/sb/base/ref (all_bit_identical
+  true, max_rel_rms_relative_delta 0.0). A change that alters any output is a FAILED arm, reported as such.
+- Each hypothesis gets a written verdict (VERIFIED / REFUTED / INCONCLUSIVE + numbers + log path) before the next.
+  Do not chain "this looks like the cause" probes.
+- You cannot use `gh`. Do not open PRs. The coordinator reads your branch + doc.
+- Stay inside your isolation block.
+
+DOCUMENTATION (the owner is travelling; your doc is the only record, make it self-sufficient):
+- Your results doc starts with a "## Summary" section kept current: status (RUNNING/DONE/BLOCKED), each
+  hypothesis with verdict + the one key number, branch + final commit, evidence dir.
+- Every table cites its evidence file path; every run records gpu_node GPU id, time window, loadavg.
+- Evidence dir must contain README.md listing each file/script and what it is.
+- Copy the exact scripts you ran (run_*.sh) into the evidence dir AND commit them under scripts/benchmark/ if reusable.
+- If you are blocked (build error you cannot fix, queue > 12 h, budget), write the state + what remains into the
+  Summary as BLOCKED, commit, push, then print the end marker.
+
+JOB ws-thrcta — controlled steps at operator and daemon level: thread count, CTA count, register cap.
+
+ISOLATION. You own: laptop worktree ~/wt/ws-thrcta (your cwd), branch claude/ws-thrcta (from origin/claude/worker-size),
+gpu_node worktree /data/ljy/worktrees/ws-thrcta, evidence dir /data/ljy/ws-thrcta/, results doc
+docs/results/2026-09-30-ws-thrcta.md. Do NOT touch other worktrees/branches/evidence dirs (/data/ljy/ws/, /data/ljy/sb/,
+/data/ljy/ws-t1prof/ read-only), the laptop main checkout, or jobs ep188-*, codex-*, mc-*, ws-move, ws-sopmerge.
+
+CONTEXT: read docs/results/2026-09-29-worker-size.md fully, esp. "Correction to the W2 P2 verdict" and "Owner
+direction" (E1–E4), and git show origin/claude/ws-t1prof:docs/results/2026-09-30-ws-t1prof.md. Facts: at 240 workers
+(2 CTAs/SM, cap 128) E2E staged down job mean 157 → 118 µs, but T=1 +8.2 ms from intra-SOP handoff +6.0, pickup +2.2,
+boundary +2.1 ms. op_body_bench down 1×24 at 240 CTAs: 112.6 µs/job but 152 µs stage wall (unexplained).
+
+STEPS (ONE variable per step; each: prediction written BEFORE the run, table, verdict, evidence path):
+ T1 op_body_bench per-job vs stage-wall gap at 240 CTAs: add per-CTA %smid and per-job start/end globaltimer
+    records (measurement-only, default off), run down_accum/out_proj_accum 1×24 and 1×48 at 120 and 240 CTAs with
+    the lb2 build (flags in header). Are 2 CTAs co-resident per SM? When does each start? Explain the 40 µs.
+ T2 E1 at operator level, variable = threads per worker CTA (256 → 512), everything else fixed (cap 128, 120 CTAs,
+    same shapes). Add a measurement-only override for tapid::capacity::kThreadsPerWorker (e.g. TAPID_THREADS_PER_WORKER;
+    WORKER_BLOCK_Y derives from it) and build op_body_bench only (the megakernel is NOT expected to work at 512 —
+    the micro-tile bodies and full_attn_prefill assume 256; do not run them). Run ONLY staged-eligible shapes:
+    down_accum / out_proj_accum / fa_out_proj_accum at 1×48, 4×48, 16×48, 1×96, 1×24. The staged body adapts:
+    consumers stay 64 (128 for ≥ 8 rows), producers = threads − consumers. Arms in one reservation, interleaved:
+    (a) 256 thr cap 255 (/data/ljy/worktrees/ws-base/build-c255/op_body_bench), (b) 256 thr cap 128
+    (ws-w2/build-lb2w120/op_body_bench), (c) 512 thr cap 128 (yours). op_body_bench does not check outputs: add an
+    output checksum/dump mode and prove (c) bit-identical to (a) on the same inputs.
+ T3 variable = consumer warps at 512 threads (2 vs 4 consumer warps, for 1- and 4-row jobs) — only if T2 shows (c)
+    faster than (b); else skip with the reason.
+ T4 E3 daemons, variable = register cap only (120 workers): cherry-pick the IssuerMark instrumentation from
+    origin/claude/sb-issuer-marks (see its doc docs/results/2026-09-29-sb-issuer-marks.md, evidence
+    /data/ljy/sb-issmark/ incl. its run scripts and analysis), build profile pyshims at cap 255 and cap 128, T=1 K=1,
+    ≥ 5 repeats each, interleaved, one reservation. Per-checkpoint issuer + CleanupTail medians, cap 128 vs 255.
+    Also report, from the code, which of those checkpoints are thread-0 serial vs CTA-collective (would more threads
+    help at all?). Verdict on E3.
+ T5 variable = worker count only (cap 128, 120 vs 240 workers) with the same IssuerMark build: which checkpoints and
+    which worker-side phases (pickup, stage handoff) grow at 240 — ws-t1prof localized +6 ms to intra-SOP handoff; find
+    what in the handoff path scales with worker count (read PersistentCore / graph_orchestration Acquire/Retire code,
+    add counters if needed, default off). One hypothesis, stated before measuring, then verdict. Do not chain.
+Correctness for any E2E run: sb_bench bit-identical. Doc Summary kept current, 进度记录 per step, push.
+Then print exactly: WS_THRCTA_END

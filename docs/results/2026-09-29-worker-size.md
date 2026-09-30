@@ -313,6 +313,35 @@ the production staged tile at each worker count:
 Nothing from W2 ships: the measurement macros (`TAPID_WORKERS_PER_DEVICE`, `TAPID_OMNI_MIN_BLOCKS_PER_SM`,
 `TAPID_LIST_GROUP_CAP`) default to the shipped values and are only a harness.
 
+### Correction to the W2 P2 verdict (2026-09-30, after ws-t1prof)
+
+P2 ("staged stages not faster at 2 CTAs/SM") was judged on op_body_bench **stage wall**, which does not match the
+same run's **per-job** times: down 1×24 at 240 CTAs = 112.6 µs/job (one wave, 214 jobs ≤ 240) but a stage wall of
+152 µs, vs 1×48 at 120 CTAs = 156 µs/job and 157 µs wall. In the E2E profile (ws-t1prof) the staged down job mean
+went 157.3 → 118.0 µs and out_proj 62.2 → 50.9 µs at 240 workers — i.e. **per-SM staged throughput rose
+≈ 1.33–1.38×**, and the T=1 loss sits in handoff / pickup (+8.2 ms), not in the bodies (−1.7 ms).
+P2 is therefore **INCONCLUSIVE**, not refuted: the 40 µs gap between per-job time and stage wall at 240 CTAs is
+unexplained (candidates: second CTA per SM starting late, placement, harness startup skew) and is the first
+controlled step of line T below.
+
+## Owner direction (2026-09-30): probe the threads / registers / data-movement expectation; SOP merging
+
+Owner expectation to test, stated as hypotheses, one controlled change per step (jobs below):
+- E1: more threads per worker ⇒ near-linear faster data movement (HBM→SMEM, HBM→registers, SMEM→registers).
+- E2: fewer registers per thread ⇒ more SMEM↔register round trips, which are cheap relative to HBM.
+- E3: daemons (JobIssuer / CleanupTail) may speed up (more parallel lanes) or slow down (fewer registers).
+- E4: more workers per SM is the same trade as more threads per worker.
+Line S (owner preference over cross-SOP early issue, keeps the SOP / Pipeline boundary): compare two SOPs
+(GDN then MLP) against one merged GDN+MLP SOP.
+
+Jobs dispatched for this direction (round 2, hp-laptop, same conventions as the round-1 index below):
+
+| job | question | branch | results doc | evidence | prompt | end marker |
+|---|---|---|---|---|---|---|
+| `ws-move` | standalone probes, one variable per step: HBM→reg vs threads × loads in flight, latency (Little's law), 1×N vs k×(N/k) CTAs per SM, register cap incl. spilling, cp.async vs TMA bulk, SMEM→reg | `claude/ws-move` | `docs/results/2026-09-30-ws-move.md` | `/data/ljy/ws-move/` | `docs/superpowers/prompts/2026-09-30-hplaptop-ws-move.txt` | `WS_MOVE_END` |
+| `ws-thrcta` | op/daemon level: per-job vs stage-wall gap at 240 CTAs; staged body at 512 threads/CTA (op_body_bench only, bit-identity checked); issuer/CleanupTail checkpoints at cap 128 vs 255; what in the handoff path scales with worker count | `claude/ws-thrcta` | `docs/results/2026-09-30-ws-thrcta.md` | `/data/ljy/ws-thrcta/` | `docs/superpowers/prompts/2026-09-30-hplaptop-ws-thrcta.txt` | `WS_THRCTA_END` |
+| `ws-sopmerge` | two SOPs (GDN then MLP, FA then MLP) vs merged GDN+MLP / FA+MLP SOPs behind a default-off flag; bit-identity, G1.0, E2E A/B, per-layer profile | `claude/ws-sopmerge` | `docs/results/2026-09-30-ws-sopmerge.md` | `/data/ljy/ws-sopmerge/` | `docs/superpowers/prompts/2026-09-30-hplaptop-ws-sopmerge.txt` | `WS_SOPMERGE_END` |
+
 ## Follow-up jobs on hp-laptop (dispatched 2026-09-30, owner away)
 
 Each job works on its own branch cut from `claude/worker-size`, keeps a results doc whose `## Summary` section
@@ -365,3 +394,4 @@ reopened): `2026-09-30-hplaptop-ws-thinu128.txt`, `2026-09-30-hplaptop-ws-gumicr
 
 | 2026-09-30 | dispatched hp-laptop ws-t1prof / ws-tilemech / ws-xsop (index above) | this commit | `~/oc-tasks/ws-*/` on hp-laptop |
 | 2026-09-30 | hp-laptop jobs DONE; outcomes recorded (t1prof: loss = handoff/pickup, not bodies; tilemech: H-M/H-P refuted; xsop: design ≤ 18 ms/T=1) | this commit | branches `claude/ws-{t1prof,tilemech,xsop}` |
+| 2026-09-30 | W2 P2 correction (per-job staged throughput +33–38%, stage-wall gap unexplained → INCONCLUSIVE); owner direction E1–E4 + SOP merging; dispatched ws-move / ws-thrcta / ws-sopmerge | this commit | prompts in `docs/superpowers/prompts/2026-09-30-hplaptop-ws-{move,thrcta,sopmerge}.txt` |

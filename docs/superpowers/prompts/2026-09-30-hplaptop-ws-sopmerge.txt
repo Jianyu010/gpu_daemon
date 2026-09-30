@@ -1,0 +1,124 @@
+=== GPU_NODE PROTOCOL (non-negotiable) ===
+gpu_node is SHARED. The ONLY permitted way to use a GPU is the queue:
+    gpu run --gpus N --wait 1d --timeout 6h --note '<job> <what>' -- <command>
+- NEVER `gpu reserve`. NEVER run any CUDA binary/script/gate/benchmark outside `gpu run`.
+- Never pick GPU ids, set CUDA_VISIBLE_DEVICES to grab GPUs, or touch other users' GPUs, processes or
+  reservations. Kill only your own processes, by PID (pkill -f can kill your own ssh).
+- Smallest N that works (these jobs need --gpus 1). `--timeout` whole units (`45m`, `3h`). Builds need no GPU
+  and must not be queued.
+- Box is busy: queue waits can be hours; do CPU work meanwhile; never bypass the queue.
+- nvcc: `export PATH=/usr/local/cuda/bin:$PATH`; build `make ARCH=sm_89 -j32 <target>`.
+- One TAPID python Session per process; fresh process per config.
+- A clear hang of your own run: copy the log, kill by PID, record it, move on.
+- For long chains, run a script on gpu_node with `setsid nohup` so an ssh drop cannot kill it.
+- Record loadavg per run.
+- To CANCEL a queued/running `gpu run`: kill the script's own process tree, NOT just the `gpu run` wrapper
+  (that orphans the script onto an UNRESERVED GPU; then kill the orphan by PID and `gpu release -G <id>`).
+=== END PROTOCOL ===
+
+CONTEXT. Repo = TAPID (persistent CUDA megakernel runtime) running Qwen3.6-27B on one L20X (cc 9.0, 132 SMs;
+repo builds ARCH=sm_89). Laptop worktree = your cwd (a git worktree of git@github.com:Jianyu010/gpu_daemon.git).
+gpu_node (`ssh gpu_node`): repo clone /data/ljy/software/gpu_daemon; create YOUR OWN gpu_node worktree with
+`git -C /data/ljy/software/gpu_daemon fetch origin && git -C /data/ljy/software/gpu_daemon worktree add --detach /data/ljy/worktrees/<JOB> origin/<YOUR BRANCH>`
+and re-sync it with `git fetch && git checkout --detach origin/<YOUR BRANCH>` after each push. Build separate
+configs with `BUILD_DIR=build-<name> NVCC="nvcc <flags>"` (e.g. `make ARCH=sm_89 -j32 BUILD_DIR=build-c128
+NVCC="nvcc --maxrregcount=128 -Xptxas -v" tapid-pyshim op-body-bench`). Python for sb_bench: system python3 with
+`PYTHONPATH=<worktree>:<worktree>/python`. Checkpoint /data/models/Qwen3.6-27B.
+
+READ FIRST (in your worktree): docs/results/2026-09-29-worker-size.md (W1 register findings + W2 = 240 workers
+× 2 CTAs/SM; the tables you extend), docs/results/2026-09-29-small-batch-single-card.md (thin/staged body history), 
+models/workerop/common/thin_gemm.cuh, scripts/benchmark/{op_body_bench.cu,sb_bench.py,sb_summary.py,reg_usage.py}.
+Existing gpu_node evidence you may reuse as references (READ-ONLY, never write there): /data/ljy/ws/,
+/data/ljy/sb/base/ref (sb_bench reference outputs), prebuilt libs
+/data/ljy/worktrees/ws-base/build-c255/libtapid_py.so (dev, production) and build-c128 (dev, --maxrregcount=128),
+each dir also has op_body_bench. W2 builds (READ-ONLY): /data/ljy/worktrees/ws-w2/build-lb2w120 (120 workers,
+`--maxrregcount=128 -DTAPID_OMNI_MIN_BLOCKS_PER_SM=2`) and build-lb2w240g (+ `-DTAPID_WORKERS_PER_DEVICE=240
+-DTAPID_LIST_GROUP_CAP=120`); W2 E2E evidence /data/ljy/ws/w2b/. Build flags that exist on your base branch:
+TAPID_WORKERS_PER_DEVICE, TAPID_OMNI_MIN_BLOCKS_PER_SM, TAPID_LIST_GROUP_CAP (include/core/shared/{capacity,config}.cuh).
+Under -rdc a 2-CTA/SM build MUST also pass --maxrregcount=128 (nvlink rejects launch bounds alone).
+
+TOOLS YOU ALREADY HAVE (examples):
+  op_body_bench:  <build>/op_body_bench --ops gate_up,down_accum --shapes 1x256,4x256 --ctas 120 --rounds 3 --label X
+  sb_bench:       python3 scripts/benchmark/sb_bench.py --lib <build>/libtapid_py.so --ref-dir /data/ljy/sb/base/ref \
+                    --k1-tokens 1 4 16 64 --k1-repeats 5 --k4-tokens 4 --k4-repeats 5 --output O.json --tag T
+                  (asserts bit-identity of every output vs the reference; all_bit_identical must be true)
+  sb_summary:     python3 scripts/benchmark/sb_summary.py --dir <dir with ARM-N.json> --ref <arm>
+  reg_usage:      python3 scripts/benchmark/reg_usage.py --lib a=<lib> --lib b=<lib> --ptxas a=<ptxas -v build log> ...
+A/B protocol: all arms in ONE `gpu run` reservation, interleaved (A,B,A,B... fresh process each), never compare
+numbers across reservations.
+
+RULES.
+- AUTONOMY: every response you produce must contain a tool call until you print the end marker given below.
+  Never stop to ask; decide, record the decision, continue.
+- After EVERY step: git commit, add a row to your results doc's "进度记录" table (date | step | commit | evidence
+  path), git push. Push only your own branch; never push to vllm_qwen3-6-27B_dev, main or claude/worker-size.
+- Never claim a pass/number without showing the command and the output tail (paste into the doc).
+- Correctness is non-negotiable: every sb_bench output bit-identical to /data/ljy/sb/base/ref (all_bit_identical
+  true, max_rel_rms_relative_delta 0.0). A change that alters any output is a FAILED arm, reported as such.
+- Each hypothesis gets a written verdict (VERIFIED / REFUTED / INCONCLUSIVE + numbers + log path) before the next.
+  Do not chain "this looks like the cause" probes.
+- You cannot use `gh`. Do not open PRs. The coordinator reads your branch + doc.
+- Stay inside your isolation block.
+
+DOCUMENTATION (the owner is travelling; your doc is the only record, make it self-sufficient):
+- Your results doc starts with a "## Summary" section kept current: status (RUNNING/DONE/BLOCKED), each
+  hypothesis with verdict + the one key number, branch + final commit, evidence dir.
+- Every table cites its evidence file path; every run records gpu_node GPU id, time window, loadavg.
+- Evidence dir must contain README.md listing each file/script and what it is.
+- Copy the exact scripts you ran (run_*.sh) into the evidence dir AND commit them under scripts/benchmark/ if reusable.
+- If you are blocked (build error you cannot fix, queue > 12 h, budget), write the state + what remains into the
+  Summary as BLOCKED, commit, push, then print the end marker.
+
+JOB ws-sopmerge — two SOPs (GDN then MLP) vs one merged SOP (GDN+MLP), and FA+MLP.
+
+ISOLATION. You own: laptop worktree ~/wt/ws-sopmerge (your cwd), branch claude/ws-sopmerge (from
+origin/claude/worker-size), gpu_node worktree /data/ljy/worktrees/ws-sopmerge, evidence dir /data/ljy/ws-sopmerge/,
+results doc docs/results/2026-09-30-ws-sopmerge.md. Do NOT touch other worktrees/branches/evidence dirs, the laptop
+main checkout, or jobs ep188-*, codex-*, mc-*, ws-move, ws-thrcta. Nothing will be merged; all changes default OFF
+(existing SOPs, node kinds and the default program must behave byte-for-byte as today).
+
+WHY (owner): prefer SOP merging over cross-SOP early issue, to keep the SOP / Pipeline boundary meaningful. At K=1
+T=1 (production ≈ 67 ms) each of the 129 SOP boundaries costs ≈ 190 µs with ALL workers idle (CleanupTail 32 + issuer
+source-wait 17.5 + issuer serial 122 + pickup 4; git show origin/claude/sb-issuer-marks:docs/results/2026-09-29-sb-issuer-marks.md),
+while a stage handoff INSIDE an SOP costs ≈ 20–25 µs (docs/results/2026-09-29-small-batch-single-card.md "Where T=1/T=4
+time goes after v5c"). Qwen3.6-27B: 64 layers = 48 × (GDN 7 stages + MLP 3) + 16 × (FA 5 stages + MLP 3) + final norm.
+Merging the mixer and MLP of each layer removes 64 boundaries: rough bound 64 × (190 − 25) µs ≈ 10.5 ms per T=1 request.
+Also read git show origin/claude/ws-xsop:docs/results/2026-09-30-ws-xsop-design.md (what the issuer does per SOP and
+which state is per-request) — useful, but its early-issue mechanism is NOT what you build.
+
+KNOWN OBSTACLES (verify each in code, file:line):
+ - tapid::capacity::kMaxStagesPerNode = 7 (include/core/shared/capacity.cuh; storage sized by it; static_asserts in
+   models/sop/qwen3_6_27b_dense/{gdn,fa}_sop.cu). GDN+MLP = 10 stages, FA+MLP = 8.
+ - Residual carrier: MLP stage 2 DownAccum (and GDN stage 6 OutProjAccum, FA out proj) declares n_inputs = 2 and
+   gets in(1) = the SOP SOURCE as the residual (issue #68). In a merged SOP the MLP residual is the mixer's
+   out_proj output — an intermediate stage output — and with n_pingpong = 2 scratch ping-pong that buffer is
+   overwritten two stages later. n_pinned must be 0 (reserved, include/tapid/registry.cuh ~104).
+ - MLP stage 0 RmsNorm reads the previous stage output (fine); dependency modes (RowStripe / FullBarrier) per stage;
+   tiling is registered per SOP (REGISTER_SOP_TILING); weights are resolved per stage by DenseWeight roles.
+
+STEPS:
+ S1 Read + document (tables, file:line): how a SOP binds each stage's inputs/outputs (JobIssuer operand binding,
+    ping-pong scratch, residual in(1)), how the Qwen program is assembled and installed
+    (models/model_assembly/qwen3_6_27b_dense/*.py, python/tapid/bench/session.py set_program, node kinds, pc
+    program), and how per-layer weights reach the stages. Commit + push.
+ S2 Design the SMALLEST measurement-only mechanism that makes a merged SOP correct, e.g. a per-stage residual-source
+    selector ("in(1) = output of stage s" instead of the SOP source) plus a third scratch buffer or a stage-output
+    retention rule, and a kMaxStagesPerNode override macro (≥ 10). Default behaviour must be unchanged. Write the design
+    and a prediction BEFORE coding: expected T=1 / T=4 saving in ms with arithmetic; refuted if the measured saving is
+    < 30% of the prediction. Commit + push.
+ S3 Implement: new merged SOPs qwen27b_gdn_mlp and qwen27b_fa_mlp (new node kinds; existing SOPs untouched), their
+    tilings, and a program variant selected by an explicit flag/env var in the python assembly (default = today's
+    program). Keep boundary lints passing (tests/ut/source_contracts/core_model_boundary.sh,
+    sdk_boundary_lint.sh --extra-dropin-dir models/workerop/qwen3_6_27b_dense).
+ S4 Correctness: merged program sb_bench outputs bit-identical to /data/ljy/sb/base/ref at every T (a merge must not
+    change arithmetic), and strict G1.0: `scripts/benchmark/prefill_core_profile.py --expect-rel-rms strict`
+    (rel_rms 0.003905662999636448, delta 0.0) — find its exact invocation in /data/ljy/sb/run_g10.sh.
+ S5 A/B, one `gpu run --gpus 1`, interleaved ×3, fresh process each: same build with flag OFF (two SOPs per layer)
+    vs flag ON (merged): sb_bench `--k1-tokens 1 4 16 64 1024 --k1-repeats 5 --k4-tokens 4 32 64 1024 --k4-repeats 3`.
+    Plus profile builds (tapid-profile-pyshim) of both at T=1 and T=4 with scripts/benchmark/tp_k1_profile.py +
+    tp_k1_decompose.py: per LAYER time for "GDN then MLP" vs "GDN+MLP" and "FA then MLP" vs "FA+MLP", boundary count,
+    boundary gap vs the new intra-SOP handoff at the merge point. That per-layer comparison is the owner's question.
+ S6 Only if S5 shows a gain beyond spread with no loss at any T: full 4-GPU gates with the flag OFF and ON
+    (`gpu run --gpus 4 ... scripts/run_gates.sh --arch sm_89 --gpus "0 1 2 3"`; sop_test B/C/D need 4 GPUs). Report.
+Verdict (VERIFIED/REFUTED + numbers + evidence). Doc Summary kept current, 进度记录 per step, push.
+Then print exactly: WS_SOPMERGE_END
