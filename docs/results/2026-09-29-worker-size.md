@@ -342,6 +342,35 @@ Jobs dispatched for this direction (round 2, hp-laptop, same conventions as the 
 | `ws-thrcta` | op/daemon level: per-job vs stage-wall gap at 240 CTAs; staged body at 512 threads/CTA (op_body_bench only, bit-identity checked); issuer/CleanupTail checkpoints at cap 128 vs 255; what in the handoff path scales with worker count | `claude/ws-thrcta` | `docs/results/2026-09-30-ws-thrcta.md` | `/data/ljy/ws-thrcta/` | `docs/superpowers/prompts/2026-09-30-hplaptop-ws-thrcta.txt` | `WS_THRCTA_END` |
 | `ws-sopmerge` | two SOPs (GDN then MLP, FA then MLP) vs merged GDN+MLP / FA+MLP SOPs behind a default-off flag; bit-identity, G1.0, E2E A/B, per-layer profile | `claude/ws-sopmerge` | `docs/results/2026-09-30-ws-sopmerge.md` | `/data/ljy/ws-sopmerge/` | `docs/superpowers/prompts/2026-09-30-hplaptop-ws-sopmerge.txt` | `WS_SOPMERGE_END` |
 
+### Round-2 outcomes (2026-10-01; coordinator spot-checked T2 down 1×48 = 153.4/156.2/129.4 µs and the sopmerge JSONs on gpu_node)
+
+- **ws-move** (`claude/ws-move` @ `529d2d6`): per SM, HBM→registers is ~linear in threads for one lone CTA
+  (256 thr 10.5 → 1024 thr 41.4 GB/s at 1 load in flight; up to 157 GB/s at 1024 × 16), but with all 132 SMs
+  streaming every configuration caps at ≈ 31–32 GB/s/SM (the DRAM fair share, ≈ 4.2–4.4 TB/s). Loaded DRAM
+  latency ≈ 570 ns, flat from 256 to 1024 requesters (idle 148 ns); BW ≈ bytes in flight / latency. The thin
+  body's weight walk ([K×N], 10 KB row stride) is ≈ 2× slower than a contiguous stream at the same threads
+  (256×16: 24.3 vs 45.9 GB/s/SM) — that stride, not HBM, is the ≈ 24 GB/s per-CTA ceiling. 2×256 ≈ 1×512 and
+  4×256 ≈ 1×1024 CTAs/SM (E4 verified). cp.async saturates at 4–8 issuing warps (≈ 28 GB/s/SM); 1-D TMA bulk
+  (one thread, ≥ 16 KB chunks of a contiguous slab) reaches 33.5 GB/s/SM = 4.4 TB/s. SMEM→registers ≈ 245
+  GB/s/SM from 8 warps. The k-ordered staged consumer runs K=17408 in 41.3 µs whatever the warp count.
+  Caveats: its isolated `ThinCol2` loop ran FASTER at `--maxrregcount=128` (47.8 vs 23.8 GB/s, forced deeper
+  pipelining), the opposite of the real thin bodies in W1 — the probe is not faithful to the body; and its M7
+  claim that two CTAs/SM cannot stream a staged stage faster contradicts the measured per-job data
+  (ws-thrcta T1, ws-t1prof).
+- **ws-thrcta** (`claude/ws-thrcta` @ `c44c3d4`): T1 — the op_body_bench 40 µs gap is co-residency asymmetry: 214 CTAs
+  on 132 SMs = 82 SMs with two CTAs + 50 with one; down 1×24 per CTA is 98 µs alone, 110 / 148 µs for the two CTAs
+  of a pair. T2 — a 512-thread worker CTA (op_body_bench only, bit-identical) vs 256 threads at cap 128: staged
+  down 1×48 156.2 → 129.4 µs (−17%), 16×48 −13%, out_proj/fa_out 1×48 and 16×48 −10…−12%, 4×48 +2%, 1×24 +11%,
+  thin 1×96 +14% (+47% vs cap 255). T4 — register cap 128 vs 255 does not slow the daemons: issuer serial −0.2%
+  per SOP, CleanupTail +4.2%. T5 — at 240 workers T=1 +8.4 ms = body span +4.3 (intra-SOP handoff: per-job
+  frontier-pop / retire atomics shared by all workers) + pickup +1.9 + boundary +2.0; the issuer blocks that scan
+  per job/tile grow (reserve/bind +39%, InitDynamicBatch +34%, sink claim +28%).
+- **ws-sopmerge** (`claude/ws-sopmerge`, measured `303816a`, verdict written by the coordinator @ `ae3d7f7` after the
+  agent hit the API budget): merged mixer+MLP SOP vs two SOPs, same build, flag OFF/ON: K=1 T=1 67.23 → 61.24 ms
+  (−8.9%), T=4 −6.8%, T=16 −3.5%, T=64 −4.1%, T=1024 −0.9%, K=4 flat; all bit-identical, strict G1.0 pass. Per layer
+  at T=1: GDN→MLP 938 µs → GDN+MLP 800 µs (−139 µs), FA→MLP 872 → 732 µs (−140 µs); merge-point handoff ≈ 17 µs;
+  remaining boundaries got ≈ 30 µs dearer. 57% of the predicted −10.5 ms. 4-GPU gates not run.
+
 ## Follow-up jobs on hp-laptop (dispatched 2026-09-30, owner away)
 
 Each job works on its own branch cut from `claude/worker-size`, keeps a results doc whose `## Summary` section
@@ -395,3 +424,4 @@ reopened): `2026-09-30-hplaptop-ws-thinu128.txt`, `2026-09-30-hplaptop-ws-gumicr
 | 2026-09-30 | dispatched hp-laptop ws-t1prof / ws-tilemech / ws-xsop (index above) | this commit | `~/oc-tasks/ws-*/` on hp-laptop |
 | 2026-09-30 | hp-laptop jobs DONE; outcomes recorded (t1prof: loss = handoff/pickup, not bodies; tilemech: H-M/H-P refuted; xsop: design ≤ 18 ms/T=1) | this commit | branches `claude/ws-{t1prof,tilemech,xsop}` |
 | 2026-09-30 | W2 P2 correction (per-job staged throughput +33–38%, stage-wall gap unexplained → INCONCLUSIVE); owner direction E1–E4 + SOP merging; dispatched ws-move / ws-thrcta / ws-sopmerge | this commit | prompts in `docs/superpowers/prompts/2026-09-30-hplaptop-ws-{move,thrcta,sopmerge}.txt` |
+| 2026-10-01 | round-2 outcomes recorded (ws-move, ws-thrcta DONE; ws-sopmerge verdict finished by coordinator) | this commit | branches `claude/ws-{move,thrcta,sopmerge}` |
