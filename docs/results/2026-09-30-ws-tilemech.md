@@ -143,3 +143,4 @@ reproduces the gain (i.e. the tile choice, not the extra CTAs, is the cause).
 | 2026-09-30 | branch `claude/ws-tilemech`; doc with facts + H-M/H-P + plan | (this commit) | — |
 
 | 2026-09-30 | step 2 offline tile dump (tile_dump.cu): tile choices at nw 120/240; mechanism consistent with H-M | `33fb7a2` | `/data/ljy/ws-tilemech/tile_dump.txt` |
+| 2026-09-30 | step 3 TAPID_TILING_N_WORKERS macro (host graph_builder.cuh + device scheduler_daemons.cu), default unchanged | `26fc146` | — |
