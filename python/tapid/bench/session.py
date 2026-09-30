@@ -486,6 +486,26 @@ class Session:
             )
         self._check(self._lib.tapid_kv_release(self._handle, int(slot)))
 
+    def kv_set_pages(self, slot: int, page_ids) -> None:
+        """External page-table filler: replace a slot's FA page row.
+
+        The vLLM runner passes KVCacheManager block ids each step so the
+        engine owns page-allocation decisions; standalone callers
+        (decode_smoke) never call this and keep the built-in allocator.
+        Pages new to the slot are zeroed on arrival (vLLM reuses freed
+        blocks with stale content).
+        """
+        self._require_open()
+        if not hasattr(self._lib, "tapid_kv_set_pages"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_kv_set_pages; "
+                "rebuild the shim"
+            )
+        ids = (ctypes.c_uint32 * len(page_ids))(
+            *[int(p) for p in page_ids])
+        self._check(self._lib.tapid_kv_set_pages(
+            self._handle, int(slot), ids, len(ids)))
+
     def kv_audit(self) -> str:
         """Per-device descriptor-table listing (meta only, no content)."""
         self._require_open()

@@ -767,6 +767,32 @@ int tapid_kv_release(TapidSession* s, uint32_t slot)
     }
 }
 
+// External page-table filler (paged KV): replace a slot's FA page row with
+// caller-supplied page ids. This is the seam that lets vLLM's KVCacheManager
+// own the page-allocation decisions while the device contract stays TAPID's
+// own table — decode_smoke never calls this and keeps the built-in allocator.
+int tapid_kv_set_pages(TapidSession* s, uint32_t slot, const uint32_t* page_ids,
+                       uint32_t n_pages)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_kv_set_pages: null session"); return TAPID_ERR_ARG; }
+        if (!s->launched) {
+            SetError("tapid_kv_set_pages: call tapid_launch() first");
+            return TAPID_ERR_STATE;
+        }
+        std::string error;
+        if (!s->sched.KvSetPages(slot, page_ids, n_pages, &error)) {
+            SetError(("tapid_kv_set_pages refused: " + error).c_str());
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
 // Returns the bytes the full audit listing needs (excluding the terminator), so
 // an under-sized caller can size exactly and retry. Meta-only: descriptor
 // table state (len/cap/in_use/gen per (slot, layer)), no content checksum.
