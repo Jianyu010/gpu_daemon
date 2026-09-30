@@ -1,0 +1,291 @@
+Waiting for GPUs... (queue position: 1)
+Reserved 4 GPU(s): [0 2 3 5] for command execution (timeout: 0h 45m 0s)
+script_sha256=d055420abcae233bbdce0e9a1ff65f31b4141de8af4d6dd1833144ea1f2e27a0  /data/ljy/issue188/primary-0927/suffix-splice-3-34.py
+library_sha256=67c53ba259bee5306d2528d41803f37ea618c1577f210650ac2bb4d2be4655eb  /data/ljy/worktrees/ep188-primary-full48-0928/build/libtapid_py.so
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (16 local slabs + 16 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (16 local slabs + 16 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (16 local slabs + 16 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+Initializing communicator...
+[DeviceMemAlloc] stop flag set
+[DeviceMemAlloc] HBM stop word set
+[DeviceMemAlloc] term_in pool set (15 blocks)
+[DeviceMemAlloc] term_out pool set (15 blocks)
+[DeviceMemAlloc] terminal sidecar arenas set
+[DeviceMemAlloc] terminal status mirrors set (15 slots each)
+[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)
+[DeviceMemAlloc] expert map set (UNBOUND — awaiting BindExpertPool)
+[DeviceMemAlloc] expert weight table allocated (UNBOUND — awaiting BindExpertWeightTable)
+[DeviceMemAlloc] Scoreboards set
+[DeviceMemAlloc] Daemon status set
+[DeviceMemAlloc] WorkerStatusBoard set
+[DeviceMemAlloc] CoordRequestQueue set
+[DeviceMemAlloc] CoordGrantList set
+[DeviceMemAlloc] CoordReadyQueues set
+[DeviceMemAlloc] SwapExpertMap set
+[DeviceMemAlloc] HostActionQueue set
+[DeviceMemAlloc] HostDrainSignal set
+[DeviceMemAlloc] PipelineDescriptor set
+[DeviceMemAlloc] HostCommandQueue set
+[DeviceMemAlloc] BatchContext set
+[DeviceMemAlloc] work pool set (16 local slabs + 16 active recv-ring slots of 32 capacity, 810 MB each)
+[DeviceMemAlloc] work-pool free counter initialized
+[DeviceMemAlloc] pipeline trace ring allocated (test build)
+[DeviceMemAlloc] Graph template arenas set (512 group nodes, 3584 groups x2)
+[DeviceMemAlloc] pc-program allocated (HBM + host mirror)
+[DeviceMemAlloc] RuntimeConfig allocated and seeded
+Initialization complete
+[Scheduler] no execution plan installed; awaiting set_program or set_pipeline
+[Scheduler] peer access gpu0->gpu1 enabled
+[Scheduler] peer access gpu0->gpu2 enabled
+[Scheduler] peer access gpu0->gpu3 enabled
+[Scheduler] peer access gpu1->gpu0 enabled
+[Scheduler] peer access gpu1->gpu2 enabled
+[Scheduler] peer access gpu1->gpu3 enabled
+[Scheduler] peer access gpu2->gpu0 enabled
+[Scheduler] peer access gpu2->gpu1 enabled
+[Scheduler] peer access gpu2->gpu3 enabled
+[Scheduler] peer access gpu3->gpu0 enabled
+[Scheduler] peer access gpu3->gpu1 enabled
+[Scheduler] peer access gpu3->gpu2 enabled
+[Scheduler] shared ExpertRouterMap allocated and initialized
+[Scheduler] expert weight pool UNBOUND on all 4 device(s) — waiting for a client to call BindExpertPool. Tokens submitted before that will fail weight resolution.
+[Scheduler] DeviceConfig uploaded to logical gpu 0 (physical 0)
+[Scheduler] DeviceConfig uploaded to logical gpu 1 (physical 1)
+[Scheduler] DeviceConfig uploaded to logical gpu 2 (physical 2)
+[Scheduler] DeviceConfig uploaded to logical gpu 3 (physical 3)
+[Scheduler] ActionMonitor started for logical gpu 0
+[Scheduler] ActionMonitor started for logical gpu 1
+[Scheduler] ActionMonitor started for logical gpu 2
+[Scheduler] ActionMonitor started for logical gpu 3
+[Scheduler] physical gpu 0 (logical 0) launched
+MoveOut thread started
+[Scheduler] physical gpu 1 (logical 1) launched
+MoveOut thread started
+[Scheduler] physical gpu 2 (logical 2) launched
+MoveOut thread started
+[Scheduler] physical gpu 3 (logical 3) launched
+MoveOut thread started
+[feed] request=1660944384 origin=0 mixer_mask=1
+[gpu0] win pc=5 consumed req=1660944384 rows=1017 -> nseqs=1 [seq 1660944384 ready 0/1024]
+[gpu0] win gate: pc=5 win=0x7d8465819800 inflight=1 nseq=1 emitted=0 free=11
+[gpu0] win pc=5 consumed req=1660944384 rows=2143 -> nseqs=1 [seq 1660944384 ready 0/1024]
+[gpu0] win pc=5 consumed req=1660944384 rows=2767 -> nseqs=1 [seq 1660944384 ready 0/1024]
+[gpu0] win pc=5 consumed req=1660944384 rows=4313 -> nseqs=1 [seq 1660944384 ready 1024/1024]
+[gpu0] win pc=11 consumed req=1660944384 rows=1946 -> nseqs=1 [seq 1660944384 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944384 rows=2147 -> nseqs=1 [seq 1660944384 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944384 rows=2140 -> nseqs=1 [seq 1660944384 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944384 rows=4007 -> nseqs=1 [seq 1660944384 ready 1024/1024]
+[gpu0] win pc=101 consumed req=1660944384 rows=2091 -> nseqs=1 [seq 1660944384 ready 0/1024]
+[gpu0] win pc=101 consumed req=1660944384 rows=3247 -> nseqs=1 [seq 1660944384 ready 0/1024]
+[gpu0] win pc=101 consumed req=1660944384 rows=2163 -> nseqs=1 [seq 1660944384 ready 43/1024]
+[gpu0] win pc=101 consumed req=1660944384 rows=2739 -> nseqs=1 [seq 1660944384 ready 1024/1024]
+[gpu0] win pc=107 consumed req=1660944384 rows=1913 -> nseqs=1 [seq 1660944384 ready 0/1024]
+[gpu0] win pc=107 consumed req=1660944384 rows=2319 -> nseqs=1 [seq 1660944384 ready 0/1024]
+[gpu0] win pc=107 consumed req=1660944384 rows=2736 -> nseqs=1 [seq 1660944384 ready 0/1024]
+[gpu0] win pc=107 consumed req=1660944384 rows=3272 -> nseqs=1 [seq 1660944384 ready 1024/1024]
+[gpu2] watchdog: stalled_sb=0x00000001 list=0 worst=2117ms leaked_sb=0x00000000
+captured A_actual3 repeat 0
+[feed] request=1660944385 origin=0 mixer_mask=1
+[gpu0] win pc=11 consumed req=1660944385 rows=1946 -> nseqs=1 [seq 1660944385 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944385 rows=2147 -> nseqs=1 [seq 1660944385 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944385 rows=2140 -> nseqs=1 [seq 1660944385 ready 0/1024]
+[gpu0] win pc=11 consumed req=1660944385 rows=4007 -> nseqs=1 [seq 1660944385 ready 1024/1024]
+[gpu0] win pc=17 consumed req=1660944385 rows=1830 -> nseqs=1 [seq 1660944385 ready 0/1024]
+[gpu0] win pc=17 consumed req=1660944385 rows=2307 -> nseqs=1 [seq 1660944385 ready 0/1024]
+[gpu0] win pc=17 consumed req=1660944385 rows=1969 -> nseqs=1 [seq 1660944385 ready 0/1024]
+[gpu0] win pc=17 consumed req=1660944385 rows=4134 -> nseqs=1 [seq 1660944385 ready 1024/1024]
+[gpu0] win pc=107 consumed req=1660944385 rows=1913 -> nseqs=1 [seq 1660944385 ready 0/1024]
+[gpu0] win pc=107 consumed req=1660944385 rows=2319 -> nseqs=1 [seq 1660944385 ready 0/1024]
+[gpu0] win pc=107 consumed req=1660944385 rows=2736 -> nseqs=1 [seq 1660944385 ready 0/1024]
+[gpu0] win pc=107 consumed req=1660944385 rows=3272 -> nseqs=1 [seq 1660944385 ready 1024/1024]
+[gpu0] win pc=113 consumed req=1660944385 rows=1905 -> nseqs=1 [seq 1660944385 ready 0/1024]
+[gpu0] win pc=113 consumed req=1660944385 rows=2439 -> nseqs=1 [seq 1660944385 ready 0/1024]
+[gpu0] win pc=113 consumed req=1660944385 rows=3327 -> nseqs=1 [seq 1660944385 ready 92/1024]
+[gpu0] win pc=113 consumed req=1660944385 rows=2569 -> nseqs=1 [seq 1660944385 ready 1024/1024]
+captured A_actual3 repeat 1
+[feed] request=1660944386 origin=0 mixer_mask=1
+[gpu0] win pc=17 consumed req=1660944386 rows=1830 -> nseqs=1 [seq 1660944386 ready 0/1024]
+[gpu0] win pc=17 consumed req=1660944386 rows=2307 -> nseqs=1 [seq 1660944386 ready 0/1024]
+[gpu0] win pc=17 consumed req=1660944386 rows=1969 -> nseqs=1 [seq 1660944386 ready 0/1024]
+[gpu0] win pc=17 consumed req=1660944386 rows=4134 -> nseqs=1 [seq 1660944386 ready 1024/1024]
+[gpu0] win pc=23 consumed req=1660944386 rows=1541 -> nseqs=1 [seq 1660944386 ready 0/1024]
+[gpu0] win pc=23 consumed req=1660944386 rows=1729 -> nseqs=1 [seq 1660944386 ready 0/1024]
+[gpu0] win pc=23 consumed req=1660944386 rows=2444 -> nseqs=1 [seq 1660944386 ready 0/1024]
+[gpu0] win pc=23 consumed req=1660944386 rows=4526 -> nseqs=1 [seq 1660944386 ready 1024/1024]
+[gpu0] win pc=113 consumed req=1660944386 rows=1905 -> nseqs=1 [seq 1660944386 ready 0/1024]
+[gpu0] win pc=113 consumed req=1660944386 rows=2439 -> nseqs=1 [seq 1660944386 ready 0/1024]
+[gpu0] win pc=113 consumed req=1660944386 rows=3327 -> nseqs=1 [seq 1660944386 ready 92/1024]
+[gpu0] win pc=113 consumed req=1660944386 rows=2569 -> nseqs=1 [seq 1660944386 ready 1024/1024]
+[gpu0] win pc=119 consumed req=1660944386 rows=1976 -> nseqs=1 [seq 1660944386 ready 0/1024]
+[gpu0] win pc=119 consumed req=1660944386 rows=2154 -> nseqs=1 [seq 1660944386 ready 0/1024]
+[gpu0] win pc=119 consumed req=1660944386 rows=2188 -> nseqs=1 [seq 1660944386 ready 0/1024]
+[gpu0] win pc=119 consumed req=1660944386 rows=3922 -> nseqs=1 [seq 1660944386 ready 1024/1024]
+[gpu1] watchdog: stalled_sb=0x00000001 list=0 worst=2478ms leaked_sb=0x00000000
+captured B_hf3 repeat 0
+[feed] request=1660944387 origin=0 mixer_mask=1
+[gpu0] win pc=23 consumed req=1660944387 rows=1541 -> nseqs=1 [seq 1660944387 ready 0/1024]
+[gpu0] win pc=23 consumed req=1660944387 rows=1729 -> nseqs=1 [seq 1660944387 ready 0/1024]
+[gpu0] win pc=23 consumed req=1660944387 rows=2444 -> nseqs=1 [seq 1660944387 ready 0/1024]
+[gpu0] win pc=23 consumed req=1660944387 rows=4526 -> nseqs=1 [seq 1660944387 ready 1024/1024]
+[gpu0] win pc=29 consumed req=1660944387 rows=1808 -> nseqs=1 [seq 1660944387 ready 0/1024]
+[gpu0] win pc=29 consumed req=1660944387 rows=2113 -> nseqs=1 [seq 1660944387 ready 0/1024]
+[gpu0] win pc=29 consumed req=1660944387 rows=2069 -> nseqs=1 [seq 1660944387 ready 0/1024]
+[gpu0] win pc=29 consumed req=1660944387 rows=4250 -> nseqs=1 [seq 1660944387 ready 1024/1024]
+[gpu0] win pc=119 consumed req=1660944387 rows=1976 -> nseqs=1 [seq 1660944387 ready 0/1024]
+[gpu0] win pc=119 consumed req=1660944387 rows=2154 -> nseqs=1 [seq 1660944387 ready 0/1024]
+[gpu0] win pc=119 consumed req=1660944387 rows=2188 -> nseqs=1 [seq 1660944387 ready 0/1024]
+[gpu0] win pc=119 consumed req=1660944387 rows=3922 -> nseqs=1 [seq 1660944387 ready 1024/1024]
+[gpu0] win pc=125 consumed req=1660944387 rows=1177 -> nseqs=1 [seq 1660944387 ready 0/1024]
+[gpu0] win pc=125 consumed req=1660944387 rows=2324 -> nseqs=1 [seq 1660944387 ready 0/1024]
+[gpu0] win pc=125 consumed req=1660944387 rows=2248 -> nseqs=1 [seq 1660944387 ready 0/1024]
+[gpu0] win pc=125 consumed req=1660944387 rows=4491 -> nseqs=1 [seq 1660944387 ready 1024/1024]
+[gpu3] watchdog: stalled_sb=0x00000001 list=0 worst=2387ms leaked_sb=0x00000000
+captured B_hf3 repeat 1
+[ActionMonitor] gpu 2 exiting
+[ActionMonitor] gpu 0 exiting
+[ActionMonitor] gpu 3 exiting
+ActionMonitor thread joined
+MoveIn thread joined
+MoveOut thread stopping
+MoveOut thread stopping
+MoveOut thread stopping
+MoveOut thread joined
+[ActionMonitor] gpu 1 exiting
+ActionMonitor thread joined
+MoveOut thread stopping
+MoveIn thread joined
+MoveOut thread joined
+ActionMonitor thread joined
+MoveIn thread joined
+MoveOut thread joined
+ActionMonitor thread joined
+MoveIn thread joined
+MoveOut thread joined
+{
+  "controls": {
+    "A_carrier_matches_saved_baseline_bitwise": true,
+    "A_ids_match_saved_baseline_bitwise": true,
+    "A_actual3_repeats_bitwise": true,
+    "B_hf3_repeats_bitwise": true,
+    "A_recomputed_top8_matches_device_all_rows": true
+  },
+  "raw_sha256": "be5e589ec21a3ba2d6763384aae14e622ee70b8ec55176d100622ab88bfc75ce",
+  "case_membership_mismatches": {
+    "A_actual3_r0": [
+      147,
+      890
+    ],
+    "A_actual3_r1": [
+      147,
+      890
+    ],
+    "B_hf3_r0": [
+      147,
+      890
+    ],
+    "B_hf3_r1": [
+      147,
+      890
+    ]
+  }
+}
+[Host] entered destructor
+[Host] current device: 0 (error: no error)
+[Host] expected device: 0
+[Host] data substrate arenas/pools freed
+[Host] entered destructor
+[Host] current device: 1 (error: no error)
+[Host] expected device: 1
+[Host] data substrate arenas/pools freed
+[Host] entered destructor
+[Host] current device: 2 (error: no error)
+[Host] expected device: 2
+[Host] data substrate arenas/pools freed
+[Host] entered destructor
+[Host] current device: 3 (error: no error)
+[Host] expected device: 3
+[Host] data substrate arenas/pools freed

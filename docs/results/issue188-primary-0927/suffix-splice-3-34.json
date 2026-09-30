@@ -1,0 +1,333 @@
+{
+  "schema": "ep188.suffix_splice_3_34.v1",
+  "source_sha256": {
+    "script": "d055420abcae233bbdce0e9a1ff65f31b4141de8af4d6dd1833144ea1f2e27a0",
+    "lib": "67c53ba259bee5306d2528d41803f37ea618c1577f210650ac2bb4d2be4655eb",
+    "loader_source": "82cd2aaf80c3cfae5ad2cefd645eb372aa39a454452a9d779f8889a07c3d53a6",
+    "router_source": "07b912a5c2c5470f4df9465b3f5d8b2f36e69c30120b6d7b26b91d46ce4f1829",
+    "manifest": "8ed658f5e15e612ba8d35a2e53896e1278db260062d6c6cc5cad1fd250fb4e93",
+    "fa3_capture": "f782a4525af6233e3bc8e467e9122880ae127cff52d06fbcdefb0fad8a642d10",
+    "fa3_report": "586cbd0ac580f0abccaf0f3ac243a555b895057d61ce931611ad323279202f0a",
+    "baseline_router": "bceedd7b5d30ce4e1b907942630a9eacc8dc4dd5cd9e7c8fc930775fb0a6c7ce",
+    "baseline_report": "40b38c868951aee3f688978c1e94fb8e19c9a7d1b35af59ab12a67dcb7efd983",
+    "checkpoint_index": "c77116075a29fc3472512618b981645c84752348c350e34a87ca87d7bf6d2ba7",
+    "reference": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
+    "router_weight_tensor": "dfcbb5414b3b901aec3364bd51bd6ca71098bc87fe7fcc2c1e34e0c8b19afab2"
+  },
+  "raw_path": "/data/ljy/issue188/primary-0927/suffix-splice-3-34/suffix-splice-3-34.safetensors",
+  "raw_sha256": "be5e589ec21a3ba2d6763384aae14e622ee70b8ec55176d100622ab88bfc75ce",
+  "feed_origins": {
+    "A_actual3": "/data/ljy/issue188/primary-0927/fa-earlier-input-decomposition/layer-3-inputs-and-outputs.safetensors:actual_residual_in",
+    "B_hf3": "/data/ljy/issue188/primary-0927/fa-earlier-input-decomposition/layer-3-inputs-and-outputs.safetensors:hf_residual_in"
+  },
+  "logits_provenance": "CPU FP64 matmul of device-captured normalized carrier and exact BF16 checkpoint router weight, rounded to FP32 separately; not raw device logits",
+  "controls": {
+    "A_carrier_matches_saved_baseline_bitwise": true,
+    "A_ids_match_saved_baseline_bitwise": true,
+    "A_actual3_repeats_bitwise": true,
+    "B_hf3_repeats_bitwise": true,
+    "A_recomputed_top8_matches_device_all_rows": true
+  },
+  "cases": {
+    "A_actual3_r0": {
+      "route_membership_mismatch_rows": [
+        147,
+        890
+      ],
+      "route_order_mismatch_count": 3,
+      "recomputed_top8_vs_device_mismatch_rows": [],
+      "h1_vs_hf": {
+        "rms": 5.910914228736863e-07,
+        "max_abs": 0.00010728836059570312,
+        "rel_rms": 7.954379634778148e-06
+      },
+      "rows_147_890": {
+        "147": {
+          "device_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            249
+          ],
+          "hf_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            21
+          ],
+          "recomputed_logits_gap_fp64": -1.5638890085156731e-06,
+          "recomputed_logits_gap_fp32": -1.430511474609375e-06,
+          "hf_logits_gap": 4.291534423828125e-06,
+          "h1_vs_hf": {
+            "rms": 3.701556967332297e-07,
+            "max_abs": 1.4975666999816895e-06,
+            "rel_rms": 3.525677769176226e-06
+          }
+        },
+        "890": {
+          "device_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            205
+          ],
+          "hf_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            231
+          ],
+          "recomputed_logits_gap_fp64": -7.384648645469838e-06,
+          "recomputed_logits_gap_fp32": -7.62939453125e-06,
+          "hf_logits_gap": 1.71661376953125e-05,
+          "h1_vs_hf": {
+            "rms": 5.659547658249495e-07,
+            "max_abs": 1.0728836059570312e-05,
+            "rel_rms": 8.420048291227383e-06
+          }
+        }
+      }
+    },
+    "A_actual3_r1": {
+      "route_membership_mismatch_rows": [
+        147,
+        890
+      ],
+      "route_order_mismatch_count": 3,
+      "recomputed_top8_vs_device_mismatch_rows": [],
+      "h1_vs_hf": {
+        "rms": 5.910914228736863e-07,
+        "max_abs": 0.00010728836059570312,
+        "rel_rms": 7.954379634778148e-06
+      },
+      "rows_147_890": {
+        "147": {
+          "device_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            249
+          ],
+          "hf_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            21
+          ],
+          "recomputed_logits_gap_fp64": -1.5638890085156731e-06,
+          "recomputed_logits_gap_fp32": -1.430511474609375e-06,
+          "hf_logits_gap": 4.291534423828125e-06,
+          "h1_vs_hf": {
+            "rms": 3.701556967332297e-07,
+            "max_abs": 1.4975666999816895e-06,
+            "rel_rms": 3.525677769176226e-06
+          }
+        },
+        "890": {
+          "device_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            205
+          ],
+          "hf_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            231
+          ],
+          "recomputed_logits_gap_fp64": -7.384648645469838e-06,
+          "recomputed_logits_gap_fp32": -7.62939453125e-06,
+          "hf_logits_gap": 1.71661376953125e-05,
+          "h1_vs_hf": {
+            "rms": 5.659547658249495e-07,
+            "max_abs": 1.0728836059570312e-05,
+            "rel_rms": 8.420048291227383e-06
+          }
+        }
+      }
+    },
+    "B_hf3_r0": {
+      "route_membership_mismatch_rows": [
+        147,
+        890
+      ],
+      "route_order_mismatch_count": 2,
+      "recomputed_top8_vs_device_mismatch_rows": [],
+      "h1_vs_hf": {
+        "rms": 5.620358137188626e-07,
+        "max_abs": 7.843971252441406e-05,
+        "rel_rms": 7.563375237161315e-06
+      },
+      "rows_147_890": {
+        "147": {
+          "device_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            249
+          ],
+          "hf_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            21
+          ],
+          "recomputed_logits_gap_fp64": -4.367537664862198e-06,
+          "recomputed_logits_gap_fp32": -4.291534423828125e-06,
+          "hf_logits_gap": 4.291534423828125e-06,
+          "h1_vs_hf": {
+            "rms": 5.016013640514577e-07,
+            "max_abs": 6.9141387939453125e-06,
+            "rel_rms": 4.777678133370019e-06
+          }
+        },
+        "890": {
+          "device_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            205
+          ],
+          "hf_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            231
+          ],
+          "recomputed_logits_gap_fp64": -1.813632996761072e-05,
+          "recomputed_logits_gap_fp32": -1.811981201171875e-05,
+          "hf_logits_gap": 1.71661376953125e-05,
+          "h1_vs_hf": {
+            "rms": 4.7114404918962415e-07,
+            "max_abs": 5.0067901611328125e-06,
+            "rel_rms": 7.00949242916714e-06
+          }
+        }
+      }
+    },
+    "B_hf3_r1": {
+      "route_membership_mismatch_rows": [
+        147,
+        890
+      ],
+      "route_order_mismatch_count": 2,
+      "recomputed_top8_vs_device_mismatch_rows": [],
+      "h1_vs_hf": {
+        "rms": 5.620358137188626e-07,
+        "max_abs": 7.843971252441406e-05,
+        "rel_rms": 7.563375237161315e-06
+      },
+      "rows_147_890": {
+        "147": {
+          "device_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            249
+          ],
+          "hf_ids": [
+            45,
+            42,
+            56,
+            30,
+            15,
+            50,
+            182,
+            21
+          ],
+          "recomputed_logits_gap_fp64": -4.367537664862198e-06,
+          "recomputed_logits_gap_fp32": -4.291534423828125e-06,
+          "hf_logits_gap": 4.291534423828125e-06,
+          "h1_vs_hf": {
+            "rms": 5.016013640514577e-07,
+            "max_abs": 6.9141387939453125e-06,
+            "rel_rms": 4.777678133370019e-06
+          }
+        },
+        "890": {
+          "device_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            205
+          ],
+          "hf_ids": [
+            4,
+            156,
+            131,
+            140,
+            86,
+            208,
+            233,
+            231
+          ],
+          "recomputed_logits_gap_fp64": -1.813632996761072e-05,
+          "recomputed_logits_gap_fp32": -1.811981201171875e-05,
+          "hf_logits_gap": 1.71661376953125e-05,
+          "h1_vs_hf": {
+            "rms": 4.7114404918962415e-07,
+            "max_abs": 5.0067901611328125e-06,
+            "rel_rms": 7.00949242916714e-06
+          }
+        }
+      }
+    }
+  }
+}

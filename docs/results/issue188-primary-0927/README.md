@@ -520,6 +520,38 @@ report: `suffix-splice-31-34.json` (SHA-256
 GPU log: `suffix-splice-31-34.log` (SHA-256
 `d48859e585ce2397d6eb299f15dfe3d212a68dc65e9f56ac75c2b517adbafdb1`).
 
+The next queued four-card replay moved the intervention boundary back to
+FA3. It used the same accepted serial library and exact saved actual/HF
+residuals entering layer3. The 95-step, three-section program ran layers3–34
+twice per arm. The actual-input arm reproduced the saved full-prefix layer34
+router carrier and IDs **bitwise**, and both arms repeated bitwise. I audited
+the raw safetensors hash, 18 tensor shapes, encoded IDs, row gaps and repeats.
+GPU exit 0; the raw file remains at
+`/data/ljy/issue188/primary-0927/suffix-splice-3-34/suffix-splice-3-34.safetensors`
+(SHA-256 `be5e589ec21a3ba2d6763384aae14e622ee70b8ec55176d100622ab88bfc75ce`).
+
+| Input to layers3–34 | Layer34 route-membership mismatches vs HF | Whole layer34 mixer h1 relRMS | Recomputed gap 21−249 at row147 | Recomputed gap 231−205 at row890 |
+|---|---|---:|---:|---:|
+| Captured actual input to FA3 | 147, 890 | `7.954e-6` | `−1.564e-6` | `−7.385e-6` |
+| Exact HF input to FA3 | 147, 890 | `7.563e-6` | `−4.368e-6` | `−18.136e-6` |
+
+Exact HF input at layer3 **does not** repair either route flip; in these two
+rows it moves the recomputed gap further toward the wrong expert. Combined
+with the passing HF-input intervention at layer31 above, this shows that
+drift generated in layers3–30 is sufficient to produce the flips in this
+replay. It does not exclude a contribution from layers0–2 in the actual run,
+or identify an individual layer/operation within 3–30. Gaps again are
+CPU-recomputed from device-captured normalized carriers, not raw device
+logits; rounded FP32 recomputed top-8 IDs match device IDs on all 1024 rows
+in both arms. Script: `tests/st/real_weights/qwen35_122b_suffix_splice_3_34.py`
+(SHA-256 `d055420abcae233bbdce0e9a1ff65f31b4141de8af4d6dd1833144ea1f2e27a0`);
+CPU preflight: `suffix-splice-3-34-cpu-preflight.log` (SHA-256
+`a67ecb7b9f166511633c7a050cc42e435286532f91b0dff1b9bcccc13943c901`);
+report: `suffix-splice-3-34.json` (SHA-256
+`e95ebefe95bf4aafdd188abcac22e8df9dc2498dd219cc72254f1ac112816e75`);
+GPU log: `suffix-splice-3-34.log` (SHA-256
+`4b8af3191d750b560b1319fbe691ddb3da0cb4bf1873e31519b03172086197ae`).
+
 A follow-up isolated-mixer sweep completed with the same numerical library
 (`full48-isolated-mixer-0-34.json`, exit 0). It fed each layer 0–34 the exact
 HF incoming residual and compared that layer's mixer output separately.
