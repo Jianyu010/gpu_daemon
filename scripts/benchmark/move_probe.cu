@@ -210,11 +210,12 @@ __global__ void CpAsyncRing(const __nv_bfloat16* __restrict__ W, float* sink,
 
 // ---------------------------------------------------------------------------
 // M5 (TMA, sm_90 only): one elected thread issues cp.async.bulk into a ring.
-// Compiled out on sm_89 (this box); retained so a Hopper can run the same probe.
+// Build with -DMOVE_PROBE_TMA=1 -arch=sm_90a to instantiate it.
 // ---------------------------------------------------------------------------
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-#define HAS_TMA 1
+#ifndef MOVE_PROBE_TMA
+#define MOVE_PROBE_TMA 0
 #endif
+#define HAS_TMA MOVE_PROBE_TMA
 __device__ __forceinline__ unsigned SmemU(const void* p) { return (unsigned)__cvta_generic_to_shared(p); }
 __device__ __forceinline__ void MbarInitT(unsigned long long* b, unsigned count)
 {
@@ -245,17 +246,15 @@ __device__ __forceinline__ void MbarWaitT(unsigned long long* b, unsigned parity
 }
 
 template <int S>
-__global__ void TmaBulk(const __nv_bfloat16* __restrict__ W, float* sink,
-                        int K, int N, int C, int chunk_kb, unsigned* smid_out)
+__global__ void TmaBulk(const unsigned char* __restrict__ src, float* sink,
+                        int chunk_kb, int nbulk_per_cta, unsigned* smid_out)
 {
-    extern __shared__ __align__(16) unsigned char smem[];
+    extern __shared__ __align__(128) unsigned char smem[];
     unsigned long long* full = (unsigned long long*)smem;
     unsigned char* ring = smem + 256;
     const int t = threadIdx.x;
-    const int col0 = blockIdx.x * C;
-    const int kb = chunk_kb * 1024 / (C * 2);         // rows so a bulk = chunk_kb KB
-    const int slot = kb * C * 2;
-    const int nb = K / kb;
+    const int bytes = chunk_kb * 1024;
+    const size_t base = (size_t)blockIdx.x * nbulk_per_cta * bytes;
     if (t == 0 && smid_out != nullptr) smid_out[blockIdx.x] = Smid();
     if (t == 0) {
         for (int s = 0; s < S; s++) MbarInitT(&full[s], 1);
@@ -265,11 +264,11 @@ __global__ void TmaBulk(const __nv_bfloat16* __restrict__ W, float* sink,
     }
     __syncthreads();
     if (t == 0) {
-        for (int b = 0; b < nb; b++) {
+        for (int b = 0; b < nbulk_per_cta; b++) {
             const int s = b % S;
             if (b >= S) MbarWaitT(&full[s], ((b / S) - 1) & 1);
-            MbarExpectTxT(&full[s], (unsigned)slot);
-            BulkG2S(ring + (size_t)s * slot, W + (size_t)b * kb * N + col0, (unsigned)slot, &full[s]);
+            MbarExpectTxT(&full[s], (unsigned)bytes);
+            BulkG2S(ring + (size_t)s * bytes, src + base + (size_t)b * bytes, (unsigned)bytes, &full[s]);
         }
     }
     __syncthreads();
@@ -595,17 +594,25 @@ int main(int argc, char** argv)
                    warps, nthr, bytes / us / 1e3, bytes * grid / us / 1e3);
         }
         CK(cudaFree(W));
-#ifdef HAS_TMA
-        printf("# HAS_TMA built (sm_90). TMA bulk 1-D, one elected thread, chunk in {4,16,64} KB:\n");
-        for (int chunk_kb : {4, 16, 64}) {
-            const int kb_rows = chunk_kb * 1024 / (C * 2);
-            if (K % kb_rows) continue;
-            const int S = 3, sm = kb_rows * C * 2 * S + 256;
-            auto kern = TmaBulk<3>;
-            CK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
-            const float us = timeit_us(reps, [&] { kern<<<grid, 32, sm>>>(W, sink, K, N, C, chunk_kb, smid); });
-            printf("tma-bulk chunk=%-3dKB  per-SM GB/s=%6.2f  total GB/s=%6.2f\n",
-                   chunk_kb, bytes / us / 1e3, bytes * grid / us / 1e3);
+#if HAS_TMA
+        printf("# HAS_TMA built (sm_90). TMA bulk 1-D (contiguous slab), one elected thread, chunk in {4,16,64} KB:\n");
+        {
+            const int per_cta_mb = 8;                       // match cp.async's ~8.9 MB/CTA
+            const int bytes_total = grid * per_cta_mb * 1024 * 1024;
+            unsigned char* src; CK(cudaMalloc(&src, bytes_total));
+            CK(cudaMemset(src, 0x11, bytes_total));
+            for (int chunk_kb : {4, 16, 64}) {
+                const int bytes = chunk_kb * 1024;
+                const int nbulk = per_cta_mb * 1024 * 1024 / bytes;
+                const int S = 3, sm = bytes * S + 256;
+                auto kern = TmaBulk<3>;
+                CK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
+                const float us = timeit_us(reps, [&] { kern<<<grid, 32, sm>>>(src, sink, chunk_kb, nbulk, smid); });
+                printf("tma-bulk chunk=%-3dKB  per-SM GB/s=%6.2f  total GB/s=%6.2f\n",
+                       chunk_kb, (double)per_cta_mb * 1024 * 1024 / us / 1e3,
+                       (double)bytes_total / us / 1e3);
+            }
+            CK(cudaFree(src));
         }
 #else
         printf("# TMA not built (this binary is sm_89); build -arch=sm_90 to measure it.\n");
