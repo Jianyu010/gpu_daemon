@@ -290,7 +290,8 @@ def run(args) -> list[dict]:
         session.launch()
         time.sleep(0.3)
         session.set_program(
-            common.production_pipeline(abi, include_final_norm=True).payload(),
+            common.production_pipeline(abi, include_final_norm=True,
+                                       merged=args.merged).payload(),
             timeout_ms=args.timeout_ms,
         )
 
@@ -425,6 +426,9 @@ def parse_args(argv=None):
     )
     parser.add_argument("--gpu", type=int, default=0)
     parser.add_argument("--lib", type=Path)
+    parser.add_argument("--merged", action="store_true",
+                        help="use the merged GDN+MLP / FA+MLP SOP program (needs a "
+                             "TAPID_MAX_STAGES_PER_NODE>=10 build)")
     parser.add_argument("--timeout-ms", type=int, default=7_200_000)
     args = parser.parse_args(argv)
     if args.repeats <= 0:
