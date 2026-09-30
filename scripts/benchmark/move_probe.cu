@@ -72,33 +72,67 @@ __global__ void LdgStream(const uint4* __restrict__ p, size_t nchunks_per_cta,
     if (acc == 12345.0f) sink[blockIdx.x] = acc;   // never true; defeats DCE
 }
 
+
+
 // ---------------------------------------------------------------------------
-// M4 : two-slab streaming (models the thin gate_up Column2 body: two weight
-// streams kept in registers). 2U independent 16-B loads in flight per thread.
+// M1 (strided): the real thin-GEMM weight stream. W is [K x N] BF16, row stride N;
+// each CTA streams its C-column slab with 16-B loads strided by N (matches
+// stream_probe Ldg128U / v8-v9). Contiguous vs strided is itself a measured variable.
 // ---------------------------------------------------------------------------
 template <int U>
-__global__ void LdgStream2(const uint4* __restrict__ p, const uint4* __restrict__ q,
-                           size_t nchunks_per_cta, float* sink, unsigned* smid_out)
+__global__ void LdgStrided(const __nv_bfloat16* __restrict__ W, int K, int N, int C,
+                           float* sink, unsigned* smid_out)
 {
     const int t = threadIdx.x, nt = blockDim.x;
-    const size_t base = (size_t)blockIdx.x * nchunks_per_cta;
+    const int col0 = blockIdx.x * C;
+    const int cpr = C / 8;
+    const size_t total = (size_t)K * cpr;
     if (t == 0 && smid_out != nullptr) smid_out[blockIdx.x] = Smid();
-    float acc0 = 0.f, acc1 = 0.f;
-    uint4 v[U], w[U];
-    for (size_t j = t; j < nchunks_per_cta; j += (size_t)nt * U) {
+    float acc = 0.f;
+    uint4 v[U];
+    for (size_t i = t; i < total; i += (size_t)nt * U) {
         #pragma unroll
         for (int u = 0; u < U; u++) {
-            const size_t k = j + (size_t)u * nt;
-            if (k < nchunks_per_cta) { v[u] = __ldcs(&p[base + k]); w[u] = __ldcs(&q[base + k]); }
-            else { v[u] = make_uint4(0, 0, 0, 0); w[u] = make_uint4(0, 0, 0, 0); }
+            const size_t j = i + (size_t)u * nt;
+            if (j < total) {
+                const size_t k = j / cpr; const int c8 = (int)(j % cpr) * 8;
+                v[u] = __ldcs(reinterpret_cast<const uint4*>(W + k * N + col0 + c8));
+            } else v[u] = make_uint4(0, 0, 0, 0);
         }
         #pragma unroll
-        for (int u = 0; u < U; u++) {
-            acc0 += __uint_as_float(v[u].x ^ v[u].y ^ v[u].z ^ v[u].w);
-            acc1 += __uint_as_float(w[u].x ^ w[u].y ^ w[u].z ^ w[u].w);
+        for (int u = 0; u < U; u++) acc += __uint_as_float(v[u].x ^ v[u].y ^ v[u].z ^ v[u].w);
+    }
+    if (acc == 12345.0f) sink[blockIdx.x] = acc;
+}
+
+// ---------------------------------------------------------------------------
+// M4 : the thin gate_up Column2 body, standalone. Two BF16 weight streams, one
+// column per thread, U k-steps unrolled -> 2U weight registers in flight. U=64
+// needs ~254 registers (like the megakernel body), so --maxrregcount 128/64
+// forces the same spills the thin body shows.
+// ---------------------------------------------------------------------------
+template <int U>
+__global__ void ThinCol2(const __nv_bfloat16* __restrict__ W0,
+                         const __nv_bfloat16* __restrict__ W1,
+                         const float* __restrict__ x, int K, int N, int C,
+                         float* sink, unsigned* smid_out)
+{
+    const int t = threadIdx.x;
+    const int col0 = blockIdx.x * C;
+    const int c = col0 + t;
+    if (t == 0 && smid_out != nullptr) smid_out[blockIdx.x] = Smid();
+    if (t >= C) return;
+    float acc0 = 0.f, acc1 = 0.f;
+    for (int k = 0; k + U <= K; k += U) {
+        #pragma unroll
+        for (int d = 0; d < U; d++) {
+            const float w0 = __bfloat162float(W0[(size_t)(k + d) * N + c]);
+            const float w1 = __bfloat162float(W1[(size_t)(k + d) * N + c]);
+            acc0 += x[k + d] * w0;
+            acc1 += x[k + d] * w1;
         }
     }
-    if (acc0 + acc1 == 12345.0f) sink[blockIdx.x] = acc0;
+    if (acc0 + acc1 == 12345.0f) sink[c] = acc0;
 }
 
 // ---------------------------------------------------------------------------
@@ -321,14 +355,21 @@ __global__ void StagedConsume(float* sink, int K, int cols, int cons_warps, unsi
 // ---------------------------------------------------------------------------
 static cudaEvent_t e0, e1;
 
+static bool g_launch_failed = false;
+
 template <typename F>
 static float timeit_us(int reps, F&& launch)
 {
-    launch(); CK(cudaDeviceSynchronize());
+    launch();
+    cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) { g_launch_failed = true; cudaGetLastError(); return -1.f; }
+    CK(cudaDeviceSynchronize());
     std::vector<float> v;
     v.reserve(reps);
     for (int r = 0; r < reps; r++) {
         CK(cudaEventRecord(e0)); launch(); CK(cudaEventRecord(e1));
+        e = cudaGetLastError();
+        if (e != cudaSuccess) { g_launch_failed = true; cudaGetLastError(); return -1.f; }
         CK(cudaEventSynchronize(e1)); float ms; CK(cudaEventElapsedTime(&ms, e0, e1));
         v.push_back(ms * 1000.f);
     }
@@ -363,14 +404,20 @@ int main(int argc, char** argv)
     const size_t nchunks_total = slab_mb_eff * 1024 * 1024 / 16;
     uint4* slab; CK(cudaMalloc(&slab, nchunks_total * 16));
     CK(cudaMemset(slab, 0x11, nchunks_total * 16));
-    uint4* slab2; CK(cudaMalloc(&slab2, nchunks_total * 16));
-    CK(cudaMemset(slab2, 0x22, nchunks_total * 16));
     float* sink; CK(cudaMalloc(&sink, 1 << 20));
     unsigned* smid; CK(cudaMalloc(&smid, 4096 * sizeof(unsigned)));
     float* lat; CK(cudaMalloc(&lat, 4096 * sizeof(float)));
 
     const int U_LIST[] = {1, 2, 4, 8, 16};
     const int THR_LIST[] = {128, 256, 512, 768, 1024};
+
+    // format a GB/s cell (or FAIL on launch error)
+    static char cellbuf[16];
+    auto gcell = [](float us, double bytes) -> const char* {
+        if (us < 0) { snprintf(cellbuf, sizeof(cellbuf), "  FAIL"); return cellbuf; }
+        snprintf(cellbuf, sizeof(cellbuf), "%6.1f", bytes / us / 1e3);
+        return cellbuf;
+    };
 
     // per-u dispatch helper (captures the shared device pointers)
     auto run_ldg = [&](int u, int grid, int nthr, size_t per_cta) {
@@ -386,16 +433,6 @@ int main(int argc, char** argv)
         }
     };
 
-    auto run_ldg2 = [&](int u, int grid, int nthr, size_t per_cta) {
-        switch (u) {
-            case 4:  return timeit_us(reps, [&] { LdgStream2<4> <<<grid, nthr>>>(slab, slab2, per_cta, sink, smid); });
-            case 8:  return timeit_us(reps, [&] { LdgStream2<8> <<<grid, nthr>>>(slab, slab2, per_cta, sink, smid); });
-            case 16: return timeit_us(reps, [&] { LdgStream2<16><<<grid, nthr>>>(slab, slab2, per_cta, sink, smid); });
-            case 32: return timeit_us(reps, [&] { LdgStream2<32><<<grid, nthr>>>(slab, slab2, per_cta, sink, smid); });
-            default: return 0.f;
-        }
-    };
-
     if (mode == "m1" || mode == "all") {
         const int grid = g_ctas;                      // 1 CTA/SM; a --ctas 1 rerun gives 1 CTA
         const size_t per_cta = nchunks_total / grid;
@@ -403,20 +440,53 @@ int main(int argc, char** argv)
         printf("%-5s", "thr");
         for (int u : U_LIST) printf(" | U=%-2d", u);
         printf("\n");
-        for (int nthr : THR_LIST) {
-            printf("%-5d", nthr);
-            for (int u : U_LIST) {
-                const float us = run_ldg(u, grid, nthr, per_cta);
-                printf(" | %6.1f", (double)per_cta * 16 / us / 1e3);
+            for (int nthr : THR_LIST) {
+                printf("%-5d", nthr);
+                for (int u : U_LIST) {
+                    const float us = run_ldg(u, grid, nthr, per_cta);
+                    printf(" | %s", gcell(us, (double)per_cta * 16));
+                }
+                printf("\n");
             }
-            printf("\n");
-        }
-        std::vector<unsigned> sm(grid);
+            std::vector<unsigned> sm(grid);
         CK(cudaMemcpy(sm.data(), smid, grid * sizeof(unsigned), cudaMemcpyDeviceToHost));
         std::sort(sm.begin(), sm.end());
         const int distinct = (int)(std::unique(sm.begin(), sm.end()) - sm.begin());
         printf("# %d CTA(s): %d distinct smids (want %d)\n", grid, distinct, grid);
         printf("# M1 bytes_in_flight = threads * U * 16 B. Per-SM fair share = 4240/132 = 32 GB/s.\n");
+    }
+
+    if (mode == "m1s") {
+        // strided [K x N] BF16 slab, row stride N -- the real thin-GEMM weight access.
+        const int K = 17408, N = 5120;
+        for (int C : {48, 128, 256}) {
+            const int maxgrid = N / C;
+            __nv_bfloat16* W; CK(cudaMalloc(&W, (size_t)K * N * 2));
+            CK(cudaMemset(W, 0x11, (size_t)K * N * 2));
+            const double bytes = (double)K * C * 2;
+            for (int grid_t : {1, maxgrid}) {
+                printf("\n== M1s strided C=%-3d %d CTA(s) ==\n", C, grid_t);
+                printf("%-5s", "thr");
+                for (int u : U_LIST) printf(" | U=%-2d", u);
+                printf("\n");
+                for (int nthr : THR_LIST) {
+                    printf("%-5d", nthr);
+                    for (int u : U_LIST) {
+                        float us = 0.f;
+                        switch (u) {
+                            case 1:  us = timeit_us(reps, [&] { LdgStrided<1> <<<grid_t, nthr>>>(W, K, N, C, sink, smid); }); break;
+                            case 2:  us = timeit_us(reps, [&] { LdgStrided<2> <<<grid_t, nthr>>>(W, K, N, C, sink, smid); }); break;
+                            case 4:  us = timeit_us(reps, [&] { LdgStrided<4> <<<grid_t, nthr>>>(W, K, N, C, sink, smid); }); break;
+                            case 8:  us = timeit_us(reps, [&] { LdgStrided<8> <<<grid_t, nthr>>>(W, K, N, C, sink, smid); }); break;
+                            case 16: us = timeit_us(reps, [&] { LdgStrided<16><<<grid_t, nthr>>>(W, K, N, C, sink, smid); }); break;
+                        }
+                        printf(" | %s", gcell(us, bytes));
+                    }
+                    printf("\n");
+                }
+            }
+            CK(cudaFree(W));
+        }
     }
 
     if (mode == "m2" || mode == "all") {
@@ -474,29 +544,46 @@ int main(int argc, char** argv)
     }
 
     if (mode == "m4" || mode == "all") {
-        printf("\n== M4 register depth (two streams, 2U loads in flight; cap via build flags) ==\n");
-        printf("%-5s", "thr");
-        for (int u : {4, 8, 16, 32}) printf(" | 2U=%-3d", 2 * u);
+        // thin gate_up Column2 body, standalone: two BF16 weight streams, one
+        // column per thread, U k-steps unrolled (2U weight registers in flight).
+        const int K = 5120, C = 256;
+        printf("\n== M4 thin Column2 (K=%d, C=%d, 2U weights in flight; cap via build flags) ==\n", K, C);
+        printf("%-7s", "grid");
+        for (int u : {16, 32, 64}) printf(" | U=%-3d", u);
         printf("\n");
-        for (int nthr : {128, 256}) {
-            const int grid = g_ctas;
-            const size_t per_cta = nchunks_total / grid;
-            printf("%-5d", nthr);
-            for (int u : {4, 8, 16, 32}) {
-                const float us = run_ldg2(u, grid, nthr, per_cta);
-                printf(" | %6.1f", (double)per_cta * 16 * 2 / us / 1e3);
+        for (int grid : {1, g_ctas}) {
+            const int N = grid * C;
+            __nv_bfloat16* W0; __nv_bfloat16* W1; float* x;
+            CK(cudaMalloc(&W0, (size_t)K * N * 2));
+            CK(cudaMalloc(&W1, (size_t)K * N * 2));
+            CK(cudaMalloc(&x, (size_t)K * 4));
+            CK(cudaMemset(W0, 0x11, (size_t)K * N * 2));
+            CK(cudaMemset(W1, 0x22, (size_t)K * N * 2));
+            CK(cudaMemset(x, 0, (size_t)K * 4));
+            const double bytes = (double)K * C * 2 * 2;   // two weights
+            printf("%-7d", grid);
+            for (int u : {16, 32, 64}) {
+                float us = 0.f;
+                switch (u) {
+                    case 16: us = timeit_us(reps, [&] { ThinCol2<16><<<grid, C>>>(W0, W1, x, K, N, C, sink, smid); }); break;
+                    case 32: us = timeit_us(reps, [&] { ThinCol2<32><<<grid, C>>>(W0, W1, x, K, N, C, sink, smid); }); break;
+                    case 64: us = timeit_us(reps, [&] { ThinCol2<64><<<grid, C>>>(W0, W1, x, K, N, C, sink, smid); }); break;
+                }
+                printf(" | %s", gcell(us, bytes));
             }
             printf("\n");
+            CK(cudaFree(W0)); CK(cudaFree(W1)); CK(cudaFree(x));
         }
     }
 
     if (mode == "m5" || mode == "all") {
         printf("\n== M5 HBM->SMEM cp.async 16-B, W issuing warps (ring 48 KB) ==\n");
-        const int K = 17408, N = 5120, C = 256, kb = 32;
+        const int K = 17408, C = 256, kb = 32;
+        const int grid = g_ctas;
+        const int N = grid * C;
         __nv_bfloat16* W; CK(cudaMalloc(&W, (size_t)K * N * 2));
         CK(cudaMemset(W, 0x11, (size_t)K * N * 2));
         const double bytes = (double)K * C * 2;
-        const int grid = g_ctas;
         for (int warps : {2, 4, 8, 16, 32}) {
             const int nthr = warps * 32;
             const int S = 3;
@@ -508,8 +595,21 @@ int main(int argc, char** argv)
                    warps, nthr, bytes / us / 1e3, bytes * grid / us / 1e3);
         }
         CK(cudaFree(W));
-        printf("# TMA (cp.async.bulk) needs sm_90; this device is cc %d.%d -> not runnable here.\n",
-               prop.major, prop.minor);
+#ifdef HAS_TMA
+        printf("# HAS_TMA built (sm_90). TMA bulk 1-D, one elected thread, chunk in {4,16,64} KB:\n");
+        for (int chunk_kb : {4, 16, 64}) {
+            const int kb_rows = chunk_kb * 1024 / (C * 2);
+            if (K % kb_rows) continue;
+            const int S = 3, sm = kb_rows * C * 2 * S + 256;
+            auto kern = TmaBulk<3>;
+            CK(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, sm));
+            const float us = timeit_us(reps, [&] { kern<<<grid, 32, sm>>>(W, sink, K, N, C, chunk_kb, smid); });
+            printf("tma-bulk chunk=%-3dKB  per-SM GB/s=%6.2f  total GB/s=%6.2f\n",
+                   chunk_kb, bytes / us / 1e3, bytes * grid / us / 1e3);
+        }
+#else
+        printf("# TMA not built (this binary is sm_89); build -arch=sm_90 to measure it.\n");
+#endif
     }
 
     if (mode == "m6" || mode == "all") {
@@ -533,7 +633,7 @@ int main(int argc, char** argv)
         }
     }
 
-    CK(cudaFree(slab)); CK(cudaFree(slab2)); CK(cudaFree(sink)); CK(cudaFree(smid)); CK(cudaFree(lat));
-    printf("# done\n");
+    CK(cudaFree(slab)); CK(cudaFree(sink)); CK(cudaFree(smid)); CK(cudaFree(lat));
+    printf("# done%s\n", g_launch_failed ? "  (some launches FAILED: cells marked FAIL are infeasible, not measured)" : "");
     return 0;
 }
