@@ -136,7 +136,12 @@ __host__ __device__ inline bool StagedThinGemmTiling(
 {
     if (q.rows == 0u || q.rows > tapid::kThinStagedMaxRows ||
         q.n_workers == 0u || q.cols % 8u != 0u) return false;
-    uint32_t c = tapid::CeilDivU32(q.cols, q.n_workers);
+#ifdef TAPID_STAGED_TILE_NWORKERS
+    const uint32_t staged_tile_workers = (uint32_t)TAPID_STAGED_TILE_NWORKERS;
+#else
+    const uint32_t staged_tile_workers = q.n_workers;
+#endif
+    uint32_t c = tapid::CeilDivU32(q.cols, staged_tile_workers);
     c = (c + 7u) & ~7u;
     // Only narrow stages (down / out_proj: N = 5120 -> 48 columns) gain; wider
     // ones (gate_up, qkv, gdn_input) keep the cost-table thin tiling.
