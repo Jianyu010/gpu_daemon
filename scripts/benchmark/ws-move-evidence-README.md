@@ -12,8 +12,9 @@ built directly with nvcc (three register-cap builds + one sm_90a TMA build).
 | `run1/gpu-run.log` | pass 1 `gpu run` wrapper log (reservation, release). |
 | `run.log` | pass 2 (GPU 5, 2026-09-30 18:29, loadavg 42–46): M5 cp.async (fixed N), m1s strided [K×N] (C=48/128/256), M4 ThinCol2 at caps 255/128/64, M1 re-run at caps 128/64. |
 | `header.log` | pass 2 header. |
+| `gpu-run3.log` | first TMA attempt (crashed: 1-D bulk over a strided [K×N] slab reads out of bounds). Superseded by the contiguous-slab `TmaBulk` in `gpu-run4.log`. |
 | `gpu-run2.log` | pass 2 `gpu run` wrapper log. |
-| `gpu-run4.log` | TMA-only run (GPU 3, ~18:39): M5 TMA bulk 1-D, chunk 4/16/64 KB (cp.async repeated for the sm_90a build). |
+| `gpu-run4.log` | TMA-only run (GPU 3, ~18:39): M5 TMA bulk 1-D over a contiguous slab, chunk 4/16/64 KB (cp.async repeated for the sm_90a build). |
 | `build-c255.log` | `nvcc -arch=sm_89 -Xptxas -v` (default cap): per-kernel register/spill table. |
 | `build-c128.log` | same with `--maxrregcount=128`. |
 | `build-c64.log` | same with `--maxrregcount=64`. |
