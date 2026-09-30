@@ -5,15 +5,21 @@ Branch `claude/ws-sopmerge` (from `origin/claude/worker-size`). Session prompt:
 
 ## Summary
 
-- **Status**: RUNNING (S1 documented; S2 designed; S3 implementation in progress).
+- **Status**: RUNNING (S1–S3 done: mechanism implemented + builds green, colouring verified host-side;
+  S4 correctness + S5 A/B/profile running on gpu_node GPU 5).
 - **Hypothesis (the owner's question)**: merging each layer's mixer SOP and MLP SOP into a single
   SOP removes 64 of the 129 SOP boundaries. At K=1 T=1 each boundary costs ≈ 190 µs while an
   intra-SOP stage handoff costs ≈ 20–25 µs, so the predicted saving is ≈ 64 × (190 − 25) µs ≈
   10.5 ms per T=1 request (≈ −16% of the ≈ 67 ms production wall), and ≈ the same absolute saving
   at T=4 (≈ −12.5% of ≈ 86 ms). Verdict pending S4/S5 measurement.
+- **Implementation (all default OFF)**: `SOP::residual_src_stage[MAX_PIPELINE_STAGES]` (0 = source
+  residual, r>0 = output of stage r), honoured only by `AssignStaticSlabs`; `TAPID_MAX_STAGES_PER_NODE`
+  override; merged SOPs `qwen27b_gdn_mlp`/`qwen27b_fa_mlp` (kinds 52/56) gated behind the override;
+  `--merged` flag in sb_bench/tp_k1_profile/prefill_core_profile. Merged SOPs colour to **4 slabs**
+  (M_MAX unchanged) — the source slot dies when the retained mixer out_proj is born and is reused.
 - **Verdict**: none yet.
-- **Branch / final commit**: `claude/ws-sopmerge` (in progress).
-- **Evidence dir**: `/data/ljy/ws-sopmerge/` (created at S4).
+- **Branch / final commit**: `claude/ws-sopmerge` @ `303816a`.
+- **Evidence dir**: `/data/ljy/ws-sopmerge/` (run in progress).
 
 ## S1 — how a SOP binds operands, how the program is assembled, how weights reach stages
 
@@ -165,4 +171,5 @@ Boundary removal saves `(190 − 25) µs = 165 µs` per merged layer, × 64 laye
 
 | date | step | commit | evidence |
 |---|---|---|---|
-| 2026-09-30 | S1 documented (operand colouring, residual in(1), program assembly, weight resolution); S2 design + prediction written | (next commit) | this doc |
+| 2026-09-30 | S1 documented (operand colouring, residual in(1), program assembly, weight resolution); S2 design + prediction written | `5939037` | this doc |
+| 2026-09-30 | S3 implemented: residual_src_stage selector, TAPID_MAX_STAGES_PER_NODE, merged SOPs, --merged flag; merged + default builds green; host-side colouring check n_slabs=4 | `9854394` `bfe41fc` `303816a` | `/data/ljy/worktrees/ws-sopmerge/build-merged/`, `/tmp/slab_check` output (below) |
