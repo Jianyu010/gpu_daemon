@@ -506,8 +506,9 @@ int main(int argc, char** argv)
                     // up to 8 (start,end) job timestamp pairs, all %globaltimer ns.
                     for (uint32_t b = 0; b < active; b++) {
                         const double us_ns = done[b] >= 2u ? (double)span[b] / (double)(done[b] - 1u) : 0.0;
-                        std::printf("trace,%s,%s,%u,%u,%u,%u,%u,%.0f,%llu",
-                                    label.c_str(), spec->name, rows, cols, b, smid[b], done[b],
+                        std::printf("trace,%s,%s,%u,%u,%u,%u,%llu,%.0f,%llu",
+                                    label.c_str(), spec->name, rows, cols, b, smid[b],
+                                    (unsigned long long)done[b],
                                     us_ns, (unsigned long long)first_start[b]);
                         const uint32_t nt = job_cnt[b] < 8u ? job_cnt[b] : 8u;
                         for (uint32_t t2 = 0; t2 < nt; t2++) {
