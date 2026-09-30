@@ -5,12 +5,17 @@ Branch `claude/ws-tilemech` (cut from `origin/claude/worker-size` @ `f440627`). 
 
 ## Summary
 
-- **Status:** RUNNING
-- **H-M (mechanism)** — the T=16/T=64 gain of `lb2w240` is a tiling effect (fed n_workers=240), not
-  extra CTAs: **pending** (offline tile dump done; A/B measurement queued).
-- **H-P (production transfer)** — feeding n_workers=240 to the production build (255 regs, 120 workers)
-  helps mid-T without loss elsewhere: **pending** (measurement queued).
-- Branch + final commit: TBD. Evidence dir: `/data/ljy/ws-tilemech/`.
+- **Status:** DONE
+- **H-M (mechanism)** — the T=16/T=64 gain of `lb2w240` is a tiling effect: **REFUTED**. Feeding
+  `n_workers=240` to a 120-worker 128-register build (arm A) recovered only **17.2% (T=16)** and
+  **9.8% (T=64)** of the lb2w240 gain (vs lb2w120), far below the <30% refutation bar. The gain
+  requires the extra CTAs (240 real workers) executing the finer tiles concurrently, not just the
+  tile choice.
+- **H-P (production transfer)** — feeding `n_workers=240` to production (arm B, 255 regs, 120
+  workers): **REFUTED** — no gain; a loss: T=1 +8.9%, T=4 **+39.3%**, T=16 +13.4%, K=4 T=4
+  **−34.8%**, K=4 T=32 −9.3%; only T=64 (−1.9%) and T=1024 (+0.2%) are flat. No candidate change is
+  recommended.
+- Branch `claude/ws-tilemech`, final commit `4e07779`. Evidence: `/data/ljy/ws-tilemech/`.
 
 ## Facts (from `docs/results/2026-09-29-worker-size.md`, `/data/ljy/ws/w2b/summary.md`)
 
@@ -136,6 +141,57 @@ This is precisely the set of bodies W1 showed collapsing at 128 registers. The o
 consistent with H-M; the A/B (step 5) now tests whether a 120-worker 128-reg build fed n_workers=240
 reproduces the gain (i.e. the tile choice, not the extra CTAs, is the cause).
 
+## A/B measurements (step 5)
+
+One `gpu run --gpus 1` (GPU 7, 2026-09-30 14:02:59 → 14:30:18, loadavg 40–94 during the run; the box
+was busy). `run_ws_tilemech.sh`, 5 arms interleaved ×3, fresh process each, then prod+B at T=1024 /
+K=4 32/64/1024. **Every output of every process bit-identical to `/data/ljy/sb/base/ref`
+(`all_bit_identical` true, `max_rel_rms_relative_delta` 0.0).** References reproduce W2 within 0.3%
+(lb2w120 T=16 286.46 vs 286.48, lb2w240 178.89 vs 179.07).
+
+Table = median of the 3 per-process medians [per-process medians], `sb_summary.py`, `--ref prod`
+(`/data/ljy/ws-tilemech/summary-vs-prod.txt`):
+
+| arm | K=1 T=1 ms | T=4 | T=16 | T=64 | K=4 T=4 tok/s | bit-identical |
+|---|---:|---:|---:|---:|---:|---|
+| prod | 67.34 [67.52/67.34/67.01] | 86.57 | 173.97 | 570.29 | 88.03 | yes |
+| **B** (prod + nw=240) | 73.33 (**+8.9%**) | 120.58 (**+39.3%**) | 197.35 (**+13.4%**) | 559.64 (−1.9%) | 57.41 (**−34.8%**) | yes |
+| lb2w120 | 74.59 (+10.8%) | 96.78 (+11.8%) | 286.46 (+64.7%) | 827.19 (+45.0%) | 77.22 (−12.3%) | yes |
+| **A** (lb2w120 + nw=240) | 80.07 (+18.9%) | 128.78 (**+48.8%**) | 267.94 (+54.0%) | 803.00 (+40.8%) | 53.53 (−39.2%) | yes |
+| lb2w240 | 82.41 (+22.4%) | 97.34 (+12.4%) | 178.89 (+2.8%) | 581.49 (+2.0%) | 82.57 (−6.2%) | yes |
+
+Big-T (`/data/ljy/ws-tilemech/big/summary.txt`): K=1 T=1024 prod 2935.43 vs B 2940.63 (+0.2%, flat);
+K=4 T=32 149.33 vs 135.43 (−9.3%); T=64 139.45 vs 148.65 (+6.6%); T=1024 413.84 vs 412.26 (−0.4%).
+Bit-identical.
+
+### H-M verdict — REFUTED
+
+Recovery of the lb2w240 gain by A (fed n_workers=240, 120 real workers, 128 regs), vs lb2w120:
+
+| metric | lb2w120 | A | lb2w240 | A recovery of the gain |
+|---|---:|---:|---:|---:|
+| T=16 ms | 286.46 | 267.94 | 178.89 | (286.46−267.94)/(286.46−178.89) = **17.2%** |
+| T=64 ms | 827.19 | 803.00 | 581.49 | (827.19−803.00)/(827.19−581.49) = **9.8%** |
+
+A recovers 9.8–17.2% of the gain, below the 30% refutation bar (and nowhere near 70%). A is actually
+WORSE than lb2w120 at T=1 (+7.3%) / T=4 (+33.1%) / K=4 T=4 (−30.7%): the finer tiles the tiler picks
+(8×256 gate_up = 136 jobs, 16×64 qkv = 224 jobs, etc.) were chosen under `waves = ceil(jobs/240)`, but
+with only 120 real workers they fall into 2 waves, so the cheaper-per-job tiles just queue. The gain of
+lb2w240 is **not a tiling effect**: it needs the 240 extra CTAs to execute the finer tiles concurrently.
+The cost model's `waves = ceil(jobs/n_workers)` is coherent only when the tiler's `n_workers` equals the
+launched worker count — lying to it (the whole point of the macro) produces sub-optimal tilings at the
+real worker count.
+
+### H-P verdict — REFUTED (no gain, a loss)
+
+Arm B (production, 255 regs, 120 workers, tiler fed n_workers=240) is slower than production at every
+small/mid T and at K=4: T=1 +8.9%, T=4 +39.3%, T=16 +13.4%, K=4 T=4 −34.8%, K=4 T=32 −9.3%; flat only
+at T=64 (−1.9%) and T=1024 (+0.2%). At 255 regs there is no 128-reg collapse for the tiler to avoid, so
+feeding n_workers=240 only distorts the wave count and makes the cost model pick sub-optimal (finer, more
+numerous) tiles at 120 workers. The valuable direction is not "feed a different n_workers to the tiler"
+but "grow the real worker count" (already measured, W2, and separately profiled by `ws-t1prof`). No
+candidate change is recommended; production defaults stay unchanged.
+
 ## 进度记录
 
 | date | step | commit | evidence |
@@ -145,3 +201,4 @@ reproduces the gain (i.e. the tile choice, not the extra CTAs, is the cause).
 | 2026-09-30 | step 2 offline tile dump (tile_dump.cu): tile choices at nw 120/240; mechanism consistent with H-M | `33fb7a2` | `/data/ljy/ws-tilemech/tile_dump.txt` |
 | 2026-09-30 | step 3 TAPID_TILING_N_WORKERS macro (host graph_builder.cuh + device scheduler_daemons.cu), default unchanged | `26fc146` | — |
 | 2026-09-30 | step 4 builds A/B/C complete (reg confirmed: A omni_entry 128 / PersistentCore 126, B omni_entry 255 / PersistentCore 205); run queued | `d7154cf` | `/data/ljy/ws-tilemech/build-{A,B,C}.log` |
+| 2026-09-30 | step 5 one `gpu run` (GPU 7, 14:02:59–14:30:18, loadavg 40–94): 5 arms ×3 interleaved + big-T, all bit-identical; H-M REFUTED (A recovers 9.8–17.2%), H-P REFUTED (B loses up to −39%/−35%) | this commit | `/data/ljy/ws-tilemech/{summary-vs-prod.txt,summary-vs-lb2w120.txt,big/summary.txt}` |
