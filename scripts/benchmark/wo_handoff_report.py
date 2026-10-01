@@ -430,6 +430,15 @@ def report(prefixes, out_json=None):
                   "| segment | median | p90 | mean | n |", "|---|---:|---:|---:|---:|"]
         for name, a in jc["split"].items():
             lines.append(f"| {name} | {fmt(med(a))} | {fmt(q(a,90))} | {fmt(float(np.mean(a)) if a.size else float('nan'))} | {a.size} |")
+        nsw = jc["n_empty"] + jc["n_over"] + 1
+        longw = jc["n_empty"] >= 8
+        per_rec = jc["idle"][longw] / nsw[longw]
+        sweep = {"median_us": med(per_rec), "p90_us": q(per_rec, 90),
+                 "pooled_us": float(jc["idle"][longw].sum() / nsw[longw].sum()) if longw.any() else float("nan"),
+                 "n_records": int(longw.sum())}
+        lines += ["", f"Idle-loop sweep period (records with ≥ 8 empty sweeps: idle / (sweeps+1)): "
+                  f"median {sweep['median_us']:.2f} µs, p90 {sweep['p90_us']:.2f} µs, pooled "
+                  f"{sweep['pooled_us']:.2f} µs over {sweep['n_records']} records."]
         lines += ["", f"jobs/request {jobs_per_req:.0f}; SM clock from clock64/globaltimer "
                   f"{jc['sm_ghz']:.3f} GHz; empty sweeps before a job: median "
                   f"{med(jc['n_empty']):.0f}, p90 {q(jc['n_empty'],90):.0f}; stale-bit "
@@ -481,7 +490,8 @@ def report(prefixes, out_json=None):
                         "job_median_us": {k: med(jc[k]) for k in
                                           ("acq_to_start", "end_to_retire", "body",
                                            "acq_to_start_cyc_us", "end_to_retire_cyc_us")},
-                        "jobs_per_req": jobs_per_req, "timer": tr}
+                        "jobs_per_req": jobs_per_req, "timer": tr, "sweep": sweep,
+                        "retire_split_median_us": {k: med(v) for k, v in jc["split"].items()}}
     print("\n".join(lines))
     if out_json:
         Path(out_json).write_text(json.dumps(summary, indent=2, default=float) + "\n")
