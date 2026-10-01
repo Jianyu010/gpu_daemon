@@ -28,7 +28,7 @@
 
 namespace tapid::wo {
 
-inline constexpr uint32_t kVersion = 2u;
+inline constexpr uint32_t kVersion = 3u;
 inline constexpr uint32_t kWorkers = (uint32_t)N_WORKERS_PER_DEVICE;
 // Per-worker ring. K=4 T=4 capture: 20 requests x ~38.3k jobs / 120 workers
 // ~= 6.4k per worker; 16k gives 2.5x headroom for imbalance. The host snapshots
@@ -63,7 +63,8 @@ struct alignas(16) JobRec {
     uint32_t d_listdone;     // after the list's jobs_finished fetch_add
     uint32_t d_clear;        // list-completing job: after DynamicFrontierClearList
     uint32_t d_total;        // after jobs_finished_total fetch_add (RetireDynamicJob end)
-    uint32_t _pad[2];
+    uint32_t cyc_sweep;      // clock64 cycles of the successful sweep (start -> acquire)
+    uint32_t cyc_sweep_fail; // ... of which spent in board probes that returned no job
 };
 static_assert(sizeof(JobRec) == 80, "JobRec is 80 bytes (5 x 16-byte stores)");
 

@@ -257,6 +257,7 @@ __device__ void PersistentCore(uint32_t worker_id)
     __shared__ uint32_t s_wo_idx, s_wo_empty, s_wo_over, s_wo_pub_lo, s_wo_pub_n;
     __shared__ uint32_t s_wo_sb;
     __shared__ uint64_t s_wo_t_marked, s_wo_t_listdone, s_wo_t_clear, s_wo_t_total;
+    __shared__ uint32_t s_wo_c_sweep, s_wo_c_fail;
     if (t.linear_id == 0) {
         s_wo_idx = g_wo_marks.job_count[worker_id % tapid::wo::kWorkers];
         s_wo_empty = 0u;
@@ -287,6 +288,8 @@ __device__ void PersistentCore(uint32_t worker_id)
             const uint32_t scan_start = sb_rotation;
 #ifdef TAPID_WO_MARKS
             tapid::graph::WoGraphInfo wo_acq{0u, 0u, 0u, 0u, 0u, 0u, 0u};
+            const uint32_t wo_c_sweep0 = (uint32_t)clock64();
+            uint32_t wo_c_fail = 0u;
 #endif
             for (uint32_t probe = 0u; probe < n_sb && !s_dequeued; probe++) {
                 const uint32_t sb_idx = (scan_start + probe) % n_sb;
@@ -295,6 +298,9 @@ __device__ void PersistentCore(uint32_t worker_id)
                     sb->in_use.load(cuda::memory_order_acquire) != 1u) {
                     continue;
                 }
+#ifdef TAPID_WO_MARKS
+                const uint32_t wo_c_probe0 = (uint32_t)clock64();
+#endif
                 if (sb->dynamic_graph == nullptr ||
                     !tapid::graph::AcquireDynamicJob(
                         *sb->dynamic_graph, worker_id, &s_dynamic_job
@@ -302,12 +308,17 @@ __device__ void PersistentCore(uint32_t worker_id)
                         , &wo_acq
 #endif
                         )) {
+#ifdef TAPID_WO_MARKS
+                    wo_c_fail += (uint32_t)clock64() - wo_c_probe0;
+#endif
                     continue;
                 }
 #ifdef TAPID_WO_MARKS
                 s_wo_t_acq = WoNow();
                 s_wo_c_acq = (uint32_t)clock64();
                 s_wo_sb = sb_idx;
+                s_wo_c_sweep = s_wo_c_acq - wo_c_sweep0;
+                s_wo_c_fail = wo_c_fail;
 #endif
                 if (d_config.node_rt == nullptr ||
                     sb_idx >= (uint32_t)d_config.sb_size ||
@@ -502,8 +513,8 @@ __device__ void PersistentCore(uint32_t worker_id)
             r.d_listdone = WoOff(s_wo_t_listdone, base);
             r.d_clear = WoOff(s_wo_t_clear, base);
             r.d_total = WoOff(s_wo_t_total, base);
-            r._pad[0] = 0u;
-            r._pad[1] = 0u;
+            r.cyc_sweep = s_wo_c_sweep;
+            r.cyc_sweep_fail = s_wo_c_fail;
             const uint32_t w = worker_id % tapid::wo::kWorkers;
             const uint32_t slot = s_wo_idx % tapid::wo::kJobCap;
             const uint4* src = reinterpret_cast<const uint4*>(&r);

@@ -86,6 +86,10 @@ class Capture:
         self.pub_n = J["pub_n"].astype(np.int64)
         self.n_empty = J["n_empty"].astype(np.int64)
         self.n_over = J["n_overshoot"].astype(np.int64)
+        names = J.dtype.names
+        self.cyc_sweep = J["cyc_sweep"].astype(np.int64) if "cyc_sweep" in names else None
+        self.cyc_sweep_fail = (J["cyc_sweep_fail"].astype(np.int64)
+                               if "cyc_sweep_fail" in names else None)
 
         order = np.argsort(I["t_inuse"], kind="stable")
         self.I = I[order]
@@ -334,6 +338,64 @@ class Capture:
                 "same_inst_avail_ms": same / 1e6, "other_inst_avail_ms": other / 1e6}
 
 
+def account(c, n_req):
+    """Worker-time accounting inside the device-busy window (union over requests of
+    [first SOP source claim, last CleanupTail end]), summed over workers, ms·worker/request."""
+    by_req = defaultdict(list)
+    for i in range(c.n_iss):
+        by_req[int(c.I["request_id"][i])].append(i)
+    iv = []
+    for r, lst in by_req.items():
+        t0 = min(int(c.I["t_src"][i]) for i in lst)
+        ends = [int(c.cle[j]) for i in lst for rec in c.inst_lists.get(i, [])
+                for j in rec["jobs"] if c.cle[j] >= 0]
+        if ends:
+            iv.append((t0, max(ends)))
+    iv.sort()
+    merged = []
+    for a, b in iv:
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    W0 = np.array([m[0] for m in merged], dtype=np.int64)
+    W1 = np.array([m[1] for m in merged], dtype=np.int64)
+    window_ms = float((W1 - W0).sum()) / 1e6
+
+    def clip_len(t0, t1):
+        lo = np.maximum(t0[:, None], W0[None, :])
+        hi = np.minimum(t1[:, None], W1[None, :])
+        return np.clip(hi - lo, 0, None).sum(axis=1)
+
+    keep = np.nonzero(c.inst >= 0)[0]
+    body = clip_len(c.start[keep], c.end[keep]).sum()
+    a2s = clip_len(c.acq[keep], c.start[keep]).sum()
+    e2r = clip_len(c.end[keep], c.ret[keep]).sum()
+    # post-retire (record write, CleanupTail on the completing CTA) and idle: per worker,
+    # iteration end k = acq(k+1) - idle(k+1)
+    post = idle = 0.0
+    idle_t0, idle_t1 = [], []
+    for w in np.unique(c.worker[keep]):
+        js = keep[c.worker[keep] == w]
+        js = js[np.argsort(c.acq[js])]
+        it_end = c.acq[js[1:]] - c.idle[js[1:]]
+        post += clip_len(c.ret[js[:-1]], it_end).sum()
+        idle_t0.append(it_end)
+        idle_t1.append(c.acq[js[1:]])
+    t0 = np.concatenate(idle_t0); t1 = np.concatenate(idle_t1)
+    idle = clip_len(t0, t1).sum()
+    total = window_ms * c.meta["marks_layout"][1] * 1e6 / 1e6  # ms·worker
+    n_w = c.meta["marks_layout"][1]
+    rows = {"window_ms_per_req": window_ms / n_req,
+            "worker_time_ms_per_req": window_ms * n_w / n_req,
+            "body": body / 1e6 / n_req, "acq_to_start": a2s / 1e6 / n_req,
+            "end_to_retire": e2r / 1e6 / n_req, "post_retire_cleanup": post / 1e6 / n_req,
+            "idle": idle / 1e6 / n_req}
+    rows["accounted"] = sum(rows[k] for k in ("body", "acq_to_start", "end_to_retire",
+                                               "post_retire_cleanup", "idle"))
+    return rows
+
+
 def union_len(lo, hi):
     o = np.argsort(lo)
     lo, hi = lo[o], hi[o]
@@ -475,6 +537,34 @@ def report(prefixes, out_json=None):
         lines += ["", f"Per request: Σ SOP spans {spans:.2f} ms, Σ boundaries {bsum:.2f} ms; "
                   f"Σ (span − Σ stage mean body) = {nonbody:.2f} ms vs Σ list handoffs "
                   f"{htot['handoff']:.2f} ms (cross-check)", ""]
+        acc = account(c, n_req)
+        tw = acc["worker_time_ms_per_req"]
+        lines += ["#### Worker-time accounting inside the device-busy window (ms·worker per request)", "",
+                  f"Busy window {acc['window_ms_per_req']:.2f} ms/request × {c.meta['marks_layout'][1]} workers "
+                  f"= {tw:.1f} ms·worker/request.", "",
+                  "| bucket | ms·worker / request | share |", "|---|---:|---:|"]
+        for k, lab in [("body", "body (start → end)"), ("acq_to_start", "acquire → body start"),
+                       ("end_to_retire", "body end → retire end"),
+                       ("post_retire_cleanup", "retire end → next sweep (record write; CleanupTail on the completing CTA)"),
+                       ("idle", "idle (sweeping, no job taken)"), ("accounted", "**accounted**")]:
+            lines.append(f"| {lab} | {acc[k]:.1f} | {100*acc[k]/tw:.1f}% |")
+        lines.append("")
+        # one successful sweep (no empty / stale sweep before the job)
+        one = (jc["n_empty"] == 0) & (jc["n_over"] == 0)
+        lines += [f"Idle before a job found on the FIRST sweep (no empty/stale sweep): n {int(one.sum())}, "
+                  f"median {med(jc['idle'][one]):.2f} µs, p90 {q(jc['idle'][one],90):.2f} µs.", ""]
+        if c.cyc_sweep is not None:
+            keep = c.inst >= 0
+            sw = c.cyc_sweep[keep] / jc["sm_ghz"] / 1e3
+            sf = c.cyc_sweep_fail[keep] / jc["sm_ghz"] / 1e3
+            ok = sw - sf
+            lines += ["Successful sweep (clock64, µs): | total | in probes of boards that gave no job | "
+                      "in the probe that gave the job (+loop) |", "|---|---:|---:|---:|",
+                      f"| median | {med(sw):.2f} | {med(sf):.2f} | {med(ok):.2f} |",
+                      f"| p90 | {q(sw,90):.2f} | {q(sf,90):.2f} | {q(ok,90):.2f} |",
+                      f"| mean | {np.mean(sw):.2f} | {np.mean(sf):.2f} | {np.mean(ok):.2f} |",
+                      f"| share of jobs with a failed board probe in the successful sweep | "
+                      f"{100*np.mean(sf > 0.05):.1f}% | | |", ""]
         iv = c.idle_vs_available()
         lines += ["#### Worker idle vs available work", "",
                   f"Idle worker time (sum over workers of prev-iteration-end → acquire) "
@@ -491,6 +581,7 @@ def report(prefixes, out_json=None):
                                           ("acq_to_start", "end_to_retire", "body",
                                            "acq_to_start_cyc_us", "end_to_retire_cyc_us")},
                         "jobs_per_req": jobs_per_req, "timer": tr, "sweep": sweep,
+                        "account": acc,
                         "retire_split_median_us": {k: med(v) for k, v in jc["split"].items()}}
     print("\n".join(lines))
     if out_json:
