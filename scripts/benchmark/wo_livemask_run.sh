@@ -2,10 +2,12 @@
 # Live-ScoreBoard bitmask A/B (one gpu run reservation, fresh process per config):
 #  1. captures with marks: k1t1, k4t4 for marks vs marksmask (interleaved)
 #  2. production sb_bench base vs mask x3 interleaved (K=1 T=1/4/16/64, K=4 T=4/32)
-# Needs build-{base,mask,marks,marksmask}/libtapid_py.so (see /data/ljy/wo-livemask/build.sh).
+# Needs build-{base,<mask>,marks,marks<mask>}/libtapid_py.so (see /data/ljy/wo-livemask/build.sh).
+# Env: WO_RUN (evidence subdir), WO_MASK (mask build suffix, default mask), WO_ARMS (A/B arms).
+# run1 (2026-10-02 01:13, GPU 1) used the original script with evidence directly in /data/ljy/wo-livemask/{cap,ab}.
 cd ${WO_WORKTREE:-/data/ljy/worktrees/wo-livemask}
 export PYTHONPATH=$PWD:$PWD/python
-E=${WO_EVIDENCE:-/data/ljy/wo-livemask}; REF=/data/ljy/sb/base/ref
+E=${WO_EVIDENCE:-/data/ljy/wo-livemask}/${WO_RUN:-run1}; REF=/data/ljy/sb/base/ref
 mkdir -p $E/cap $E/ab
 stamp() { echo "=== $1 $(date -Is) CUDA_VISIBLE_DEVICES=$CUDA_VISIBLE_DEVICES load $(cut -d" " -f1-3 /proc/loadavg)"; }
 stamp start
@@ -22,7 +24,8 @@ ab() { # arm rep
     --output $E/ab/$1-$2.json --tag $1-$2 > $E/ab/$1-$2.log 2>&1
   echo "ab $1-$2 rc=$?"; grep -E "all_bit" $E/ab/$1-$2.log | tail -1
 }
-cap marks marks-k1t1 1 1; cap marksmask marksmask-k1t1 1 1
-cap marks marks-k4t4 4 4; cap marksmask marksmask-k4t4 4 4
-for i in 1 2 3; do ab base $i; ab mask $i; done
+MASK=${WO_MASK:-mask}; ARMS=${WO_ARMS:-"base $MASK"}
+cap marks marks-k1t1 1 1; cap marks$MASK marks$MASK-k1t1 1 1
+cap marks marks-k4t4 4 4; cap marks$MASK marks$MASK-k4t4 4 4
+for i in 1 2 3; do for a in $ARMS; do ab $a $i; done; done
 stamp end
