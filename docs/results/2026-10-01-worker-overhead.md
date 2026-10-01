@@ -125,7 +125,7 @@ gdn_gate_norm 2 304 × 8 µs, full_attn_prefill 384 × 11 µs. Stage handoff ins
 
 | job | step | branch | results doc | evidence | prompt | end marker |
 |---|---|---|---|---|---|---|
-| `wo-handoff` (hp-laptop) | W1 handoff / grab / retire decomposition, production build + default-off `TAPID_WO_MARKS` | `claude/wo-handoff` | `docs/results/2026-10-01-wo-handoff.md` | `/data/ljy/wo-handoff/` | `docs/superpowers/prompts/2026-10-01-hplaptop-wo-handoff.txt` | `WO_HANDOFF_END` |
+| `wo-handoff` (local Claude subagent; hp-laptop offline) | W1 handoff / grab / retire decomposition, production build + default-off `TAPID_WO_MARKS` | `claude/wo-handoff` | `docs/results/2026-10-01-wo-handoff.md` | `/data/ljy/wo-handoff/` | `docs/superpowers/prompts/2026-10-01-hplaptop-wo-handoff.txt` | `WO_HANDOFF_END` |
 
 ## 进度记录
 
@@ -134,3 +134,4 @@ gdn_gate_norm 2 304 × 8 µs, full_attn_prefill 384 × 11 µs. Stage handoff ins
 | 2026-10-01 | branch from `claude/worker-size` `ef23a21`; contig_probe (copy side of one job slab: strided/pretiled × LDG/TMA 2-D/1-D bulk) | `ef23a21` | `/data/ljy/wo/contig.log`, `run_contig.sh` |
 | 2026-10-01 | Q1 answered (TMA 2-D on the existing layout ≈ contiguous speed); prior-art survey; existing per-job overhead numbers; W1–W3 plan | this commit | profile JSONs `/data/ljy/ws-sopmerge/s5/prof-OFF-T{1,4}.json` |
 | 2026-10-01 | W1 prompt for hp-laptop `wo-handoff` committed (dispatch pending: laptop unreachable at write time) | this commit | prompt file |
+| 2026-10-01 | hp-laptop offline → `wo-handoff` dispatched to a local subagent instead (same prompt, local worktree `.worktrees/wo-handoff`) | this commit | branch `claude/wo-handoff` |
