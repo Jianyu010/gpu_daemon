@@ -121,6 +121,28 @@ gdn_gate_norm 2 304 × 8 µs, full_attn_prefill 384 × 11 µs. Stage handoff ins
   counters to cut contention on list/total counters; (d) prefetching the next job's weights before the current
   one retires.
 
+## W1 outcome (wo-handoff, DONE 2026-10-01; coordinator re-read `ovh4/*.json` on gpu_node: base T=1 66.83/66.78/66.96 ms, marks 67.63/67.30/66.97 ms, all bit-identical)
+
+Branch `claude/wo-handoff` (marks `3058dfb`, doc `80f54bf`), doc `docs/results/2026-10-01-wo-handoff.md`, evidence
+`/data/ljy/wo-handoff/` (final run 4: `cap4/`, `ovh4/`, `report4.md`). Production build + default-off `TAPID_WO_MARKS`
+(+0.7% at T=1).
+
+- K=1 T=1: device busy 66.1 ms/request = SOP spans 47.7 ms (of which intra-SOP list handoffs 10.1 ms) + SOP
+  boundaries 18.3 ms. Worker time: 37.3% body, 2.1% per-job fixed cost, 60.5% idle.
+- One intra-SOP handoff (480/request) = 21.1 µs mean: straggler 3.3 + publish 5.5 (the last job's retire chain:
+  MarkJobFinished 0.77, list fetch_add 0.54, ClearList 1.38, successor deps.fetch_sub + publish 2.66) + discovery 3.3
+  + dispatch 1.6 + ramp 7.4. T=4: 22.6 µs, 11.9 ms/request.
+- Discovery and ramp are set by the idle loop's sweep period: an empty sweep ≈ 12.5 µs, a successful one ≈ 10.7 µs, of
+  which ≈ 7.6 µs is checking `in_use` on the 15 boards that are not in use (16 ScoreBoards; at K=1 only board 0 is
+  live; after a success the rotation starts the next sweep at board 1) ≈ 0.5 µs per board (ESTIMATED split); Pop
+  0.8, fetch_add 0.7, derive 1.1 µs. Why one `in_use` load costs ≈ 0.5 µs is not measured.
+- Per-job fixed cost in the production build: acquire→body 1.47 µs, body end→retire 2.98 µs (the profile build's
+  2.2 / 4.9 µs were inflated by its own atomics).
+- SOP boundary: mlp→next 155 µs (issuer serial 106), gdn→mlp 129 µs (issuer serial 82); CleanupTail ≈ 18 µs.
+- K=4 T=4: worker time 84.6% body, 3.2% fixed, 12.0% idle; two thirds of the idle time passed while some list
+  still had unacquired jobs (365 of 532 ms·worker of it was another request's work); 87% of handoff gaps had another
+  request's work available; the idle is mostly the ≈ 10.7 µs sweep before each job.
+
 ## Jobs
 
 | job | step | branch | results doc | evidence | prompt | end marker |
@@ -135,3 +157,4 @@ gdn_gate_norm 2 304 × 8 µs, full_attn_prefill 384 × 11 µs. Stage handoff ins
 | 2026-10-01 | Q1 answered (TMA 2-D on the existing layout ≈ contiguous speed); prior-art survey; existing per-job overhead numbers; W1–W3 plan | this commit | profile JSONs `/data/ljy/ws-sopmerge/s5/prof-OFF-T{1,4}.json` |
 | 2026-10-01 | W1 prompt for hp-laptop `wo-handoff` committed (dispatch pending: laptop unreachable at write time) | this commit | prompt file |
 | 2026-10-01 | hp-laptop offline → `wo-handoff` dispatched to a local subagent instead (same prompt, local worktree `.worktrees/wo-handoff`) | this commit | branch `claude/wo-handoff` |
+| 2026-10-01 | W1 wo-handoff DONE: handoff 21 µs = straggler 3.3 + publish 5.5 + discovery 3.3 + dispatch 1.6 + ramp 7.4; sweep ≈ 10.7 µs, ≈ 7.6 µs of it probing 15 unused ScoreBoards | this commit | `/data/ljy/wo-handoff/report4.md` |
