@@ -149,6 +149,13 @@ Branch `claude/wo-handoff` (marks `3058dfb`, doc `80f54bf`), doc `docs/results/2
 |---|---|---|---|---|---|---|
 | `wo-handoff` (local Claude subagent; hp-laptop offline) | W1 handoff / grab / retire decomposition, production build + default-off `TAPID_WO_MARKS` | `claude/wo-handoff` | `docs/results/2026-10-01-wo-handoff.md` | `/data/ljy/wo-handoff/` | `docs/superpowers/prompts/2026-10-01-hplaptop-wo-handoff.txt` | `WO_HANDOFF_END` |
 
+## Live-ScoreBoard bitmask (2026-10-02, branch `claude/wo-livemask`, doc `docs/results/2026-10-02-wo-livemask.md`)
+
+Default-off `TAPID_SB_LIVE_MASK`: one mask load per sweep, dead boards skipped before their pointer is loaded. K=1 T=1:
+successful sweep 10.7 → 6.1 µs, handoff 21.2 → 18.6 µs, list handoffs 10.2 → 8.9 ms/request; production T=1 −1.0 … −1.3%
+in three reservations, T=64 −1.5%, K=4 +0.5%, all bit-identical. The remaining mask load costs ≈ 3 µs (not false sharing:
+an own 128-B line measured the same); cause not measured.
+
 ## 进度记录
 
 | date | step | commit | evidence |
@@ -158,3 +165,4 @@ Branch `claude/wo-handoff` (marks `3058dfb`, doc `80f54bf`), doc `docs/results/2
 | 2026-10-01 | W1 prompt for hp-laptop `wo-handoff` committed (dispatch pending: laptop unreachable at write time) | this commit | prompt file |
 | 2026-10-01 | hp-laptop offline → `wo-handoff` dispatched to a local subagent instead (same prompt, local worktree `.worktrees/wo-handoff`) | this commit | branch `claude/wo-handoff` |
 | 2026-10-01 | W1 wo-handoff DONE: handoff 21 µs = straggler 3.3 + publish 5.5 + discovery 3.3 + dispatch 1.6 + ramp 7.4; sweep ≈ 10.7 µs, ≈ 7.6 µs of it probing 15 unused ScoreBoards | this commit | `/data/ljy/wo-handoff/report4.md` |
+| 2026-10-02 | live-ScoreBoard bitmask tried (v1–v3): sweep 10.7 → 6.1 µs, T=1 −1.0…−1.3% | `claude/wo-livemask` `0fd1d0f` | `/data/ljy/wo-livemask/` |
