@@ -1371,7 +1371,7 @@ __device__ uint32_t ScoreBoardIndexOf(const ScoreBoard* sb)
 }
 
 #ifdef TAPID_SB_LIVE_MASK
-__device__ uint32_t g_sb_live_mask = 0u;
+__device__ SbLiveMaskLine g_sb_live_mask = {};
 #define SB_LIVE_SET(sb) SbLiveSet(ScoreBoardIndexOf(sb))
 #define SB_LIVE_CLEAR(sb) SbLiveClear(ScoreBoardIndexOf(sb))
 #else

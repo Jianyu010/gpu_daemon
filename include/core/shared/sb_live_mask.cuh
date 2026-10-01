@@ -14,25 +14,28 @@
 #include <cuda/atomic>
 
 #ifdef TAPID_SB_LIVE_MASK
-extern __device__ uint32_t g_sb_live_mask;
+// Own 128-byte line: next to other daemon globals the load measured ~3 µs
+// (false sharing), see docs/results/2026-10-02-wo-livemask.md.
+struct alignas(128) SbLiveMaskLine { uint32_t mask; uint32_t pad[31]; };
+extern __device__ SbLiveMaskLine g_sb_live_mask;
 
 __device__ __forceinline__ void SbLiveSet(uint32_t idx)
 {
     if (idx >= 32u) return;
-    cuda::atomic_ref<uint32_t, cuda::thread_scope_device>(g_sb_live_mask)
+    cuda::atomic_ref<uint32_t, cuda::thread_scope_device>(g_sb_live_mask.mask)
         .fetch_or(1u << idx, cuda::memory_order_release);
 }
 
 __device__ __forceinline__ void SbLiveClear(uint32_t idx)
 {
     if (idx >= 32u) return;
-    cuda::atomic_ref<uint32_t, cuda::thread_scope_device>(g_sb_live_mask)
+    cuda::atomic_ref<uint32_t, cuda::thread_scope_device>(g_sb_live_mask.mask)
         .fetch_and(~(1u << idx), cuda::memory_order_release);
 }
 
 __device__ __forceinline__ uint32_t SbLiveLoad()
 {
-    return cuda::atomic_ref<uint32_t, cuda::thread_scope_device>(g_sb_live_mask)
+    return cuda::atomic_ref<uint32_t, cuda::thread_scope_device>(g_sb_live_mask.mask)
         .load(cuda::memory_order_acquire);
 }
 #endif
