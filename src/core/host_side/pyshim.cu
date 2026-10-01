@@ -32,6 +32,8 @@
 #include "core/host_side/host_scheduler.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/weights.cuh"
+#include "core/shared/wo_marks.cuh"   // W1 handoff marks (TAPID_WO_MARKS only)
+#include <cstddef>
 
 namespace {
 
@@ -852,6 +854,72 @@ int64_t tapid_read_core_profile(TapidSession* s, int logical_id,
         SetError(e.what());
         return TAPID_ERR_EXCEPTION;
     }
+}
+#endif
+
+#ifdef TAPID_WO_MARKS
+// W1 handoff marks (measurement only). Layout values let python index the raw
+// g_wo_marks image without mirroring the struct by hand.
+int tapid_wo_marks_layout(uint64_t* out, size_t n)
+{
+    using tapid::wo::Marks;
+    static const uint64_t kValues[] = {
+        tapid::wo::kVersion,                      // 0
+        tapid::wo::kWorkers,                      // 1
+        tapid::wo::kJobCap,                       // 2
+        tapid::wo::kIssuerCap,                    // 3
+        sizeof(tapid::wo::JobRec),                // 4
+        sizeof(tapid::wo::IssueRec),              // 5
+        sizeof(Marks),                            // 6
+        offsetof(Marks, job_count),               // 7
+        offsetof(Marks, issuer_count),            // 8
+        offsetof(Marks, issue),                   // 9
+        offsetof(Marks, job),                     // 10
+    };
+    const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
+    if (out == nullptr) return count;
+    const size_t copy = (n < (size_t)count) ? n : (size_t)count;
+    std::memcpy(out, kValues, copy * sizeof(uint64_t));
+    return count;
+}
+
+// Copy [offset, offset+nbytes) of g_wo_marks on CUDA device `device` into `out`.
+// Non-blocking stream: never waits on the resident persistent kernel.
+int tapid_wo_marks_read(int device, uint64_t offset, void* out, uint64_t nbytes)
+{
+    static cudaStream_t stream = nullptr;
+    static void* staging = nullptr;
+    static const uint64_t kChunk = 16ull << 20;
+    if (out == nullptr || offset + nbytes > sizeof(tapid::wo::Marks)) {
+        SetError("tapid_wo_marks_read: bad range");
+        return TAPID_ERR_ARG;
+    }
+    int prev = 0;
+    if (cudaGetDevice(&prev) != cudaSuccess) prev = device;
+    if (cudaSetDevice(device) != cudaSuccess) {
+        SetError("tapid_wo_marks_read: cudaSetDevice failed");
+        return TAPID_ERR_ARG;
+    }
+    void* base = nullptr;
+    cudaError_t e = cudaGetSymbolAddress(&base, g_wo_marks);
+    if (e == cudaSuccess && stream == nullptr)
+        e = cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
+    if (e == cudaSuccess && staging == nullptr)
+        e = cudaHostAlloc(&staging, kChunk, cudaHostAllocDefault);
+    for (uint64_t done = 0; e == cudaSuccess && done < nbytes; done += kChunk) {
+        const uint64_t len = (nbytes - done) < kChunk ? (nbytes - done) : kChunk;
+        e = cudaMemcpyAsync(staging, static_cast<char*>(base) + offset + done, len,
+                            cudaMemcpyDeviceToHost, stream);
+        if (e == cudaSuccess) e = cudaStreamSynchronize(stream);
+        if (e == cudaSuccess) std::memcpy(static_cast<char*>(out) + done, staging, len);
+    }
+    cudaSetDevice(prev);
+    if (e != cudaSuccess) {
+        SetError(cudaGetErrorString(e));
+        return TAPID_ERR_EXCEPTION;
+    }
+    ClearError();
+    return TAPID_OK;
 }
 #endif
 

@@ -7,6 +7,7 @@
 #include "core/shared/parallel_strategies.cuh"  // issue #187: installed plan (fan-out mask, gather arity)
 #include "core/shared/auxiliary.cuh"        // TapidGlobalClockNs (issue #122 probe)
 #include "core/device_side/daemon/graph_orchestration.cuh"  // graph instance publication
+#include "core/shared/wo_marks.cuh"   // W1 handoff marks (TAPID_WO_MARKS only)
 
 extern __constant__ DeviceConfig d_config;
 
@@ -2124,6 +2125,11 @@ __device__ void JobIssuer()
     __shared__ bool           win_emit_phase;          // this issue is a cohort EMIT
     __shared__ CombineWindow* win_ptr;
     __shared__ int            win_fire_seq;
+#ifdef TAPID_WO_MARKS
+    __shared__ uint64_t wo_t_src;
+    __shared__ uint64_t wo_t_graph;
+    __shared__ uint32_t wo_issue_idx;   // single writer: no load on the issue path
+#endif
 #ifdef TAPID_TEST_CORE_PROFILE
     __shared__ uint64_t profile_source_wait_start_ns;
     __shared__ uint64_t profile_source_poll_misses;
@@ -2138,6 +2144,11 @@ __device__ void JobIssuer()
     if (t.linear_id == 0) {
         d_config.ds->status.store(D_INITIALIZED, cuda::memory_order_release);
         input_buf_cursor = 0;
+#ifdef TAPID_WO_MARKS
+        wo_issue_idx = g_wo_marks.issuer_count;
+        wo_t_src = 0u;
+        wo_t_graph = 0u;
+#endif
 #ifdef TAPID_TEST_CORE_PROFILE
         profile_source_wait_start_ns = 0u;
         profile_source_poll_misses = 0u;
@@ -2268,6 +2279,9 @@ __device__ void JobIssuer()
                 got_source = ClaimPipelineSource(frontier, &input_buf_cursor);
             }
             this_buffer_in = frontier.block;
+#ifdef TAPID_WO_MARKS
+            if (got_source && this_buffer_in != nullptr) wo_t_src = WoNow();
+#endif
 #ifdef TAPID_TEST_CORE_PROFILE
             if (CoreProfileEnabled(core_profile)) {
                 const uint64_t now = TapidGlobalClockNs();
@@ -3095,6 +3109,9 @@ __device__ void JobIssuer()
                         ? tapid::graph::kInstanceAwaitsArrival : 0u;
             }
         }
+#ifdef TAPID_WO_MARKS
+        if (t.linear_id == 0) wo_t_graph = WoNow();
+#endif
         __syncthreads();
 
         if (t.linear_id == 0 && frontier.program_path) {
@@ -3512,6 +3529,32 @@ __device__ void JobIssuer()
         if (!b_exit && t.linear_id == 0) {
             __threadfence();
             this_sb->in_use.store(1u, cuda::memory_order_release);
+#ifdef TAPID_WO_MARKS
+            {
+                tapid::wo::IssueRec r{};
+                r.t_inuse = WoNow();
+                r.t_src = wo_t_src;
+                r.t_graph = wo_t_graph;
+                r.request_id = this_buffer_in->request_id;
+                r.pc = this_buffer_in->pc;
+                r.n_jobs = n_jobs_total;
+                r.sb = (uint16_t)ScoreBoardIndexOf(this_sb);
+                r.node_kind = (uint16_t)frontier.step.node_kind;
+                r.layer_idx = (uint16_t)frontier.step.layer_idx;
+                r.n_stages = (uint16_t)n_pipeline_stages;
+                r.n_lists = this_sb->dynamic_graph != nullptr
+                                ? (uint16_t)this_sb->dynamic_graph->n_lists : 0u;
+                const uint32_t i = wo_issue_idx++;
+                const uint4* src = reinterpret_cast<const uint4*>(&r);
+                uint4* dst = reinterpret_cast<uint4*>(
+                    &g_wo_marks.issue[i % tapid::wo::kIssuerCap]);
+                dst[0] = src[0];
+                dst[1] = src[1];
+                dst[2] = src[2];
+                dst[3] = src[3];
+                g_wo_marks.issuer_count = i + 1u;
+            }
+#endif
         }
         __syncthreads();
 

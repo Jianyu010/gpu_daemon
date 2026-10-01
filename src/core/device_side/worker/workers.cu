@@ -5,6 +5,25 @@
 #include "core/device_side/daemon/scheduler_daemons.cuh" // Termination (S4 shadow violation stop)
 #include "core/device_side/daemon/graph_orchestration.cuh"
 #include "core/device_side/daemon/scheduler_daemons.cuh"  // CleanupTail
+#include "core/shared/wo_marks.cuh"   // W1 handoff marks (TAPID_WO_MARKS only)
+
+#ifdef TAPID_WO_MARKS
+// W1 marks storage (measurement only). Read back by the pyshim through
+// cudaGetSymbolAddress on a non-blocking stream; see include/core/shared/wo_marks.cuh.
+__device__ tapid::wo::Marks g_wo_marks;
+
+__device__ __forceinline__ uint32_t WoOff(uint64_t t, uint64_t base)
+{
+    if (t == 0u || t < base) return tapid::wo::kNone32;
+    const uint64_t d = t - base;
+    return d >= (uint64_t)tapid::wo::kNone32 ? tapid::wo::kNone32 - 1u : (uint32_t)d;
+}
+
+__device__ __forceinline__ uint16_t WoSat16(uint32_t v)
+{
+    return v > 0xFFFFu ? (uint16_t)0xFFFFu : (uint16_t)v;
+}
+#endif
 
 extern __constant__ DeviceConfig d_config;
 
@@ -229,6 +248,21 @@ __device__ void PersistentCore(uint32_t worker_id)
     __shared__ uint64_t s_body_end_ns;
     uint32_t profile_idle_poll = 0u;
 #endif
+#ifdef TAPID_WO_MARKS
+    // Thread-0 staging for one JobRec. Shared, not registers, so nothing new is
+    // live across WorkerDispatch.
+    __shared__ uint64_t s_wo_t_acq, s_wo_t_start, s_wo_t_end, s_wo_t_retire;
+    __shared__ uint64_t s_wo_t_pub, s_wo_iter_end;
+    __shared__ uint32_t s_wo_c_acq, s_wo_c_start, s_wo_c_end, s_wo_c_retire;
+    __shared__ uint32_t s_wo_idx, s_wo_empty, s_wo_over, s_wo_pub_lo, s_wo_pub_n;
+    __shared__ uint32_t s_wo_sb;
+    if (t.linear_id == 0) {
+        s_wo_idx = g_wo_marks.job_count[worker_id % tapid::wo::kWorkers];
+        s_wo_empty = 0u;
+        s_wo_over = 0u;
+        s_wo_iter_end = WoNow();
+    }
+#endif
 
     uint32_t sb_rotation = d_config.sb_size == 0u
                                ? 0u : worker_id % (uint32_t)d_config.sb_size;
@@ -250,6 +284,9 @@ __device__ void PersistentCore(uint32_t worker_id)
 #endif
             const uint32_t n_sb = (uint32_t)d_config.sb_size;
             const uint32_t scan_start = sb_rotation;
+#ifdef TAPID_WO_MARKS
+            tapid::graph::WoGraphInfo wo_acq{0u, 0u, 0u, 0u};
+#endif
             for (uint32_t probe = 0u; probe < n_sb && !s_dequeued; probe++) {
                 const uint32_t sb_idx = (scan_start + probe) % n_sb;
                 ScoreBoard* sb = d_config.sb[sb_idx];
@@ -259,9 +296,18 @@ __device__ void PersistentCore(uint32_t worker_id)
                 }
                 if (sb->dynamic_graph == nullptr ||
                     !tapid::graph::AcquireDynamicJob(
-                        *sb->dynamic_graph, worker_id, &s_dynamic_job)) {
+                        *sb->dynamic_graph, worker_id, &s_dynamic_job
+#ifdef TAPID_WO_MARKS
+                        , &wo_acq
+#endif
+                        )) {
                     continue;
                 }
+#ifdef TAPID_WO_MARKS
+                s_wo_t_acq = WoNow();
+                s_wo_c_acq = (uint32_t)clock64();
+                s_wo_sb = sb_idx;
+#endif
                 if (d_config.node_rt == nullptr ||
                     sb_idx >= (uint32_t)d_config.sb_size ||
                     s_dynamic_job.group_idx >= d_config.node_rt[sb_idx].n_stages) {
@@ -292,6 +338,12 @@ __device__ void PersistentCore(uint32_t worker_id)
                 sb_rotation = n_sb == 0u ? 0u : (sb_idx + 1u) % n_sb;
                 s_dequeued = true;
             }
+#ifdef TAPID_WO_MARKS
+            if (!s_dequeued) {
+                if (wo_acq.overshoot != 0u) s_wo_over++;
+                else s_wo_empty++;
+            }
+#endif
 #ifdef TAPID_TEST_CORE_PROFILE
             if (!s_dequeued) {
                 // Preserve a cheap runtime-Off control while still noticing a
@@ -328,9 +380,19 @@ __device__ void PersistentCore(uint32_t worker_id)
 #ifdef TAPID_TEST_CORE_PROFILE
             s_body_start_ns = CoreWorkerOnDispatch(worker_id, s_j, s_dequeue_ns);
 #endif
+#ifdef TAPID_WO_MARKS
+            s_wo_c_start = (uint32_t)clock64();
+            s_wo_t_start = WoNow();
+#endif
         }
         bool job_done = WorkerDispatch(s_j.func_type, &s_j, t);
         const bool all_job_done = __syncthreads_and(job_done);
+#ifdef TAPID_WO_MARKS
+        if (t.linear_id == 0) {
+            s_wo_t_end = WoNow();
+            s_wo_c_end = (uint32_t)clock64();
+        }
+#endif
 #ifdef TAPID_TEST_CORE_PROFILE
         if (t.linear_id == 0) {
             s_body_end_ns = CoreWorkerOnBodyComplete(
@@ -365,9 +427,21 @@ __device__ void PersistentCore(uint32_t worker_id)
             // S6: exactly one CTA per batch gets SopComplete, and it owns the
             // ordered cleanup. Broadcast the verdict so the whole CTA can run
             // it — the 68 MiB BufferCleaner inside must stay parallel.
+#ifdef TAPID_WO_MARKS
+            tapid::graph::WoGraphInfo wo_ret{0u, 0xFFFFFFFFu, 0u, 0u};
+#endif
             s_sop_complete = s_j.sb->dynamic_graph != nullptr &&
                 tapid::graph::RetireDynamicJob(
-                    *s_j.sb->dynamic_graph, s_dynamic_job);
+                    *s_j.sb->dynamic_graph, s_dynamic_job
+#ifdef TAPID_WO_MARKS
+                    , &wo_ret
+#endif
+                    );
+#ifdef TAPID_WO_MARKS
+            s_wo_t_pub = wo_ret.pub_ns;
+            s_wo_pub_lo = wo_ret.pub_lo;
+            s_wo_pub_n = wo_ret.pub_n;
+#endif
             // Release the claim HERE, while this board is still ours. Doing it
             // after CleanupTail would write into a board the issuer may already
             // have re-claimed, and the claim's only remaining consumer is the
@@ -383,11 +457,55 @@ __device__ void PersistentCore(uint32_t worker_id)
 #ifdef TAPID_TEST_CORE_PROFILE
             CoreWorkerOnRetirement(worker_id, s_j, s_body_end_ns);
 #endif
+#ifdef TAPID_WO_MARKS
+            s_wo_c_retire = (uint32_t)clock64();
+            s_wo_t_retire = WoNow();
+#endif
         }
         __syncthreads();
         if (s_sop_complete) {
             CleanupTail(s_j.sb, t);
         }
+#ifdef TAPID_WO_MARKS
+        if (t.linear_id == 0) {
+            const uint64_t now = WoNow();
+            const uint64_t base = s_wo_t_acq;
+            tapid::wo::JobRec r;
+            r.t_acq = base;
+            r.d_start = WoOff(s_wo_t_start, base);
+            r.d_end = WoOff(s_wo_t_end, base);
+            r.d_retire = WoOff(s_wo_t_retire, base);
+            r.d_pub = WoOff(s_wo_t_pub, base);
+            r.d_cleanup_end = s_sop_complete ? WoOff(now, base) : tapid::wo::kNone32;
+            r.d_idle = base >= s_wo_iter_end
+                           ? (uint32_t)min(base - s_wo_iter_end,
+                                           (uint64_t)tapid::wo::kNone32 - 1u)
+                           : 0u;
+            r.cyc_acq_start = s_wo_c_start - s_wo_c_acq;
+            r.cyc_end_retire = s_wo_c_retire - s_wo_c_end;
+            r.sb = (uint16_t)s_wo_sb;
+            r.group = (uint16_t)s_dynamic_job.group_idx;
+            r.list = (uint16_t)s_dynamic_job.list_idx;
+            r.job = (uint16_t)s_dynamic_job.job_idx;
+            r.pub_lo = (uint16_t)s_wo_pub_lo;
+            r.pub_n = (uint16_t)s_wo_pub_n;
+            r.n_empty = WoSat16(s_wo_empty);
+            r.n_overshoot = WoSat16(s_wo_over);
+            const uint32_t w = worker_id % tapid::wo::kWorkers;
+            const uint32_t slot = s_wo_idx % tapid::wo::kJobCap;
+            const uint4* src = reinterpret_cast<const uint4*>(&r);
+            uint4* dst = reinterpret_cast<uint4*>(&g_wo_marks.job[w][slot]);
+            dst[0] = src[0];
+            dst[1] = src[1];
+            dst[2] = src[2];
+            dst[3] = src[3];
+            s_wo_idx++;
+            g_wo_marks.job_count[w] = s_wo_idx;
+            s_wo_empty = 0u;
+            s_wo_over = 0u;
+            s_wo_iter_end = now;
+        }
+#endif
         __syncthreads();
     }
     if (t.linear_id == 0) {

@@ -137,14 +137,32 @@ __host__ __device__ inline bool DeriveDynamicJob(
     return true;
 }
 
+#ifdef TAPID_WO_MARKS
+// W1 marks (measurement only): why a retire/acquire did what it did.
+struct WoGraphInfo {
+    uint32_t overshoot;   // Acquire: a ready bit was set but the list was exhausted
+    uint32_t pub_lo;      // Retire: first successor list published (UINT32_MAX none)
+    uint32_t pub_n;       // Retire: successor lists published
+    uint64_t pub_ns;      // Retire: %globaltimer after the publish loop (0 = not
+                          //   the list-completing job)
+};
+#endif
+
 __host__ __device__ inline bool AcquireDynamicJob(
-    DynamicGraphInstance& graph, uint32_t rotation, DynamicJob* out)
+    DynamicGraphInstance& graph, uint32_t rotation, DynamicJob* out
+#ifdef TAPID_WO_MARKS
+    , WoGraphInfo* wo = nullptr
+#endif
+    )
 {
     const uint32_t list_idx = DynamicFrontierPop(graph.frontier, rotation);
     if (list_idx == UINT32_MAX || list_idx >= graph.n_lists) return false;
     DynamicListState& list = graph.lists[list_idx];
     const uint32_t job = list.next_job.fetch_add(1u, cuda::memory_order_acq_rel);
     if (job >= list.jobs_expected) {
+#ifdef TAPID_WO_MARKS
+        if (wo != nullptr) wo->overshoot = 1u;
+#endif
         if (job == list.jobs_expected)
             DynamicFrontierClearList(graph.frontier, list_idx);
         return false;
@@ -153,7 +171,11 @@ __host__ __device__ inline bool AcquireDynamicJob(
 }
 
 __host__ __device__ inline bool RetireDynamicJob(
-    DynamicGraphInstance& graph, const DynamicJob& job)
+    DynamicGraphInstance& graph, const DynamicJob& job
+#ifdef TAPID_WO_MARKS
+    , WoGraphInfo* wo = nullptr
+#endif
+    )
 {
     DynamicListState& source = graph.lists[job.list_idx];
     const uint32_t previous = source.jobs_finished.fetch_add(
@@ -181,9 +203,22 @@ __host__ __device__ inline bool RetireDynamicJob(
                     successor.jobs_expected != 0u) {
                     DynamicFrontierPublish(graph.frontier,
                                            next.list_base + local);
+#ifdef TAPID_WO_MARKS
+                    if (wo != nullptr) {
+                        if (wo->pub_n == 0u) wo->pub_lo = next.list_base + local;
+                        ++wo->pub_n;
+                    }
+#endif
                 }
             }
         }
+#if defined(TAPID_WO_MARKS) && defined(__CUDA_ARCH__)
+        if (wo != nullptr) {
+            uint64_t now = 0;
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
+            wo->pub_ns = now;
+        }
+#endif
     }
     // SOP completion is a node-level verdict. The CTA that finishes a list is
     // not necessarily the one whose job is the node's last: another job of the
