@@ -570,7 +570,11 @@ def report(prefixes, out_json=None):
         if "cyc_top_inuse" in c.names:
             keep = c.inst >= 0
             g = jc["sm_ghz"] * 1e3
-            parts = [("loop top → in_use == 1 seen (status release store, sb ptr, in_use acquire load)",
+            parts = []
+            if "cyc_top_ptr0" in c.names:
+                parts.append(("loop top → first board pointer loaded (waits on the W_FETCHING_JOB "
+                              "release-store fence)", "cyc_top_ptr0"))
+            parts += [("loop top → in_use == 1 seen (status release store, sb ptr, in_use acquire load)",
                       "cyc_top_inuse"),
                      ("→ DynamicFrontierPop returned", "cyc_inuse_pop"),
                      ("→ next_job.fetch_add returned", "cyc_pop_fadd"),

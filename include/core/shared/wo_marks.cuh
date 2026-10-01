@@ -9,8 +9,8 @@
 // call site below compiles to nothing.
 //
 // Cost model (why it is cheap enough for the production build):
-//   * per job, thread 0 of the worker CTA reads %globaltimer 8x and clock64 ~9x and
-//     issues ONE 96-byte record write (6x st.v4.u32) + one plain u32 count store to
+//   * per job, thread 0 of the worker CTA reads %globaltimer 8x and clock64 ~10x and
+//     issues ONE 112-byte record write (7x st.v4.u32) + one plain u32 count store to
 //     a PER-WORKER ring. No atomics, no loads on the hot path, no new
 //     cross-worker traffic: the ring index lives in shared memory of the owning CTA.
 //   * the list-completing job additionally reads %globaltimer once after its
@@ -28,7 +28,7 @@
 
 namespace tapid::wo {
 
-inline constexpr uint32_t kVersion = 4u;
+inline constexpr uint32_t kVersion = 5u;
 inline constexpr uint32_t kWorkers = (uint32_t)N_WORKERS_PER_DEVICE;
 // Per-worker ring. K=4 T=4 capture: 20 requests x ~38.3k jobs / 120 workers
 // ~= 6.4k per worker; 16k gives 2.5x headroom for imbalance. The host snapshots
@@ -72,8 +72,11 @@ struct alignas(16) JobRec {
     uint32_t cyc_inuse_pop;  // -> DynamicFrontierPop returned a list
     uint32_t cyc_pop_fadd;   // -> next_job.fetch_add returned (job < expected)
     uint32_t cyc_fadd_acq;   // -> DeriveDynamicJob done (acquire stamp)
+    uint32_t cyc_top_ptr0;   // loop top -> first board pointer loaded (ordered after the
+                             //   W_FETCHING_JOB release store's fence, which that load waits on)
+    uint32_t _pad[3];
 };
-static_assert(sizeof(JobRec) == 96, "JobRec is 96 bytes (6 x 16-byte stores)");
+static_assert(sizeof(JobRec) == 112, "JobRec is 112 bytes (7 x 16-byte stores)");
 
 // One SOP issuance, written by JobIssuer thread 0 when in_use = 1 is published.
 struct alignas(16) IssueRec {

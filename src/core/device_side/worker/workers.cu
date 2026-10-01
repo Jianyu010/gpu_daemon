@@ -258,7 +258,7 @@ __device__ void PersistentCore(uint32_t worker_id)
     __shared__ uint32_t s_wo_sb;
     __shared__ uint64_t s_wo_t_marked, s_wo_t_listdone, s_wo_t_clear, s_wo_t_total;
     __shared__ uint32_t s_wo_c_sweep, s_wo_c_fail;
-    __shared__ uint32_t s_wo_c_top, s_wo_c_inuse, s_wo_c_pop, s_wo_c_fadd;
+    __shared__ uint32_t s_wo_c_top, s_wo_c_inuse, s_wo_c_pop, s_wo_c_fadd, s_wo_c_ptr0;
     if (t.linear_id == 0) {
         s_wo_idx = g_wo_marks.job_count[worker_id % tapid::wo::kWorkers];
         s_wo_empty = 0u;
@@ -282,6 +282,7 @@ __device__ void PersistentCore(uint32_t worker_id)
 #ifdef TAPID_WO_MARKS
             const uint32_t wo_c_top = (uint32_t)clock64();
             uint32_t wo_c_inuse = 0u;
+            uint32_t wo_c_ptr0 = 0u;
 #endif
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
             s_dequeued = false;
@@ -299,6 +300,16 @@ __device__ void PersistentCore(uint32_t worker_id)
             for (uint32_t probe = 0u; probe < n_sb && !s_dequeued; probe++) {
                 const uint32_t sb_idx = (scan_start + probe) % n_sb;
                 ScoreBoard* sb = d_config.sb[sb_idx];
+#ifdef TAPID_WO_MARKS
+                // Branch on the loaded pointer, then read the clock with a memory
+                // clobber: the stamp is ordered after this load, which itself waits
+                // for the W_FETCHING_JOB release store's fence.
+                if (probe == 0u && sb != nullptr) {
+                    uint64_t c_ = 0;
+                    asm volatile("mov.u64 %0, %%clock64;" : "=l"(c_) :: "memory");
+                    wo_c_ptr0 = (uint32_t)c_;
+                }
+#endif
                 if (sb == nullptr ||
                     sb->in_use.load(cuda::memory_order_acquire) != 1u) {
                     continue;
@@ -329,6 +340,7 @@ __device__ void PersistentCore(uint32_t worker_id)
                 s_wo_c_inuse = wo_c_inuse;
                 s_wo_c_pop = wo_acq.c_pop;
                 s_wo_c_fadd = wo_acq.c_fadd;
+                s_wo_c_ptr0 = wo_c_ptr0;
 #endif
                 if (d_config.node_rt == nullptr ||
                     sb_idx >= (uint32_t)d_config.sb_size ||
@@ -529,6 +541,10 @@ __device__ void PersistentCore(uint32_t worker_id)
             r.cyc_inuse_pop = s_wo_c_pop - s_wo_c_inuse;
             r.cyc_pop_fadd = s_wo_c_fadd - s_wo_c_pop;
             r.cyc_fadd_acq = s_wo_c_acq - s_wo_c_fadd;
+            r.cyc_top_ptr0 = s_wo_c_ptr0 != 0u ? s_wo_c_ptr0 - s_wo_c_top : 0u;
+            r._pad[0] = 0u;
+            r._pad[1] = 0u;
+            r._pad[2] = 0u;
             const uint32_t w = worker_id % tapid::wo::kWorkers;
             const uint32_t slot = s_wo_idx % tapid::wo::kJobCap;
             const uint4* src = reinterpret_cast<const uint4*>(&r);
@@ -539,6 +555,7 @@ __device__ void PersistentCore(uint32_t worker_id)
             dst[3] = src[3];
             dst[4] = src[4];
             dst[5] = src[5];
+            dst[6] = src[6];
             s_wo_idx++;
             g_wo_marks.job_count[w] = s_wo_idx;
             s_wo_empty = 0u;
