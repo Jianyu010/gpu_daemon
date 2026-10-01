@@ -145,7 +145,22 @@ struct WoGraphInfo {
     uint32_t pub_n;       // Retire: successor lists published
     uint64_t pub_ns;      // Retire: %globaltimer after the publish loop (0 = not
                           //   the list-completing job)
+    uint64_t listdone_ns; // Retire: after the list's jobs_finished fetch_add
+    uint64_t clear_ns;    // Retire: list-completing job, after ClearList
+    uint64_t total_ns;    // Retire: after jobs_finished_total fetch_add
 };
+#if defined(__CUDA_ARCH__)
+#define TAPID_WO_STAMP(field)                                              \
+    do {                                                                   \
+        if (wo != nullptr) {                                               \
+            uint64_t now_ = 0;                                             \
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now_));       \
+            wo->field = now_;                                              \
+        }                                                                  \
+    } while (0)
+#else
+#define TAPID_WO_STAMP(field) do { } while (0)
+#endif
 #endif
 
 __host__ __device__ inline bool AcquireDynamicJob(
@@ -180,10 +195,16 @@ __host__ __device__ inline bool RetireDynamicJob(
     DynamicListState& source = graph.lists[job.list_idx];
     const uint32_t previous = source.jobs_finished.fetch_add(
         1u, cuda::memory_order_release);
+#ifdef TAPID_WO_MARKS
+    TAPID_WO_STAMP(listdone_ns);
+#endif
     const uint32_t next_idx = job.group_idx + 1u;
     // List completion transition: exactly one CTA per list gets here.
     if (previous + 1u == source.jobs_expected) {
         DynamicFrontierClearList(graph.frontier, job.list_idx);
+#ifdef TAPID_WO_MARKS
+        TAPID_WO_STAMP(clear_ns);
+#endif
         const DynamicGroupState& current = graph.groups[job.group_idx];
         uint32_t src_beg = 0u, src_end = 0u;
         if (next_idx < graph.n_groups &&
@@ -212,12 +233,8 @@ __host__ __device__ inline bool RetireDynamicJob(
                 }
             }
         }
-#if defined(TAPID_WO_MARKS) && defined(__CUDA_ARCH__)
-        if (wo != nullptr) {
-            uint64_t now = 0;
-            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
-            wo->pub_ns = now;
-        }
+#ifdef TAPID_WO_MARKS
+        TAPID_WO_STAMP(pub_ns);
 #endif
     }
     // SOP completion is a node-level verdict. The CTA that finishes a list is
@@ -227,6 +244,9 @@ __host__ __device__ inline bool RetireDynamicJob(
     // the final value has also observed every list-completion write above.
     const uint32_t total = graph.jobs_finished_total.fetch_add(
         1u, cuda::memory_order_release) + 1u;
+#ifdef TAPID_WO_MARKS
+    TAPID_WO_STAMP(total_ns);
+#endif
     return total == graph.jobs_expected_total.load(cuda::memory_order_acquire);
 }
 

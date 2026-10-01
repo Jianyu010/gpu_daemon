@@ -256,6 +256,7 @@ __device__ void PersistentCore(uint32_t worker_id)
     __shared__ uint32_t s_wo_c_acq, s_wo_c_start, s_wo_c_end, s_wo_c_retire;
     __shared__ uint32_t s_wo_idx, s_wo_empty, s_wo_over, s_wo_pub_lo, s_wo_pub_n;
     __shared__ uint32_t s_wo_sb;
+    __shared__ uint64_t s_wo_t_marked, s_wo_t_listdone, s_wo_t_clear, s_wo_t_total;
     if (t.linear_id == 0) {
         s_wo_idx = g_wo_marks.job_count[worker_id % tapid::wo::kWorkers];
         s_wo_empty = 0u;
@@ -285,7 +286,7 @@ __device__ void PersistentCore(uint32_t worker_id)
             const uint32_t n_sb = (uint32_t)d_config.sb_size;
             const uint32_t scan_start = sb_rotation;
 #ifdef TAPID_WO_MARKS
-            tapid::graph::WoGraphInfo wo_acq{0u, 0u, 0u, 0u};
+            tapid::graph::WoGraphInfo wo_acq{0u, 0u, 0u, 0u, 0u, 0u, 0u};
 #endif
             for (uint32_t probe = 0u; probe < n_sb && !s_dequeued; probe++) {
                 const uint32_t sb_idx = (scan_start + probe) % n_sb;
@@ -424,11 +425,14 @@ __device__ void PersistentCore(uint32_t worker_id)
             }
             (*d_config.wsb)[worker_id].status.store(W_JOB_DONE, cuda::memory_order_release);
             MarkJobFinished(s_j);
+#ifdef TAPID_WO_MARKS
+            s_wo_t_marked = WoNow();
+#endif
             // S6: exactly one CTA per batch gets SopComplete, and it owns the
             // ordered cleanup. Broadcast the verdict so the whole CTA can run
             // it — the 68 MiB BufferCleaner inside must stay parallel.
 #ifdef TAPID_WO_MARKS
-            tapid::graph::WoGraphInfo wo_ret{0u, 0xFFFFFFFFu, 0u, 0u};
+            tapid::graph::WoGraphInfo wo_ret{0u, 0xFFFFFFFFu, 0u, 0u, 0u, 0u, 0u};
 #endif
             s_sop_complete = s_j.sb->dynamic_graph != nullptr &&
                 tapid::graph::RetireDynamicJob(
@@ -441,6 +445,9 @@ __device__ void PersistentCore(uint32_t worker_id)
             s_wo_t_pub = wo_ret.pub_ns;
             s_wo_pub_lo = wo_ret.pub_lo;
             s_wo_pub_n = wo_ret.pub_n;
+            s_wo_t_listdone = wo_ret.listdone_ns;
+            s_wo_t_clear = wo_ret.clear_ns;
+            s_wo_t_total = wo_ret.total_ns;
 #endif
             // Release the claim HERE, while this board is still ours. Doing it
             // after CleanupTail would write into a board the issuer may already
@@ -491,6 +498,12 @@ __device__ void PersistentCore(uint32_t worker_id)
             r.pub_n = (uint16_t)s_wo_pub_n;
             r.n_empty = WoSat16(s_wo_empty);
             r.n_overshoot = WoSat16(s_wo_over);
+            r.d_marked = WoOff(s_wo_t_marked, base);
+            r.d_listdone = WoOff(s_wo_t_listdone, base);
+            r.d_clear = WoOff(s_wo_t_clear, base);
+            r.d_total = WoOff(s_wo_t_total, base);
+            r._pad[0] = 0u;
+            r._pad[1] = 0u;
             const uint32_t w = worker_id % tapid::wo::kWorkers;
             const uint32_t slot = s_wo_idx % tapid::wo::kJobCap;
             const uint4* src = reinterpret_cast<const uint4*>(&r);
@@ -499,6 +512,7 @@ __device__ void PersistentCore(uint32_t worker_id)
             dst[1] = src[1];
             dst[2] = src[2];
             dst[3] = src[3];
+            dst[4] = src[4];
             s_wo_idx++;
             g_wo_marks.job_count[w] = s_wo_idx;
             s_wo_empty = 0u;

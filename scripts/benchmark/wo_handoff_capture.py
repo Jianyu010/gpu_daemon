@@ -33,10 +33,12 @@ from sb_bench import common, tapid_runner, bench, RefBook, _loadavg, _git_commit
 JOB_DTYPE = np.dtype({
     "names": ["t_acq", "d_start", "d_end", "d_retire", "d_pub", "d_cleanup_end", "d_idle",
               "cyc_acq_start", "cyc_end_retire", "sb", "group", "list", "job", "pub_lo",
-              "pub_n", "n_empty", "n_overshoot"],
-    "formats": ["<u8"] + ["<u4"] * 8 + ["<u2"] * 8,
-    "offsets": [0, 8, 12, 16, 20, 24, 28, 32, 36, 40, 42, 44, 46, 48, 50, 52, 54],
-    "itemsize": 64,
+              "pub_n", "n_empty", "n_overshoot", "d_marked", "d_listdone", "d_clear",
+              "d_total"],
+    "formats": ["<u8"] + ["<u4"] * 8 + ["<u2"] * 8 + ["<u4"] * 4,
+    "offsets": [0, 8, 12, 16, 20, 24, 28, 32, 36, 40, 42, 44, 46, 48, 50, 52, 54,
+                56, 60, 64, 68],
+    "itemsize": 80,
 })
 ISSUE_DTYPE = np.dtype({
     "names": ["t_src", "t_graph", "t_inuse", "request_id", "pc", "n_jobs", "sb", "node_kind",
@@ -166,6 +168,13 @@ def run(args):
         time.sleep(0.3)
         session.set_program(common.production_pipeline(abi, include_final_norm=True).payload(),
                             timeout_ms=args.timeout_ms)
+        kinds = {}
+        for name in ("qwen27b_gdn", "qwen27b_mlp", "qwen27b_fa", "qwen27b_final_norm"):
+            try:
+                kinds[name] = int(session.node_kind(name))
+            except Exception as exc:  # noqa: BLE001 - mapping is advisory
+                kinds[name] = f"error: {exc}"
+        meta["node_kinds"] = kinds
 
         def round_(k, phase, rep):
             ids = [rid() for _ in range(k)]

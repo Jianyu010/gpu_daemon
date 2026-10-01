@@ -9,8 +9,8 @@
 // call site below compiles to nothing.
 //
 // Cost model (why it is cheap enough for the production build):
-//   * per job, thread 0 of the worker CTA reads %globaltimer 4x and clock64 3x and
-//     issues ONE 64-byte record write (4x st.v4.u32) + one plain u32 count store to
+//   * per job, thread 0 of the worker CTA reads %globaltimer 8x and clock64 4x and
+//     issues ONE 80-byte record write (5x st.v4.u32) + one plain u32 count store to
 //     a PER-WORKER ring. No atomics, no loads on the hot path, no new
 //     cross-worker traffic: the ring index lives in shared memory of the owning CTA.
 //   * the list-completing job additionally reads %globaltimer once after its
@@ -28,7 +28,7 @@
 
 namespace tapid::wo {
 
-inline constexpr uint32_t kVersion = 1u;
+inline constexpr uint32_t kVersion = 2u;
 inline constexpr uint32_t kWorkers = (uint32_t)N_WORKERS_PER_DEVICE;
 // Per-worker ring. K=4 T=4 capture: 20 requests x ~38.3k jobs / 120 workers
 // ~= 6.4k per worker; 16k gives 2.5x headroom for imbalance. The host snapshots
@@ -58,8 +58,14 @@ struct alignas(16) JobRec {
     uint16_t pub_n;          // number of successor lists this job published
     uint16_t n_empty;        // empty sweeps (no ready list on any board) before it
     uint16_t n_overshoot;    // sweeps that found a stale ready bit (job >= expected)
+    // Retire path split (offsets from t_acq, kNone32 = n/a):
+    uint32_t d_marked;       // after MarkJobFinished (status store + n_jobs_finished)
+    uint32_t d_listdone;     // after the list's jobs_finished fetch_add
+    uint32_t d_clear;        // list-completing job: after DynamicFrontierClearList
+    uint32_t d_total;        // after jobs_finished_total fetch_add (RetireDynamicJob end)
+    uint32_t _pad[2];
 };
-static_assert(sizeof(JobRec) == 64, "JobRec is 64 bytes (4 x 16-byte stores)");
+static_assert(sizeof(JobRec) == 80, "JobRec is 80 bytes (5 x 16-byte stores)");
 
 // One SOP issuance, written by JobIssuer thread 0 when in_use = 1 is published.
 struct alignas(16) IssueRec {
