@@ -8,6 +8,7 @@
 #include "core/shared/auxiliary.cuh"        // TapidGlobalClockNs (issue #122 probe)
 #include "core/device_side/daemon/graph_orchestration.cuh"  // graph instance publication
 #include "core/shared/wo_marks.cuh"   // W1 handoff marks (TAPID_WO_MARKS only)
+#include "core/shared/sb_live_mask.cuh"  // live-ScoreBoard bitmask (TAPID_SB_LIVE_MASK only)
 
 extern __constant__ DeviceConfig d_config;
 
@@ -1369,6 +1370,15 @@ __device__ uint32_t ScoreBoardIndexOf(const ScoreBoard* sb)
     return 0xFFFFFFFFu;
 }
 
+#ifdef TAPID_SB_LIVE_MASK
+__device__ uint32_t g_sb_live_mask = 0u;
+#define SB_LIVE_SET(sb) SbLiveSet(ScoreBoardIndexOf(sb))
+#define SB_LIVE_CLEAR(sb) SbLiveClear(ScoreBoardIndexOf(sb))
+#else
+#define SB_LIVE_SET(sb) ((void)0)
+#define SB_LIVE_CLEAR(sb) ((void)0)
+#endif
+
 // ---- S2: static slab binding from the load-time interval colouring ---------
 //
 // The colours are load-time constants; what rotates per node is which physical
@@ -2044,6 +2054,7 @@ __device__ void InitScoreboard(
     __syncthreads();
     if (t.linear_id == 0) {
         sb->in_use.store(2u, cuda::memory_order_release);
+        SB_LIVE_CLEAR(sb);
     }
     __threadfence();
 }
@@ -2056,6 +2067,7 @@ __device__ void Termination(
 {
     if (sb != nullptr) {
         sb->in_use.store(0, cuda::memory_order_release);
+        SB_LIVE_CLEAR(sb);
     }
     // HBM word first: it is what every device loop observes. Then the host copy,
     // which is what stops MoveOut/ActionMonitor. A release store on host-mapped
@@ -3529,6 +3541,7 @@ __device__ void JobIssuer()
         if (!b_exit && t.linear_id == 0) {
             __threadfence();
             this_sb->in_use.store(1u, cuda::memory_order_release);
+            SB_LIVE_SET(this_sb);
 #ifdef TAPID_WO_MARKS
             {
                 tapid::wo::IssueRec r{};
@@ -3638,6 +3651,7 @@ __device__ void ScoreBoardResetter(ScoreBoard* sb)
     sb->n_recv = 0u;
     ResetReservedSet(sb->reserved_set);
     sb->in_use.store(0, cuda::memory_order_release);
+    SB_LIVE_CLEAR(sb);
 }
 
 __device__ void ScoreBoardParkBound(ScoreBoard* sb)
@@ -3658,6 +3672,7 @@ __device__ void ScoreBoardParkBound(ScoreBoard* sb)
     }
     sb->n_recv = 0u;
     sb->in_use.store(1u, cuda::memory_order_release);
+    SB_LIVE_SET(sb);
 }
 
 __device__ bool ShouldZeroCompletedInput(ScoreBoard* sb)

@@ -6,6 +6,7 @@
 #include "core/device_side/daemon/graph_orchestration.cuh"
 #include "core/device_side/daemon/scheduler_daemons.cuh"  // CleanupTail
 #include "core/shared/wo_marks.cuh"   // W1 handoff marks (TAPID_WO_MARKS only)
+#include "core/shared/sb_live_mask.cuh"  // live-ScoreBoard bitmask (TAPID_SB_LIVE_MASK only)
 
 #ifdef TAPID_WO_MARKS
 // W1 marks storage (measurement only). Read back by the pyshim through
@@ -267,6 +268,9 @@ __device__ void PersistentCore(uint32_t worker_id)
     }
 #endif
 
+#ifdef TAPID_SB_LIVE_MASK
+    uint32_t sb_sweep_count = 0u;
+#endif
     uint32_t sb_rotation = d_config.sb_size == 0u
                                ? 0u : worker_id % (uint32_t)d_config.sb_size;
 
@@ -292,6 +296,12 @@ __device__ void PersistentCore(uint32_t worker_id)
 #endif
             const uint32_t n_sb = (uint32_t)d_config.sb_size;
             const uint32_t scan_start = sb_rotation;
+#ifdef TAPID_SB_LIVE_MASK
+            // Probe only boards whose live bit is set; every 64th sweep is a
+            // full scan (see core/shared/sb_live_mask.cuh).
+            const bool sb_full_scan = (sb_sweep_count++ & 63u) == 0u;
+            const uint32_t sb_live = sb_full_scan ? 0xFFFFFFFFu : SbLiveLoad();
+#endif
 #ifdef TAPID_WO_MARKS
             tapid::graph::WoGraphInfo wo_acq{0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
             const uint32_t wo_c_sweep0 = (uint32_t)clock64();
@@ -309,6 +319,9 @@ __device__ void PersistentCore(uint32_t worker_id)
                     asm volatile("mov.u64 %0, %%clock64;" : "=l"(c_) :: "memory");
                     wo_c_ptr0 = (uint32_t)c_;
                 }
+#endif
+#ifdef TAPID_SB_LIVE_MASK
+                if (((sb_live >> (sb_idx & 31u)) & 1u) == 0u) continue;
 #endif
                 if (sb == nullptr ||
                     sb->in_use.load(cuda::memory_order_acquire) != 1u) {
