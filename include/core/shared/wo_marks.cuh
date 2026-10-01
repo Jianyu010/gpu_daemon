@@ -9,8 +9,8 @@
 // call site below compiles to nothing.
 //
 // Cost model (why it is cheap enough for the production build):
-//   * per job, thread 0 of the worker CTA reads %globaltimer 8x and clock64 4x and
-//     issues ONE 80-byte record write (5x st.v4.u32) + one plain u32 count store to
+//   * per job, thread 0 of the worker CTA reads %globaltimer 8x and clock64 ~9x and
+//     issues ONE 96-byte record write (6x st.v4.u32) + one plain u32 count store to
 //     a PER-WORKER ring. No atomics, no loads on the hot path, no new
 //     cross-worker traffic: the ring index lives in shared memory of the owning CTA.
 //   * the list-completing job additionally reads %globaltimer once after its
@@ -28,7 +28,7 @@
 
 namespace tapid::wo {
 
-inline constexpr uint32_t kVersion = 3u;
+inline constexpr uint32_t kVersion = 4u;
 inline constexpr uint32_t kWorkers = (uint32_t)N_WORKERS_PER_DEVICE;
 // Per-worker ring. K=4 T=4 capture: 20 requests x ~38.3k jobs / 120 workers
 // ~= 6.4k per worker; 16k gives 2.5x headroom for imbalance. The host snapshots
@@ -65,8 +65,15 @@ struct alignas(16) JobRec {
     uint32_t d_total;        // after jobs_finished_total fetch_add (RetireDynamicJob end)
     uint32_t cyc_sweep;      // clock64 cycles of the successful sweep (start -> acquire)
     uint32_t cyc_sweep_fail; // ... of which spent in board probes that returned no job
+    // Successful sweep split (clock64 cycles; the probe that gave the job). Each stamp
+    // sits after a branch on the loaded value, so it is ordered after that load.
+    uint32_t cyc_top_inuse;  // loop top -> in_use observed == 1 (W_FETCHING_JOB
+                             //   release store + sb pointer load + in_use acquire load)
+    uint32_t cyc_inuse_pop;  // -> DynamicFrontierPop returned a list
+    uint32_t cyc_pop_fadd;   // -> next_job.fetch_add returned (job < expected)
+    uint32_t cyc_fadd_acq;   // -> DeriveDynamicJob done (acquire stamp)
 };
-static_assert(sizeof(JobRec) == 80, "JobRec is 80 bytes (5 x 16-byte stores)");
+static_assert(sizeof(JobRec) == 96, "JobRec is 96 bytes (6 x 16-byte stores)");
 
 // One SOP issuance, written by JobIssuer thread 0 when in_use = 1 is published.
 struct alignas(16) IssueRec {

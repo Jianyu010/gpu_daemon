@@ -34,11 +34,12 @@ JOB_DTYPE = np.dtype({
     "names": ["t_acq", "d_start", "d_end", "d_retire", "d_pub", "d_cleanup_end", "d_idle",
               "cyc_acq_start", "cyc_end_retire", "sb", "group", "list", "job", "pub_lo",
               "pub_n", "n_empty", "n_overshoot", "d_marked", "d_listdone", "d_clear",
-              "d_total", "cyc_sweep", "cyc_sweep_fail"],
-    "formats": ["<u8"] + ["<u4"] * 8 + ["<u2"] * 8 + ["<u4"] * 6,
+              "d_total", "cyc_sweep", "cyc_sweep_fail", "cyc_top_inuse", "cyc_inuse_pop",
+              "cyc_pop_fadd", "cyc_fadd_acq"],
+    "formats": ["<u8"] + ["<u4"] * 8 + ["<u2"] * 8 + ["<u4"] * 10,
     "offsets": [0, 8, 12, 16, 20, 24, 28, 32, 36, 40, 42, 44, 46, 48, 50, 52, 54,
-                56, 60, 64, 68, 72, 76],
-    "itemsize": 80,
+                56, 60, 64, 68, 72, 76, 80, 84, 88, 92],
+    "itemsize": 96,
 })
 ISSUE_DTYPE = np.dtype({
     "names": ["t_src", "t_graph", "t_inuse", "request_id", "pc", "n_jobs", "sb", "node_kind",

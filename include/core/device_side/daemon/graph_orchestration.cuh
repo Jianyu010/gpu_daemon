@@ -148,6 +148,8 @@ struct WoGraphInfo {
     uint64_t listdone_ns; // Retire: after the list's jobs_finished fetch_add
     uint64_t clear_ns;    // Retire: list-completing job, after ClearList
     uint64_t total_ns;    // Retire: after jobs_finished_total fetch_add
+    uint32_t c_pop;       // Acquire: clock64 after Pop returned a list
+    uint32_t c_fadd;      // Acquire: clock64 after next_job.fetch_add (job < expected)
 };
 #if defined(__CUDA_ARCH__)
 #define TAPID_WO_STAMP(field)                                              \
@@ -172,6 +174,9 @@ __host__ __device__ inline bool AcquireDynamicJob(
 {
     const uint32_t list_idx = DynamicFrontierPop(graph.frontier, rotation);
     if (list_idx == UINT32_MAX || list_idx >= graph.n_lists) return false;
+#if defined(TAPID_WO_MARKS) && defined(__CUDA_ARCH__)
+    if (wo != nullptr) wo->c_pop = (uint32_t)clock64();
+#endif
     DynamicListState& list = graph.lists[list_idx];
     const uint32_t job = list.next_job.fetch_add(1u, cuda::memory_order_acq_rel);
     if (job >= list.jobs_expected) {
@@ -182,6 +187,9 @@ __host__ __device__ inline bool AcquireDynamicJob(
             DynamicFrontierClearList(graph.frontier, list_idx);
         return false;
     }
+#if defined(TAPID_WO_MARKS) && defined(__CUDA_ARCH__)
+    if (wo != nullptr) wo->c_fadd = (uint32_t)clock64();
+#endif
     return DeriveDynamicJob(graph, list.group_id, list_idx, job, out);
 }
 

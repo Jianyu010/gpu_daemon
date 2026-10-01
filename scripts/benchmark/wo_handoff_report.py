@@ -87,6 +87,8 @@ class Capture:
         self.n_empty = J["n_empty"].astype(np.int64)
         self.n_over = J["n_overshoot"].astype(np.int64)
         names = J.dtype.names
+        self.names = names
+        self.raw = J
         self.cyc_sweep = J["cyc_sweep"].astype(np.int64) if "cyc_sweep" in names else None
         self.cyc_sweep_fail = (J["cyc_sweep_fail"].astype(np.int64)
                                if "cyc_sweep_fail" in names else None)
@@ -565,6 +567,20 @@ def report(prefixes, out_json=None):
                       f"| mean | {np.mean(sw):.2f} | {np.mean(sf):.2f} | {np.mean(ok):.2f} |",
                       f"| share of jobs with a failed board probe in the successful sweep | "
                       f"{100*np.mean(sf > 0.05):.1f}% | | |", ""]
+        if "cyc_top_inuse" in c.names:
+            keep = c.inst >= 0
+            g = jc["sm_ghz"] * 1e3
+            parts = [("loop top → in_use == 1 seen (status release store, sb ptr, in_use acquire load)",
+                      "cyc_top_inuse"),
+                     ("→ DynamicFrontierPop returned", "cyc_inuse_pop"),
+                     ("→ next_job.fetch_add returned", "cyc_pop_fadd"),
+                     ("→ DeriveDynamicJob done (acquire stamp)", "cyc_fadd_acq")]
+            lines += ["Successful sweep, probe that gave the job (clock64, µs):", "",
+                      "| segment | median | p90 | mean |", "|---|---:|---:|---:|"]
+            for lab, f in parts:
+                a = c.raw[f][keep].astype(np.int64) / g
+                lines.append(f"| {lab} | {med(a):.2f} | {q(a,90):.2f} | {np.mean(a):.2f} |")
+            lines.append("")
         iv = c.idle_vs_available()
         lines += ["#### Worker idle vs available work", "",
                   f"Idle worker time (sum over workers of prev-iteration-end → acquire) "

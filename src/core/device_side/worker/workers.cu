@@ -258,6 +258,7 @@ __device__ void PersistentCore(uint32_t worker_id)
     __shared__ uint32_t s_wo_sb;
     __shared__ uint64_t s_wo_t_marked, s_wo_t_listdone, s_wo_t_clear, s_wo_t_total;
     __shared__ uint32_t s_wo_c_sweep, s_wo_c_fail;
+    __shared__ uint32_t s_wo_c_top, s_wo_c_inuse, s_wo_c_pop, s_wo_c_fadd;
     if (t.linear_id == 0) {
         s_wo_idx = g_wo_marks.job_count[worker_id % tapid::wo::kWorkers];
         s_wo_empty = 0u;
@@ -278,6 +279,10 @@ __device__ void PersistentCore(uint32_t worker_id)
     // delays the worker's reaction to a newly unlocked list.
     while (ShouldRun()) {
         if (t.linear_id == 0) {
+#ifdef TAPID_WO_MARKS
+            const uint32_t wo_c_top = (uint32_t)clock64();
+            uint32_t wo_c_inuse = 0u;
+#endif
             (*d_config.wsb)[worker_id].status.store(W_FETCHING_JOB, cuda::memory_order_release);
             s_dequeued = false;
             s_sop_complete = false;
@@ -287,7 +292,7 @@ __device__ void PersistentCore(uint32_t worker_id)
             const uint32_t n_sb = (uint32_t)d_config.sb_size;
             const uint32_t scan_start = sb_rotation;
 #ifdef TAPID_WO_MARKS
-            tapid::graph::WoGraphInfo wo_acq{0u, 0u, 0u, 0u, 0u, 0u, 0u};
+            tapid::graph::WoGraphInfo wo_acq{0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
             const uint32_t wo_c_sweep0 = (uint32_t)clock64();
             uint32_t wo_c_fail = 0u;
 #endif
@@ -300,6 +305,7 @@ __device__ void PersistentCore(uint32_t worker_id)
                 }
 #ifdef TAPID_WO_MARKS
                 const uint32_t wo_c_probe0 = (uint32_t)clock64();
+                wo_c_inuse = wo_c_probe0;
 #endif
                 if (sb->dynamic_graph == nullptr ||
                     !tapid::graph::AcquireDynamicJob(
@@ -319,6 +325,10 @@ __device__ void PersistentCore(uint32_t worker_id)
                 s_wo_sb = sb_idx;
                 s_wo_c_sweep = s_wo_c_acq - wo_c_sweep0;
                 s_wo_c_fail = wo_c_fail;
+                s_wo_c_top = wo_c_top;
+                s_wo_c_inuse = wo_c_inuse;
+                s_wo_c_pop = wo_acq.c_pop;
+                s_wo_c_fadd = wo_acq.c_fadd;
 #endif
                 if (d_config.node_rt == nullptr ||
                     sb_idx >= (uint32_t)d_config.sb_size ||
@@ -443,7 +453,7 @@ __device__ void PersistentCore(uint32_t worker_id)
             // ordered cleanup. Broadcast the verdict so the whole CTA can run
             // it — the 68 MiB BufferCleaner inside must stay parallel.
 #ifdef TAPID_WO_MARKS
-            tapid::graph::WoGraphInfo wo_ret{0u, 0xFFFFFFFFu, 0u, 0u, 0u, 0u, 0u};
+            tapid::graph::WoGraphInfo wo_ret{0u, 0xFFFFFFFFu, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
 #endif
             s_sop_complete = s_j.sb->dynamic_graph != nullptr &&
                 tapid::graph::RetireDynamicJob(
@@ -515,6 +525,10 @@ __device__ void PersistentCore(uint32_t worker_id)
             r.d_total = WoOff(s_wo_t_total, base);
             r.cyc_sweep = s_wo_c_sweep;
             r.cyc_sweep_fail = s_wo_c_fail;
+            r.cyc_top_inuse = s_wo_c_inuse - s_wo_c_top;
+            r.cyc_inuse_pop = s_wo_c_pop - s_wo_c_inuse;
+            r.cyc_pop_fadd = s_wo_c_fadd - s_wo_c_pop;
+            r.cyc_fadd_acq = s_wo_c_acq - s_wo_c_fadd;
             const uint32_t w = worker_id % tapid::wo::kWorkers;
             const uint32_t slot = s_wo_idx % tapid::wo::kJobCap;
             const uint4* src = reinterpret_cast<const uint4*>(&r);
@@ -524,6 +538,7 @@ __device__ void PersistentCore(uint32_t worker_id)
             dst[2] = src[2];
             dst[3] = src[3];
             dst[4] = src[4];
+            dst[5] = src[5];
             s_wo_idx++;
             g_wo_marks.job_count[w] = s_wo_idx;
             s_wo_empty = 0u;
