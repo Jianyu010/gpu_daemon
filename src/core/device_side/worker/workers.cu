@@ -309,19 +309,22 @@ __device__ void PersistentCore(uint32_t worker_id)
 #endif
             for (uint32_t probe = 0u; probe < n_sb && !s_dequeued; probe++) {
                 const uint32_t sb_idx = (scan_start + probe) % n_sb;
+#ifdef TAPID_SB_LIVE_MASK
+                // Skip a dead board before touching its pointer: after the
+                // mask's acquire load the pointer table is not an L1 hit.
+                if (((sb_live >> (sb_idx & 31u)) & 1u) == 0u) continue;
+#endif
                 ScoreBoard* sb = d_config.sb[sb_idx];
 #ifdef TAPID_WO_MARKS
                 // Branch on the loaded pointer, then read the clock with a memory
                 // clobber: the stamp is ordered after this load, which itself waits
-                // for the W_FETCHING_JOB release store's fence.
-                if (probe == 0u && sb != nullptr) {
+                // for the W_FETCHING_JOB release store's fence. With the live mask
+                // the first pointer loaded is the first live board's.
+                if (wo_c_ptr0 == 0u && sb != nullptr) {
                     uint64_t c_ = 0;
                     asm volatile("mov.u64 %0, %%clock64;" : "=l"(c_) :: "memory");
                     wo_c_ptr0 = (uint32_t)c_;
                 }
-#endif
-#ifdef TAPID_SB_LIVE_MASK
-                if (((sb_live >> (sb_idx & 31u)) & 1u) == 0u) continue;
 #endif
                 if (sb == nullptr ||
                     sb->in_use.load(cuda::memory_order_acquire) != 1u) {
