@@ -1,0 +1,126 @@
+=== GPU_NODE PROTOCOL (non-negotiable) ===
+gpu_node is SHARED. The ONLY permitted way to use a GPU is the queue:
+    gpu run --gpus N --wait 1d --timeout 6h --note '<job> <what>' -- <command>
+- NEVER `gpu reserve`. NEVER run any CUDA binary/script/gate/benchmark outside `gpu run`.
+- Never pick GPU ids, set CUDA_VISIBLE_DEVICES to grab GPUs, or touch other users' GPUs, processes or
+  reservations. Kill only your own processes, by PID (pkill -f can kill your own ssh).
+- Smallest N that works (these jobs need --gpus 1). `--timeout` whole units (`45m`, `3h`). Builds need no GPU
+  and must not be queued.
+- Box is busy: queue waits can be hours; do CPU work meanwhile; never bypass the queue.
+- nvcc: `export PATH=/usr/local/cuda/bin:$PATH`; build `make ARCH=sm_89 -j32 <target>`.
+- One TAPID python Session per process; fresh process per config.
+- A clear hang of your own run: copy the log, kill by PID, record it, move on.
+- For long chains, run a script on gpu_node with `setsid nohup` so an ssh drop cannot kill it.
+- Record loadavg per run.
+- To CANCEL a queued/running `gpu run`: kill the script's own process tree, NOT just the `gpu run` wrapper
+  (that orphans the script onto an UNRESERVED GPU; then kill the orphan by PID and `gpu release -G <id>`).
+=== END PROTOCOL ===
+
+CONTEXT. Repo = TAPID (persistent CUDA megakernel runtime) running Qwen3.6-27B on one L20X (cc 9.0, 132 SMs;
+repo builds ARCH=sm_89). Laptop worktree = your cwd (a git worktree of git@github.com:Jianyu010/gpu_daemon.git).
+gpu_node (`ssh gpu_node`): repo clone /data/ljy/software/gpu_daemon; create YOUR OWN gpu_node worktree with
+`git -C /data/ljy/software/gpu_daemon fetch origin && git -C /data/ljy/software/gpu_daemon worktree add --detach /data/ljy/worktrees/<JOB> origin/<YOUR BRANCH>`
+and re-sync it with `git fetch && git checkout --detach origin/<YOUR BRANCH>` after each push. Build separate
+configs with `BUILD_DIR=build-<name> NVCC="nvcc <flags>"` (e.g. `make ARCH=sm_89 -j32 BUILD_DIR=build-c128
+NVCC="nvcc --maxrregcount=128 -Xptxas -v" tapid-pyshim op-body-bench`). Python for sb_bench: system python3 with
+`PYTHONPATH=<worktree>:<worktree>/python`. Checkpoint /data/models/Qwen3.6-27B.
+
+READ FIRST (in your worktree): docs/results/2026-10-01-worker-overhead.md (THIS line: Q1, prior art, existing per-job
+overhead numbers, plan W1–W3 — you do W1), docs/results/2026-09-29-worker-size.md (context), docs/results/2026-09-29-small-batch-single-card.md (thin/staged body history), 
+models/workerop/common/thin_gemm.cuh, scripts/benchmark/{op_body_bench.cu,sb_bench.py,sb_summary.py,reg_usage.py}.
+Existing gpu_node evidence you may reuse as references (READ-ONLY, never write there): /data/ljy/ws/,
+/data/ljy/sb/base/ref (sb_bench reference outputs), prebuilt libs
+/data/ljy/worktrees/ws-base/build-c255/libtapid_py.so (dev, production) and build-c128 (dev, --maxrregcount=128),
+each dir also has op_body_bench. W2 builds (READ-ONLY): /data/ljy/worktrees/ws-w2/build-lb2w120 (120 workers,
+`--maxrregcount=128 -DTAPID_OMNI_MIN_BLOCKS_PER_SM=2`) and build-lb2w240g (+ `-DTAPID_WORKERS_PER_DEVICE=240
+-DTAPID_LIST_GROUP_CAP=120`); W2 E2E evidence /data/ljy/ws/w2b/. Build flags that exist on your base branch:
+TAPID_WORKERS_PER_DEVICE, TAPID_OMNI_MIN_BLOCKS_PER_SM, TAPID_LIST_GROUP_CAP (include/core/shared/{capacity,config}.cuh).
+Under -rdc a 2-CTA/SM build MUST also pass --maxrregcount=128 (nvlink rejects launch bounds alone).
+
+TOOLS YOU ALREADY HAVE (examples):
+  op_body_bench:  <build>/op_body_bench --ops gate_up,down_accum --shapes 1x256,4x256 --ctas 120 --rounds 3 --label X
+  sb_bench:       python3 scripts/benchmark/sb_bench.py --lib <build>/libtapid_py.so --ref-dir /data/ljy/sb/base/ref \
+                    --k1-tokens 1 4 16 64 --k1-repeats 5 --k4-tokens 4 --k4-repeats 5 --output O.json --tag T
+                  (asserts bit-identity of every output vs the reference; all_bit_identical must be true)
+  sb_summary:     python3 scripts/benchmark/sb_summary.py --dir <dir with ARM-N.json> --ref <arm>
+  reg_usage:      python3 scripts/benchmark/reg_usage.py --lib a=<lib> --lib b=<lib> --ptxas a=<ptxas -v build log> ...
+A/B protocol: all arms in ONE `gpu run` reservation, interleaved (A,B,A,B... fresh process each), never compare
+numbers across reservations.
+
+RULES.
+- AUTONOMY: every response you produce must contain a tool call until you print the end marker given below.
+  Never stop to ask; decide, record the decision, continue.
+- After EVERY step: git commit, add a row to your results doc's "进度记录" table (date | step | commit | evidence
+  path), git push. Push only your own branch; never push to vllm_qwen3-6-27B_dev, main or claude/worker-size.
+- Never claim a pass/number without showing the command and the output tail (paste into the doc).
+- Correctness is non-negotiable: every sb_bench output bit-identical to /data/ljy/sb/base/ref (all_bit_identical
+  true, max_rel_rms_relative_delta 0.0). A change that alters any output is a FAILED arm, reported as such.
+- Each hypothesis gets a written verdict (VERIFIED / REFUTED / INCONCLUSIVE + numbers + log path) before the next.
+  Do not chain "this looks like the cause" probes.
+- You cannot use `gh`. Do not open PRs. The coordinator reads your branch + doc.
+- Stay inside your isolation block.
+
+DOCUMENTATION (the owner is travelling; your doc is the only record, make it self-sufficient):
+- Your results doc starts with a "## Summary" section kept current: status (RUNNING/DONE/BLOCKED), each
+  hypothesis with verdict + the one key number, branch + final commit, evidence dir.
+- Every table cites its evidence file path; every run records gpu_node GPU id, time window, loadavg.
+- Evidence dir must contain README.md listing each file/script and what it is.
+- Copy the exact scripts you ran (run_*.sh) into the evidence dir AND commit them under scripts/benchmark/ if reusable.
+- If you are blocked (build error you cannot fix, queue > 12 h, budget), write the state + what remains into the
+  Summary as BLOCKED, commit, push, then print the end marker.
+
+JOB wo-handoff — W1: decompose the worker-side overhead around the computation (stage handoff, job grab,
+retirement, SOP start), measurement only.
+
+ISOLATION. You own: laptop worktree ~/wt/wo-handoff (your cwd), branch claude/wo-handoff (from
+origin/claude/worker-overhead), gpu_node worktree /data/ljy/worktrees/wo-handoff, evidence dir /data/ljy/wo-handoff/,
+results doc docs/results/2026-10-01-wo-handoff.md. Do NOT touch other worktrees/branches/evidence dirs (/data/ljy/ws*,
+/data/ljy/sb*, /data/ljy/wo/ are read-only), the laptop main checkout, or jobs named ep188-*, codex-*, mc-*.
+NO behaviour change: everything you add is measurement-only behind a NEW macro TAPID_WO_MARKS (default undefined).
+Do NOT hang it on TAPID_TEST_PIPELINE_TRACE: the "production" pyshim (libtapid_py.so) already defines that flag
+(Makefile SETFLAGS_pyshim), so anything under it is always on.
+
+QUESTION (from the owner). Workers spend a large part of every request not computing. Known (profile build, see the
+worker-overhead doc): per job ≈ 2.2 µs dequeue→body start + ≈ 4.9 µs retirement, 35 841 jobs per K=1 T=1 request;
+intra-SOP stage handoff ≈ 20–25 µs; SOP boundary ≈ 190 µs (sb-issuer-marks). We need to know, per handoff, WHERE the
+time goes before choosing any design. Code to read first: src/core/device_side/worker/workers.cu `PersistentCore`
+(~216–397: scoreboard sweep, AcquireDynamicJob at ~261, prototype Job copy ~277, active_workers + __threadfence
+~326, WorkerDispatch, MarkJobFinished ~364, RetireDynamicJob, fence ~376, heartbeat ~378, CleanupTail),
+include/core/device_side/daemon/graph_orchestration.cuh (DynamicFrontierPop/Publish/ClearList, AcquireDynamicJob
+140, RetireDynamicJob 155), the JobIssuer publish path (src/core/device_side/daemon/scheduler_daemons.cu,
+InitDynamicBatch / graph publish; the IssuerMark ids in git show origin/claude/sb-issuer-marks:docs/results/2026-09-29-sb-issuer-marks.md).
+
+WHAT TO RECORD (globaltimer ns, per request, into a preallocated device buffer read back by the host; keep the hot
+path to a few plain stores — e.g. per (scoreboard, stage, list) slots written with atomicMin/atomicMax only where
+an order statistic is needed, plus a per-job record ring if affordable; you decide, justify the cost):
+ per stage s of each SOP instance (and per list where a stage has several lists):
+  a. first and last body START, first and last body END (straggler spread = last END − median END);
+  b. time the list-completing job finished RetireDynamicJob's successor publish (the successor ready bit set);
+  c. time of the first successful next_job fetch_add on each successor list (job index 0) and of the last one;
+  d. per job: acquire time (after the successful fetch_add), body start, body end, retire end — so per-job
+     acquire→body-start and body-end→retire-end are known in the PRODUCTION build (not the profile build);
+  e. per SOP: issuer graph-publish time (InitDynamicBatch done / stage-0 lists ready) → first stage-0 acquire;
+     last job retire → CleanupTail start/end → next SOP publish.
+ per worker: number of scoreboard sweeps / DynamicFrontierPop calls that found nothing between two jobs, and the time
+  spent in them (idle discovery), so "worker idle because no work exists" vs "work exists but not yet seen" can be
+  separated (work exists = a ready bit is set at the time; compare against (b)).
+DERIVED per handoff s→s+1 (report medians/p90 per SOP kind and stage index, and totals per request):
+  straggler tail (last END(s) − median END(s)), publish lag (b − last END(s)), discovery (c_first − b),
+  dispatch (first body start(s+1) − c_first), ramp (last body start(s+1) − first body start(s+1)), and
+  per-job fixed costs (acquire→start, end→retire). Sum them and show they reconstruct the handoff (≥ 90%).
+
+RUNS (one `gpu run --gpus 1`, fresh process per config, interleaved where A/B):
+ 1. Overhead check: production pyshim WITHOUT marks vs WITH marks, sb_bench `--k1-tokens 1 4 --k1-repeats 5
+    --k4-tokens 4 --k4-repeats 5`, ×3 interleaved. Marks must cost < 2% at T=1, else reduce them and re-check.
+    All outputs bit-identical to /data/ljy/sb/base/ref.
+ 2. Capture with marks: K=1 T=1, K=1 T=4, and K=4 T=4 (four requests in flight — the owner cares whether idle workers
+    could have taken another request's job: for K=4 also report, per handoff, whether another request had ready jobs
+    while workers were idle). ≥ 5 requests captured per config after warm-up. Use scripts/benchmark/sb_bench.py's
+    session setup or a small driver of your own under scripts/benchmark/ (one TAPID Session per process).
+ 3. Write the analysis script (scripts/benchmark/wo_handoff_report.py) that turns the raw buffer into the tables above.
+
+DELIVERABLE: results doc with the decomposition tables (T=1, T=4, K=4), the marks-overhead table, a plain-language
+answer "of the X µs per handoff, Y is waiting for stragglers, Z is publish, W is discovery, V is dispatch/ramp; per
+job fixed cost is …", and NO design proposal (the owner will discuss designs after reading). Mark every number
+VERIFIED (measured) or ESTIMATED. Summary kept current, 进度记录 per step, push.
+Then print exactly: WO_HANDOFF_END
