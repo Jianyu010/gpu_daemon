@@ -910,3 +910,61 @@ Neither one-card attempt supplies a layer-34 actual carrier; both are excluded
 from acceptance. The completed four-card capture is the authoritative route
 observation. Upstream drift remains under investigation; the full48/1024
 accuracy gate is still failed.
+
+
+## Audited midpoint suffix replay: layers 23/27 to router 34
+
+The accepted baseline library was used in one queued four-card EP4 session,
+with two repeats of each actual-input and exact-HF-input arm. The job exited 0.
+Both actual-input arms reproduced the saved full-prefix layer34 carrier and
+expert IDs bitwise. All four arms repeated bitwise. The primary independently
+inspected the raw 34-tensor capture, hashes, encoded device IDs and report.
+CPU-recomputed top-8 matched captured device IDs on all 1024 rows in every arm.
+Exact HF23/HF27 feeds were checked against saved layer22/layer26 residuals.
+The respective suffix programs contained 35/23 steps across three sections.
+
+| Incoming residual | Layer34 expert-set mismatch rows | Mixer h1 relRMS vs HF | Row147 gap (21−249) | Row890 gap (231−205) |
+| --- | --- | --- | --- | --- |
+| Actual23 or actual27 | 147, 890 | 7.95438e-6 | −1.563889e-6 | −7.384649e-6 |
+| Exact HF23 | 890 | 3.86053e-6 | +5.362722e-7 | −4.941904e-6 |
+| Exact HF27 | None | 2.86754e-6 | +1.658609e-7 | +8.003411e-6 |
+
+Gaps are **CPU FP64 recomputations from device-captured normalized carriers
+and exact BF16 checkpoint weights**, not device-captured logits. Row147's
+HF27 recomputed gap rounds to zero in FP32; the captured device IDs still
+select expert21 and match HF. The small margin remains relevant.
+
+Together with the prior HF3/HF31 interventions, these results narrow the
+accumulation windows: HF3 still flips both rows, HF23 repairs row147 only,
+and HF27/HF31 repair both. Under these controlled suffix interventions,
+layers3–22 can generate sufficient drift for row147, and layers23–26 can
+generate sufficient drift for row890. This does not isolate a unique faulty
+operation or quantify additive contributions; propagation and routing are
+nonlinear. It also does not demonstrate full48 final-output acceptance.
+
+**Production status remains unchanged:** full48 EP4/AFD1A3F is byte-identical
+and passes golden at 4/32/64; 1024 fails (relRMS 0.0207023, 426,953 element
+mismatches). The block128 experiment was rejected after its full48/1024
+result worsened to 0.0208773/427,803. No production accuracy fix is established,
+and PR #193 remains draft. No new GPU tests were run for this documentation
+update; existing completed evidence was inspected and archived.
+
+Artifacts:
+
+- Script: `tests/st/real_weights/qwen35_122b_suffix_splice_23_27_34.py`.
+- Report: `suffix-splice-23-27-34.json`.
+- GPU log: `suffix-splice-23-27-34.log`; exit 0.
+- CPU preflight: `suffix-splice-23-27-34-cpu-preflight.log`.
+- Raw capture (retained on gpu_node):
+  `/data/ljy/issue188/primary-0927/suffix-splice-23-27-34/suffix-splice-23-27-34.safetensors`,
+  SHA-256 `e498a3e0cf5dbcf99bacb101dcc57cdefab0cf205a642b214fb09942ba7b204c`.
+- Accepted library SHA-256:
+  `67c53ba259bee5306d2528d41803f37ea618c1577f210650ac2bb4d2be4655eb`.
+
+SHA-256 `qwen35_122b_suffix_splice_23_27_34.py`: `cc83b0433e6461cac0f9337842e8853c805d5750287f690063183a72fed3bbbf`.
+
+SHA-256 `suffix-splice-23-27-34.json`: `151868663cfec2fa4e02d278f370021db2ea864562e10073e5fb20fa57232c07`.
+
+SHA-256 `suffix-splice-23-27-34.log`: `892c784399e3db55f7093f3cda87affe1242f0195a3de8e54902c13aedd590ec`.
+
+SHA-256 `suffix-splice-23-27-34-cpu-preflight.log`: `3d31eac6b9ca2a9caf8370cfc3e67b1ecd4875c862ef708485c09e46a839562e`.
