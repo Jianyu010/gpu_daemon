@@ -17,7 +17,7 @@
 #include "tapid/runtime_tensor.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "gdn_prefill_e2e.cuh"
-#include "core/kv_cache/kv_cache_mgr.cuh"
+#include "tapid/kv_state.cuh"
 
 namespace {
 
@@ -79,20 +79,15 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
     // operator's parity window) from paged-append regions (issue #190 review
     // 1.2: dtype is storage width, not region identity).
     const TokenId* side = ctx.token_in_[0];
-    const tapid::KvRegionDesc* reg = nullptr;
+    const tapid::KvStateView& reg = ctx.state();
     uint32_t pos0 = 0u;                       // block start absolute position
     uint32_t seq_rows = (ctx.src_row_n != 0u) ? ctx.src_row_n : n_rows;
-    if (side != nullptr) {
-        const tapid::KvRegionDesc* r =
-            tapid::KvLookup((uint32_t)side[0].seq_id, ctx.layer_idx);
-        if (r != nullptr &&
-            r->kind == (uint32_t)tapid::KvRegionKind::FixedState) {
-            reg  = r;
-            pos0 = (uint32_t)side[0].pos;
-        }
-    }
-    float* win = (reg != nullptr)
-        ? (float*)reg->base + (uint64_t)qwen27b::kGdnSsmElems : nullptr;
+    // Explicit kind guard (review 1.2: dtype is storage width, not region
+    // identity): only a fixed-state region carries the conv parity window.
+    const bool reg_ok = (side != nullptr) && reg.is_fixed_state();
+    if (reg_ok) pos0 = (uint32_t)side[0].pos;
+    float* win = reg_ok
+        ? (float*)reg.state_block() + (uint64_t)qwen27b::kGdnSsmElems : nullptr;
     // Commit only in the shapes the runner produces (see race-freedom note).
     const bool win_commit = (win != nullptr) && (seq_rows == 1u || pos0 == 0u);
 

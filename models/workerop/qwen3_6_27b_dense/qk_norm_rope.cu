@@ -26,7 +26,7 @@
 #include "tapid/runtime_tensor.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "fa_prefill_e2e.cuh"
-#include "core/kv_cache/kv_cache_mgr.cuh"
+#include "tapid/kv_state.cuh"
 
 namespace {
 
@@ -53,16 +53,16 @@ __device__ __forceinline__ void RoPEAngle(
     sin_out = __sinf(ang);
 }
 
-// Issue #190 §3.1: single-element store into an FA kv region. Region row
-// layout: K at cols [0, K_DIM), V at cols [K_DIM, 2*K_DIM); stride_elems is
-// the row pitch in elements (2*KV_DIM). Called only by the CTA that owns the
+// Issue #190 §3.1: single-element store into a paged kv row. Row layout:
+// K at cols [0, K_DIM), V at cols [K_DIM, 2*K_DIM); stride_elems is the row
+// pitch in elements (2*KV_DIM). Called only by the CTA that owns the
 // (row, col) output element — single writer per element, no RMW needed.
-// Paged KV: `kv_row` is the token's paged row base, resolved ONCE per input
-// row via tapid::KvFaTokenPtr (page lookup is per row, not per element); a
-// null row (pos past cap / unconfigured) drops the store, exactly like the
-// pre-paging bounds guard.
+// `kv_row` is the token's paged row base from the stage's state binding
+// (TileCtx::state(), resolved by core; review 1.1), one row per input row
+// (page lookup is per row, not per element); a null row (pos past cap /
+// unconfigured) drops the store, exactly like the pre-paging bounds guard.
 __device__ __forceinline__ void KvStoreElem(
-    void* kv_row, const tapid::KvRegionDesc& reg, uint32_t col, float v)
+    void* kv_row, const tapid::KvStateView& reg, uint32_t col, float v)
 {
     if (kv_row == nullptr) return;
     if (reg.dtype == DType::BF16) {
@@ -119,16 +119,12 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
         // golden/probe runs see reg == nullptr and keep the exact pre-decode
         // behavior (RoPE pos = row index, no region writes).
         const TokenId* side = ctx.token_in_[0];
-        const tapid::KvRegionDesc* reg = nullptr;
+        const tapid::KvStateView& reg = ctx.state();
         uint32_t pos_row = row;
-        void* kv_row = nullptr;   // paged FA row base for this input row
-        if (side != nullptr) {
-            reg = tapid::KvLookup((uint32_t)side[row].seq_id, ctx.layer_idx);
-            if (reg != nullptr) {
-                pos_row = (uint32_t)side[row].pos;
-                kv_row = tapid::KvFaTokenPtr(*reg, (uint32_t)side[row].seq_id,
-                                             pos_row);
-            }
+        void* kv_row = nullptr;   // paged row base for this input row
+        if (side != nullptr && reg.valid() && reg.is_paged()) {
+            pos_row = (uint32_t)side[row].pos;
+            kv_row = reg.token_row(pos_row);
         }
 
         // Pass 1: per-head RMSNorm via warp reduction
@@ -204,13 +200,13 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
                 }
                 // §3.1: commit the normed+RoPE'd K into the slot's region
                 // (cols [0, K_DIM) of the row at pos_row).
-                if (reg != nullptr) KvStoreElem(kv_row, *reg, c_off, result);
+                if (reg != nullptr) KvStoreElem(kv_row, reg, c_off, result);
             } else {
                 // v: pass through
                 result = v;
                 // §3.1: commit V into the region (cols [K_DIM, 2*K_DIM)).
                 if (reg != nullptr) {
-                    KvStoreElem(kv_row, *reg, K_DIM + (c - (K_OFF + K_DIM)),
+                    KvStoreElem(kv_row, reg, K_DIM + (c - (K_OFF + K_DIM)),
                                 result);
                 }
             }

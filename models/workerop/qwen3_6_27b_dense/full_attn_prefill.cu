@@ -22,7 +22,7 @@
 #include "tapid/runtime_tensor.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "fa_prefill_e2e.cuh"
-#include "core/kv_cache/kv_cache_mgr.cuh"
+#include "tapid/kv_state.cuh"
 
 namespace {
 
@@ -92,11 +92,9 @@ __device__ bool FullAttnPrefillMicroBody(tapid::TileCtx& ctx)
     const TokenId* dec_side = ctx.token_in_[0];
     if (tile_h == 1u && ctx.src_row_n == 1u && dec_side != nullptr &&
         HD == qwen27b::kHeadDim) {
-        const tapid::KvRegionDesc* reg = tapid::KvLookup(
-            (uint32_t)dec_side[row_beg].seq_id, ctx.layer_idx);
-        const uint32_t dec_slot = (uint32_t)dec_side[row_beg].seq_id;
+        const tapid::KvStateView& reg = ctx.state();
         const uint32_t dec_pos = (uint32_t)dec_side[row_beg].pos;
-        if (reg != nullptr && dec_pos < reg->cap) {
+        if (reg.valid() && reg.is_paged() && dec_pos < reg.cap) {
             const uint32_t pos = dec_pos;
             const uint32_t n_keys = pos + 1u;   // keys 0..P inclusive
 
@@ -110,8 +108,8 @@ __device__ bool FullAttnPrefillMicroBody(tapid::TileCtx& ctx)
                 }
             }
 
-            const bool reg_is_bf16 = (reg->dtype == DType::BF16);
-            const uint64_t stride = reg->stride_elems;
+            const bool reg_is_bf16 = (reg.dtype == DType::BF16);
+            const uint64_t stride = reg.stride_elems;
             const uint32_t k_col = kv_head * HD;                  // K [0, K_DIM)
             const uint32_t v_col = (uint32_t)(stride / 2u) + kv_head * HD;
 
@@ -124,8 +122,7 @@ __device__ bool FullAttnPrefillMicroBody(tapid::TileCtx& ctx)
                 // position (page id is L1-friendly: consecutive p share a
                 // page for KV_PAGE_SIZE positions). A null row (unmapped
                 // page) reads as 0.0 — the pos-mask arithmetic identity.
-                const char* kvrow =
-                    (const char*)tapid::KvFaTokenPtr(*reg, dec_slot, p);
+                const char* kvrow = (const char*)reg.token_row(p);
                 float score = 0.0f;
                 #pragma unroll
                 for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {

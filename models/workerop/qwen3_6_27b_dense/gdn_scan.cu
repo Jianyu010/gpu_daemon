@@ -15,7 +15,7 @@
 #include "tapid/runtime_tensor.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "gdn_prefill_e2e.cuh"
-#include "core/kv_cache/kv_cache_mgr.cuh"
+#include "tapid/kv_state.cuh"
 
 namespace {
 
@@ -72,12 +72,10 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
     // so the load/store is single-writer. reg == nullptr (no KvConfigure /
     // golden run) keeps the zero-initialized pre-decode behavior.
     const TokenId* side = ctx.token_in_[0];
-    const tapid::KvRegionDesc* reg = nullptr;
-    if (side != nullptr) {
-        const tapid::KvRegionDesc* r =
-            tapid::KvLookup((uint32_t)side[0].seq_id, ctx.layer_idx);
-        if (r != nullptr && r->dtype == DType::F32) reg = r;
-    }
+    const tapid::KvStateView& reg = ctx.state();
+    // Explicit kind guard (review 1.2: dtype is storage width, not region
+    // identity): only a fixed-state region is the recurrence block.
+    const bool reg_ok = (side != nullptr) && reg.is_fixed_state();
     for (uint32_t hv = hv_beg; hv < hv_end; hv++) {
         const uint32_t kh = hv / GQA;
 
@@ -91,9 +89,9 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
         // Thread tid owns state row: state[idx] for idx ∈ [0, DK)
         // Only threads 0..DV-1 are active (DV=128 ≤ n_thr=256)
         float state[128];  // DK=128 fixed
-        if (reg != nullptr && tid < DV) {
+        if (reg_ok && tid < DV) {
             // §3.1: reload this head's persistent state from the region.
-            const float* s_base = (const float*)reg->base;
+            const float* s_base = (const float*)reg.state_block();
             const uint64_t s_idx =
                 (uint64_t)hv * (DV * DK) + (uint64_t)tid * DK;
             for (uint32_t j = 0; j < DK; j++) state[j] = s_base[s_idx + j];
@@ -153,8 +151,8 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
 
         // §3.1: commit the evolved state back to the region (the next decode
         // step's scan reloads it; prefill's commit is the decode step-1 load).
-        if (reg != nullptr && tid < DV) {
-            float* s_base = (float*)reg->base;
+        if (reg_ok && tid < DV) {
+            float* s_base = (float*)reg.state_block();
             const uint64_t s_idx =
                 (uint64_t)hv * (DV * DK) + (uint64_t)tid * DK;
             for (uint32_t j = 0; j < DK; j++) s_base[s_idx + j] = state[j];

@@ -26,6 +26,8 @@
 #include "core/shared/auxiliary.cuh"      // ThreadLayout (block-parallel loop coordinates)
 #include "core/shared/data_substrate.cuh"
 #include "core/shared/parallel_plan.cuh"   // issue #187: installed TP plan (rank, residual owner)
+#include "core/kv_cache/kv_cache_mgr.cuh"  // 1.1 state binding: resolved here, handed to the body as a value
+#include "tapid/kv_state.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/stage_tiling.cuh"
 #include "tapid/tiling.cuh"
@@ -83,12 +85,13 @@ struct TileCtx {
     // Step 4.5: the executing device's logical id (public — a DeviceTag-style body may
     // stamp a device-distinct path tag so misroutes are never silently correct).
     uint32_t device_id;
-    // Issue #190 §3.3: cache of the source block's program layer — copied from
-    // input_blocks[0]->layer_idx (stamped by StampOutputPc for every stage>0
-    // consumer). The M==1 decode operators key their kv_cache_mgr region
-    // lookup on it, because KernelParams is a frozen 16-byte ABI with no room
-    // for a layer word. Zero-init keeps raw-ABI probe behavior unchanged.
-    uint16_t layer_idx;
+    // Issue #190 review 1.1: the stage's persistent-state binding, resolved
+    // HERE (weight-channel analog) from the source block's sequence and
+    // program layer — the body never looks a region up or reads d_config.
+    // Invalid (base == nullptr) when unconfigured / no sidecar: golden and
+    // probe runs keep their pre-decode behavior. Zero-init keeps raw-ABI
+    // probe behavior unchanged.
+    KvStateView state_;
     // Issue #190 §3.3: cache of the source block's token_row_n — the number of
     // REAL rows the producing stage submitted. The conv-window store (gdn_conv_silu)
     // uses it to elect the single CTA that refreshes the persistent window
@@ -130,6 +133,7 @@ struct TileCtx {
     // garbage with no signal at all (issue #71 T7). nullptr instead of a device assert:
     // bodies already null-check their operands, so the failure surfaces through the path
     // they have, at no cost on the hot path.
+    __device__ const KvStateView& state() const { return state_; }
     __device__ uint32_t tp_degree() const { return tp_degree_; }
     __device__ uint32_t tp_rank() const { return tp_rank_; }
     __device__ bool adds_residual() const { return adds_residual_; }
@@ -502,14 +506,40 @@ __device__ inline tapid::TileCtx BuildTileCtx(
                                 (uint8_t)(plan.tp_group & ((1u << self) - 1u))) : 0u;
         ctx.adds_residual_ = !tp || self == (uint32_t)plan.residual_owner;
     }
-    ctx.layer_idx   = (j.sb != nullptr && j.sb->n_input_blocks > 0u &&
-                       j.sb->input_blocks[0] != nullptr)
-                          ? j.sb->input_blocks[0]->layer_idx
-                          : (uint16_t)0u;   // issue #190 §3.3: decode region key
     ctx.src_row_n   = (j.sb != nullptr && j.sb->n_input_blocks > 0u &&
                        j.sb->input_blocks[0] != nullptr)
                           ? j.sb->input_blocks[0]->token_row_n
                           : 0u;         // issue #190 §3.3: real source rows
+    {
+        // Issue #190 review 1.1: resolve the state binding for this block's
+        // (sequence, layer) — the weight channel's analog. Blocks are
+        // single-sequence (the runner submits one sequence per block; the
+        // decode daemon feeds one slot per step), so the first sidecar row
+        // identifies the sequence. The layer key is the block's program
+        // layer, stamped by StampOutputPc for every stage>0 consumer.
+        ctx.state_ = KvStateView{};
+        const DataBlock* blk = (j.sb != nullptr && j.sb->n_input_blocks > 0u)
+                                   ? j.sb->input_blocks[0] : nullptr;
+        if (blk != nullptr && blk->token_id != nullptr) {
+            const KvRegionDesc* reg =
+                KvLookup((uint32_t)blk->token_id[0].seq_id, blk->layer_idx);
+            if (reg != nullptr) {
+                const KvCacheState* kst = d_config.kv_cache;
+                ctx.state_.base         = reg->base;
+                ctx.state_.kind         = reg->kind;
+                ctx.state_.cap          = reg->cap;
+                ctx.state_.stride_elems = reg->stride_elems;
+                ctx.state_.dtype        = reg->dtype;
+                if (reg->kind == (uint32_t)KvRegionKind::PagedAppend &&
+                    kst != nullptr && reg->base != nullptr) {
+                    ctx.state_.pages          = kst->slot_pages[(uint32_t)blk->token_id[0].seq_id];
+                    ctx.state_.page_size      = kst->page_size;
+                    ctx.state_.page_row       = reg->page_row;
+                    ctx.state_.n_paged_layers = kst->n_paged_layers;
+                }
+            }
+        }
+    }
     ctx.params      = params;   // issue #33: body-visible stage parameter words
     ctx.tl          = t;
     return ctx;
