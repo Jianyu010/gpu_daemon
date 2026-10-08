@@ -517,20 +517,24 @@ __device__ inline tapid::TileCtx BuildTileCtx(
         // decode daemon feeds one slot per step), so the first sidecar row
         // identifies the sequence. The layer key is the block's program
         // layer, stamped by StampOutputPc for every stage>0 consumer.
-        ctx.state_ = KvStateView{};
+        // Note: BuildTileCtx lives outside namespace tapid (the SDK wrapper
+        // half is global-namespace by design), so core kv types are named
+        // through tapid:: qualification.
+        ctx.state_ = tapid::KvStateView{};
         const DataBlock* blk = (j.sb != nullptr && j.sb->n_input_blocks > 0u)
                                    ? j.sb->input_blocks[0] : nullptr;
         if (blk != nullptr && blk->token_id != nullptr) {
-            const KvRegionDesc* reg =
-                KvLookup((uint32_t)blk->token_id[0].seq_id, blk->layer_idx);
+            const tapid::KvRegionDesc* reg =
+                tapid::KvLookup((uint32_t)blk->token_id[0].seq_id,
+                                blk->layer_idx);
             if (reg != nullptr) {
-                const KvCacheState* kst = d_config.kv_cache;
+                const tapid::KvCacheState* kst = d_config.kv_cache;
                 ctx.state_.base         = reg->base;
                 ctx.state_.kind         = reg->kind;
                 ctx.state_.cap          = reg->cap;
                 ctx.state_.stride_elems = reg->stride_elems;
                 ctx.state_.dtype        = reg->dtype;
-                if (reg->kind == (uint32_t)KvRegionKind::PagedAppend &&
+                if (reg->kind == (uint32_t)tapid::KvRegionKind::PagedAppend &&
                     kst != nullptr && reg->base != nullptr) {
                     ctx.state_.pages          = kst->slot_pages[(uint32_t)blk->token_id[0].seq_id];
                     ctx.state_.page_size      = kst->page_size;

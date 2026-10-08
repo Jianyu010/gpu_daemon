@@ -85,8 +85,7 @@ bool ResultStore::TakeLocked(uint64_t request_id, const Policy& policy, Entry& o
                 std::fprintf(stderr,
                              "[Host] VERIFY_REPLICAS: request %llu replica from device %u "
                              "differs from device %u (shape %ux%u vs %ux%u, "
-                             "first different element %zu: %.9g vs %.9g)
-",
+                             "first different element %zu: %.9g vs %.9g)\n",
                              (unsigned long long)request_id, e.device, ref.device,
                              e.rows, e.cols, ref.rows, ref.cols, first,
                              first < e.payload.size() ? e.payload[first] : 0.0f,
