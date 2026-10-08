@@ -143,6 +143,16 @@ struct KvCacheState {
 //                 remaining (decrement)
 // ---------------------------------------------------------------------------
 
+// Review 1.6-b: request_id namespace of daemon-fed BATCH decode blocks. The
+// daemon composes one [M,1] token-id block per decode step (one row per fed
+// slot) and stamps request_id = kDecodeBatchReqIdBase + step counter — a key
+// space far above any client handle, so the host drain can recognize a batch
+// block on sight, demux its terminal [M,2] per row through the sequence
+// identity table, and re-key each row's result under its slot id. Clients
+// keep fetching by the slot handle they armed; the marker itself is never a
+// ResultStore key.
+constexpr uint64_t kDecodeBatchReqIdBase = 0xD3C0DEBA7C000000ull;
+
 struct DecodeSlotState {
     cuda::atomic<uint32_t, cuda::thread_scope_device> active;     // host arms/cancels
     cuda::atomic<uint32_t, cuda::thread_scope_device> remaining;  // feed budget (host sets, daemon decrements)

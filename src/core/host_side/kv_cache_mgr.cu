@@ -643,6 +643,23 @@ uint64_t DeviceAgent::ResolveSeqId(uint64_t request_id) const
     return (seq != 0u) ? seq : request_id;
 }
 
+// Review 1.6-b: reverse of ResolveSeqId for the drain demux — a daemon-fed
+// BATCH block's rows arrive under the batch-namespace request_id, so the
+// host re-keys each row's result under the slot its sequence identity is
+// bound to. Linear scan over the (tiny) arm table; a released or foreign
+// identity resolves to nothing and the row is dropped by the caller.
+int DeviceAgent::SlotForSeqId(uint64_t seq_id) const
+{
+    if (seq_id == 0u || h_kv_cache_staging_ == nullptr ||
+        h_kv_cache_staging_->configured == 0u) {
+        return -1;
+    }
+    for (uint32_t s = 0; s < (uint32_t)tapid::MAX_DECODE_SLOTS; s++) {
+        if (kv_slot_seq_[s] == seq_id) return (int)s;
+    }
+    return -1;
+}
+
 bool DeviceAgent::KvDumpAudit(std::string& out)
 {
     if (d_kv_cache_ == nullptr || h_kv_cache_staging_ == nullptr) {

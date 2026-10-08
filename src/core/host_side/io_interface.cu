@@ -411,8 +411,54 @@ bool DeviceAgent::MoveDataToHost(void* src, DType dtype, uint64_t request_id,
     }
 
     if (result_store_) {
-        result_store_->Put(request_id, std::move(result), rows, cols,
-                           std::move(token_ids), (uint32_t)logical_id_);
+        // Review 1.6-b: a daemon-fed BATCH decode block arrives under the
+        // batch-namespace request_id and its rows belong to DIFFERENT armed
+        // slots. Demux per row through the sequence identity table and
+        // re-key each row's result under its slot id — clients keep fetching
+        // by the slot handle they armed, so batching is invisible to them.
+        // A row whose identity has no live binding (released mid-flight) is
+        // dropped with a warning: nobody is waiting for it.
+        if (request_id >= tapid::kDecodeBatchReqIdBase) {
+            if (rows > (uint32_t)tapid::MAX_DECODE_SLOTS ||
+                token_ids.size() != (size_t)rows) {
+                std::fprintf(stderr,
+                             "[gpu%d] decode batch block shape mismatch "
+                             "(rows=%u ids=%zu); results dropped\n",
+                             gpu_, rows, token_ids.size());
+            } else {
+                int row_slot[(uint32_t)tapid::MAX_DECODE_SLOTS];
+                uint32_t dropped = 0u;
+                for (uint32_t r = 0; r < rows; r++) {
+                    row_slot[r] = SlotForSeqId(token_ids[r].seq_id);
+                    if (row_slot[r] < 0) dropped++;
+                }
+                if (dropped != 0u) {
+                    std::fprintf(stderr,
+                                 "[gpu%d] decode batch: %u row(s) resolved "
+                                 "to no live slot; dropped\n", gpu_, dropped);
+                }
+                for (uint32_t s = 0; s < (uint32_t)tapid::MAX_DECODE_SLOTS; s++) {
+                    std::vector<float> s_payload;
+                    std::vector<TokenId> s_ids;
+                    for (uint32_t r = 0; r < rows; r++) {
+                        if (row_slot[r] != (int)s) continue;
+                        s_payload.insert(
+                            s_payload.end(),
+                            result.begin() + (size_t)r * cols,
+                            result.begin() + (size_t)(r + 1) * cols);
+                        s_ids.push_back(token_ids[r]);
+                    }
+                    if (s_ids.empty()) continue;
+                    result_store_->Put(s, std::move(s_payload),
+                                       (uint32_t)s_ids.size(), cols,
+                                       std::move(s_ids),
+                                       (uint32_t)logical_id_);
+                }
+            }
+        } else {
+            result_store_->Put(request_id, std::move(result), rows, cols,
+                               std::move(token_ids), (uint32_t)logical_id_);
+        }
     }
     return true;
 }

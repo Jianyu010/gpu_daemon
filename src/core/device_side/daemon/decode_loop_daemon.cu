@@ -3,12 +3,15 @@
 // (omni_entry role 6) closes the decode loop entirely on-device:
 //
 //   terminal publish (cleanup CTA)  --mailbox-->  daemon polls done_gen
-//   daemon: EOS / budget spent ? done : claim term_in block, write the
-//           sampled token id ([1,1] F32), stamp + publish B_READY
+//   daemon: per fresh slot — EOS / budget spent ? done : compose; then claim
+//           ONE term_in block, write the batch's sampled token ids ([M,1]
+//           F32, one row per fed slot — review 1.6-b), stamp + publish
+//           B_READY
 //   JobIssuer picks the block up like any host-submitted batch, the program
-//   runs (its ENTRY stage is the model's Embed SOP — review 1.3: the gather
-//   is model code, the daemon only feeds ids), the head publishes the next
-//   [1,2] — and the mailbox turns again.
+//   runs ONCE for the whole step (its ENTRY stage is the model's Embed SOP —
+//   review 1.3: the gather is model code, the daemon only feeds ids; the
+//   operators resolve each row's sequence per row — review 1.6-a), the head
+//   publishes the next [M,2] — and the mailboxes turn again.
 //
 // A decode step therefore costs zero host round trips: the only host action
 // per sequence is alloc (arm) at admission and release at completion.
@@ -117,29 +120,31 @@ __device__ void NotifyDecodeLoopTerminal(DataBlock* cleaning_output)
 }
 
 // ---------------------------------------------------------------------------
-// Feed half — push one sampled token back through the model-entry door.
-// Replicates the host DrainTokenQueue stamp exactly (io_interface.cu): claim
-// B_CLEANED→B_FILLING, write the row at physical pitch, stamp meta + entry pc,
-// TokenId sidecar {slot, pos, 1}, then publish mirror-first / authoritative
-// last. Returns false (block untouched or released) when the feed could not
-// be made — the caller retries on the next poll without consuming budget.
+// Feed half — push one decode STEP for up to MAX_DECODE_SLOTS sequences as
+// ONE [M,1] token-id block (review 1.6-b), so the program runs once per step
+// instead of once per sequence. Rows are stamped exactly like the host
+// feeder's [T,1] blocks (io_interface.cu): physical pitch token_col_cap,
+// token_col_n = 1, per-row TokenId sidecar; the operators resolve each row's
+// state per row (review 1.6-a). request_id is a batch-namespace key
+// (kDecodeBatchReqIdBase + step counter) — the CLIENT correlation key is
+// restored by the host drain, which demuxes the terminal [M,2] per row
+// through the identity table and re-keys under each row's slot id.
+// All-or-nothing: returns false (block untouched or released) when no block
+// could be claimed — the caller retries the WHOLE batch on the next poll
+// without consuming any slot's budget or feed ledger. Composed of pure row
+// inputs so 1.5 can lift it to the head-completion seam (CleanupTail) as is.
 // ---------------------------------------------------------------------------
-__device__ bool DecodeFeedSlot(uint32_t slot, uint32_t token, uint32_t pos)
+__device__ bool DecodeFeedBatch(const uint32_t* tokens, const uint32_t* poses,
+                                const uint64_t* seqs, uint32_t n,
+                                uint64_t batch_id)
 {
-    DecodeLoopCtl* ctl = d_config.decode_ctl;
-    if (ctl == nullptr || d_config.program == nullptr) return false;
+    if (d_config.program == nullptr || n == 0u) return false;
 
-    // Identity gate first (review 1.4), BEFORE any block is claimed: no live
-    // binding means the slot was released mid-poll — refuse the feed without
-    // touching the terminal-input pool.
-    const uint64_t seq = KvSlotSeqId(slot);
-    if (seq == 0u) return false;
-
-    // 1. Claim a clean terminal-input block (host-feeder handoff; see the
-    //    claim-concurrency note in the file comment). SubstrateTryClaimStatus
-    //    is the canonical claim: on POOL_TERMINAL it does the load/store
-    //    handoff with the mirror-first rule; the B_CLEANED→B_FILLING pair is
-    //    this daemon's disjoint slice of the status space.
+    // 1. Claim ONE clean terminal-input block for the whole batch (host-feeder
+    //    handoff; see the claim-concurrency note in the file comment).
+    //    SubstrateTryClaimStatus is the canonical claim: on POOL_TERMINAL it
+    //    does the load/store handoff with the mirror-first rule; the
+    //    B_CLEANED→B_FILLING pair is this daemon's disjoint slice.
     DataBlock* blk = nullptr;
     for (size_t i = 0; i < d_config.term_in_size && blk == nullptr; i++) {
         DataBlock* cand = d_config.term_in[i];
@@ -149,40 +154,44 @@ __device__ bool DecodeFeedSlot(uint32_t slot, uint32_t token, uint32_t pos)
     if (blk == nullptr) return false;   // pool momentarily dry — retry next poll
 
     // 2. Review 1.3: the daemon only feeds TOKEN IDS — the model's entry
-    //    Embed SOP gathers the vocabulary row. One F32 id at col 0 (col 0 of
-    //    the block arena; token_col_n below says the row is one wide).
+    //    Embed SOP gathers the vocabulary row. One F32 id at col 0 of each
+    //    row, stored at the block's physical pitch (rows of an [M,1] block
+    //    live r * token_col_cap apart, exactly like the host's [T,1] feeds).
     float* dst = (float*)((char*)d_config.term_in_arena +
                           blk->matrix_offset_bytes);
     if (dst == nullptr) {
         SubstrateReleaseToCleaned(blk);
         return false;
     }
-    dst[0] = (float)token;
+    const uint32_t pitch = (blk->token_col_cap != 0u) ? blk->token_col_cap : 1u;
+    for (uint32_t r = 0; r < n; r++)
+        dst[(size_t)r * pitch] = (float)tokens[r];
 
     // 3. Stamp the block meta exactly as the host feeder does.
     blk->epoch_id    = 0;
-    blk->token_row_n = 1u;
+    blk->token_row_n = n;
     blk->token_col_n = 1u;
     blk->expert_id   = 0u;
-    // request_id is the CLIENT correlation key (ResultStore key — the
-    // runner fetches by the slot handle it armed); the row's true identity
-    // is TokenId.seq_id, stamped below from the identity table (review 1.4).
-    blk->request_id  = (uint64_t)slot;
+    // request_id is the BATCH correlation key (drain-side demux marker, see
+    // above); each row's true identity is TokenId.seq_id, stamped below.
+    blk->request_id  = kDecodeBatchReqIdBase + batch_id;
     blk->dtype       = DType::F32;
     blk->pc          = d_config.program->entry_pc;
     blk->block_class = BlockClass{};
     blk->layer_idx   = 0;
 
-    // 4. TokenId sidecar: identity of the fed row — pos is the absolute
-    //    sequence position (the RoPE/mask authority for the M==1 operators).
-    //    seq_id is the slot's host-assigned 64-bit sequence identity (review
-    //    1.4), not the slot index.
+    // 4. TokenId sidecar: identity of each fed row — pos is the absolute
+    //    sequence position (the RoPE/mask authority for the M==1 operators);
+    //    seq_id is the slot's host-assigned 64-bit sequence identity
+    //    (review 1.4), not the slot index.
     if (blk->token_id != nullptr) {
-        TokenId tid{};
-        tid.seq_id   = seq;
-        tid.pos      = pos;
-        tid.seq_rows = 1u;
-        blk->token_id[0] = tid;
+        for (uint32_t r = 0; r < n; r++) {
+            TokenId tid{};
+            tid.seq_id   = seqs[r];
+            tid.pos      = poses[r];
+            tid.seq_rows = 1u;
+            blk->token_id[r] = tid;
+        }
     }
 
     // 5. Publish: mirror FIRST, authoritative LAST (#164 rule, device half).
@@ -194,8 +203,9 @@ __device__ bool DecodeFeedSlot(uint32_t slot, uint32_t token, uint32_t pos)
 
 // ---------------------------------------------------------------------------
 // The daemon CTA body (omni_entry role 6). Single-threaded: a decode step's
-// on-device work between polls is one token-id word, far below the step's own
-// kernel time; one thread keeps the state machine trivially serialized.
+// on-device work between polls is one batch compose + one [M,1] block stamp,
+// far below the step's own kernel time; one thread keeps the state machine
+// trivially serialized.
 // ---------------------------------------------------------------------------
 __device__ void DecodeLoopDaemon()
 {
@@ -220,6 +230,7 @@ __device__ void DecodeLoopDaemon()
     uint32_t arms[MAX_DECODE_SLOTS];
     uint32_t prev_active[MAX_DECODE_SLOTS];
     uint32_t reported_gen[MAX_DECODE_SLOTS];
+    uint64_t batch_seq = 0u;   // batch-namespace correlation counter (1.6-b)
     for (uint32_t i = 0; i < (uint32_t)MAX_DECODE_SLOTS; i++) {
         turn_wm[i] = 0u; feeds[i] = 0u; arms[i] = 0u;
         prev_active[i] = 0u; reported_gen[i] = 0u;
@@ -232,15 +243,18 @@ __device__ void DecodeLoopDaemon()
             continue;
         }
 
+        // ---- Phase 1: absorb turns, arms, quiesce publish (per slot) ----
+        bool fresh[MAX_DECODE_SLOTS];
         for (uint32_t s = 0; s < (uint32_t)MAX_DECODE_SLOTS; s++) {
             DecodeSlotState& st = ctl->slot[s];
             const uint32_t gen = st.done_gen.load(cuda::memory_order_acquire);
             // One processing pass per NEW mailbox turn (the dry-pool rewind
-            // below re-arms this by rewinding last_seen). This gate is load-
-            // bearing: without it the daemon re-feeds the current done_token
-            // on every poll and floods the pipeline with duplicate steps.
-            const bool fresh = (gen != last_seen[s]);
-            if (fresh) {
+            // in phase 3 re-arms this by rewinding last_seen). This gate is
+            // load-bearing: without it the daemon re-feeds the current
+            // done_token on every poll and floods the pipeline with
+            // duplicate steps.
+            fresh[s] = (gen != last_seen[s]);
+            if (fresh[s]) {
                 // Absorb every arrived turn into the ledger watermark — even
                 // while inactive: stale publishes from a previous generation
                 // must not fire a feed when the slot is re-armed, but each IS
@@ -268,28 +282,60 @@ __device__ void DecodeLoopDaemon()
                     }
                 }
             }
+        }
 
-            if (!fresh) continue;
-            if (act == 0u) continue;
+        // ---- Phase 2: compose this step's batch (review 1.6-b) ----
+        // Eligible row = slot with a fresh turn that is active, still bound,
+        // not EOS and not out of budget. EOS/budget slots are marked done
+        // HERE — turn consumed, no feed, no retry — exactly like the per-slot
+        // loop did; the EOS token itself already reached the client through
+        // the terminal drain. Batch identity is re-resolved at compose time
+        // (KvSlotSeqId), mirroring the old per-slot feed's pre-claim identity
+        // gate (review 1.4).
+        uint32_t b_slot[MAX_DECODE_SLOTS];
+        uint32_t b_tok[MAX_DECODE_SLOTS];
+        uint32_t b_pos[MAX_DECODE_SLOTS];
+        uint64_t b_seq[MAX_DECODE_SLOTS];
+        uint32_t n_rows = 0u;
+        for (uint32_t s = 0; s < (uint32_t)MAX_DECODE_SLOTS; s++) {
+            if (!fresh[s]) continue;
+            DecodeSlotState& st = ctl->slot[s];
+            if (st.active.load(cuda::memory_order_acquire) == 0u) continue;
             if (!KvSlotInUse(s)) continue;   // host released mid-flight: cancel
-
             const uint32_t token = st.done_token;
             if (token == ctl->eos_id ||
                 st.remaining.load(cuda::memory_order_acquire) == 0u) {
                 st.done.store(1u, cuda::memory_order_release);
                 continue;
             }
-            if (DecodeFeedSlot(s, token, st.pos)) {
-                st.pos       += 1u;
-                st.fed_steps += 1u;
-                feeds[s]     += 1u;   // one more turn owed to the ledger
-                st.remaining.fetch_sub(1u, cuda::memory_order_acq_rel);
+            const uint64_t seq = KvSlotSeqId(s);
+            if (seq == 0u) continue;         // released between polls: cancel
+            b_slot[n_rows] = s;
+            b_tok[n_rows]  = token;
+            b_pos[n_rows]  = st.pos;
+            b_seq[n_rows]  = seq;
+            n_rows++;
+        }
+
+        // ---- Phase 3: all-or-nothing feed ----
+        if (n_rows > 0u) {
+            const uint64_t batch_id = batch_seq++;
+            if (DecodeFeedBatch(b_tok, b_pos, b_seq, n_rows, batch_id)) {
+                for (uint32_t r = 0; r < n_rows; r++) {
+                    DecodeSlotState& st = ctl->slot[b_slot[r]];
+                    st.pos       += 1u;
+                    st.fed_steps += 1u;
+                    feeds[b_slot[r]] += 1u;   // one more turn owed to the ledger
+                    st.remaining.fetch_sub(1u, cuda::memory_order_acq_rel);
+                }
             } else {
-                // Dry term_in pool: nothing consumed, token not lost — rewind
-                // the FEED cursor so the same mailbox entry re-fires next
-                // poll. turn_wm is not touched: the turn was genuinely
-                // absorbed once; the retry's feed will owe its own turn.
-                last_seen[s] = gen - 1u;
+                // Dry term_in pool: nothing consumed, no token lost — rewind
+                // the FEED cursor of every batch slot so the same mailbox
+                // entries re-fire next poll. turn_wm is not touched: the
+                // turns were genuinely absorbed once; the retry's feeds will
+                // owe their own turns.
+                for (uint32_t r = 0; r < n_rows; r++)
+                    last_seen[b_slot[r]] -= 1u;
             }
         }
         __nanosleep(d_config.rt_cfg != nullptr

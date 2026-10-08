@@ -211,6 +211,11 @@ public:
     // anything else passes through unchanged (non-decode submissions keep
     // their client key as identity).
     uint64_t ResolveSeqId(uint64_t request_id) const;
+    // Review 1.6-b: the reverse mapping — which ARMED slot owns this 64-bit
+    // sequence identity? Linear scan (MAX_DECODE_SLOTS is small); -1 when the
+    // identity has no live binding (released mid-flight, or not a decode
+    // sequence at all).
+    int SlotForSeqId(uint64_t seq_id) const;
     tapid::KvCacheState*  GetDeviceKvCache()   const { return d_kv_cache_; }
     tapid::DecodeLoopCtl* GetDeviceDecodeCtl() const { return d_decode_ctl_; }
     // Dedicated non-blocking stream used by DenseWeight upload (CODEX-P1-001/P1-002).
