@@ -28,7 +28,8 @@ namespace {
         cudaError_t e_ = (call);                                      \
         if (e_ != cudaSuccess) {                                      \
             (err_out) = std::string("CUDA error: ") +                 \
-                        cudaGetErrorString(e_);                       \
+                        cudaGetErrorString(e_) + " (kv_cache_mgr.cu:" \
+                        + std::to_string(__LINE__) + ")";             \
             return false;                                             \
         }                                                             \
     } while (0)
