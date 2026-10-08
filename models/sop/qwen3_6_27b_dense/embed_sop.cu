@@ -17,7 +17,10 @@ constexpr SOP MakeEmbedSop()
 {
     SOP s{};
     s.n_stages = 1u;
-    s.n_pingpong = 2u;
+    // Must equal SopChainScratchSlabs(s): a 1-stage chain has no interior
+    // interval, so the colouring assigns 0 scratch slabs (ValidateSopEnvelope
+    // rejects a disagreeing declaration at registration).
+    s.n_pingpong = 0u;
     s.n_pinned = 0u;
     s.fetch = FetchRule::Single;
     s.fanout = FanoutRule::SingleSink;
