@@ -116,8 +116,8 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
         // the TokenId sidecar (host feeder stamps pos=row-index; the decode
         // daemon stamps pos=absolute sequence position). The region exists
         // only when KvConfigure armed the slot AND this layer is an FA layer —
-        // golden/probe runs see reg == nullptr and keep the exact pre-decode
-        // behavior (RoPE pos = row index, no region writes).
+        // golden/probe runs see an invalid view (!reg.valid()) and keep the
+        // exact pre-decode behavior (RoPE pos = row index, no region writes).
         const TokenId* side = ctx.token_in_[0];
         const tapid::KvStateView& reg = ctx.state();
         uint32_t pos_row = row;
@@ -200,12 +200,12 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
                 }
                 // §3.1: commit the normed+RoPE'd K into the slot's region
                 // (cols [0, K_DIM) of the row at pos_row).
-                if (reg != nullptr) KvStoreElem(kv_row, reg, c_off, result);
+                if (reg.valid()) KvStoreElem(kv_row, reg, c_off, result);
             } else {
                 // v: pass through
                 result = v;
                 // §3.1: commit V into the region (cols [K_DIM, 2*K_DIM)).
-                if (reg != nullptr) {
+                if (reg.valid()) {
                     KvStoreElem(kv_row, reg, K_DIM + (c - (K_OFF + K_DIM)),
                                 result);
                 }

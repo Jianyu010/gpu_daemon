@@ -69,8 +69,9 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
     // across steps: SSM at region offset 0, layout hv*(DV*DK) + dv*DK + dk
     // (F32). The state is reloaded before the t-loop and committed after it —
     // exactly one CTA runs per (slot, layer, hv) (the row_beg==0 guard above),
-    // so the load/store is single-writer. reg == nullptr (no KvConfigure /
-    // golden run) keeps the zero-initialized pre-decode behavior.
+    // so the load/store is single-writer. An invalid view (!reg.valid(), no
+    // KvConfigure / golden run) keeps the zero-initialized pre-decode
+    // behavior.
     const TokenId* side = ctx.token_in_[0];
     const tapid::KvStateView& reg = ctx.state();
     // Explicit kind guard (review 1.2: dtype is storage width, not region

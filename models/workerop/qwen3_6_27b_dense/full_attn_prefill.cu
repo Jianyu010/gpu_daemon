@@ -198,9 +198,9 @@ __device__ bool FullAttnPrefillMicroBody(tapid::TileCtx& ctx)
             }
             return true;
         }
-        // reg == nullptr or pos past cap: not a live decode slot — fall
-        // through to the prefill path (plain causal attention over the
-        // in-block rows).
+        // Invalid view (!reg.valid()) or pos past cap: not a live decode
+        // slot — fall through to the prefill path (plain causal attention
+        // over the in-block rows).
     }
 
     extern __shared__ float smem[];
