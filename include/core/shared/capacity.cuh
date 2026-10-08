@@ -15,20 +15,26 @@ namespace tapid::capacity {
 // See the residency guard in src/core/host_side/device_agent.cu, and issue
 // #184 for making this runtime-derived instead of compile-time.
 //
-// 99 sizes for the A100 cloud node (108 SMs): 99 + 7 = 106 = 108 - 2, exactly
-// the N_OMNI_LAUNCH_SM_HEADROOM boundary. It also fits gpu_node (106 <= 130).
-// If an A100 run still hangs at launch, drop to 98 and re-measure — the
-// residency guard turns the mismatch into a fail-fast error, not a hang.
-inline constexpr uint32_t kWorkersPerDevice = 99u;
+// Deployment profiles override via -D (issue #190 review §1.7 — these are
+// build-profile values, not core edits): `make PROFILE=a100` sets 99, sized
+// for the A100 cloud node (108 SMs): 99 + 7 = 106 = 108 - 2, exactly the
+// N_OMNI_LAUNCH_SM_HEADROOM boundary. If an A100 run still hangs at launch,
+// drop to 98 (PROFILE=a100 N_WORKERS=98) and re-measure — the residency guard
+// turns the mismatch into a fail-fast error, not a hang.
+#ifndef TAPID_WORKERS_PER_DEVICE
+#define TAPID_WORKERS_PER_DEVICE 120u
+#endif
+inline constexpr uint32_t kWorkersPerDevice = TAPID_WORKERS_PER_DEVICE;
 inline constexpr uint32_t kThreadsPerWorker = 256u;
-// Carrier envelope row capacity. 2560 = 20 x 128 keeps the row count a
-// multiple of the private 128-row micro-tile used by the body
-// implementations (a non-multiple like 2500 would break the tiling).
-// Lowered from 10240 (2026-09-22): the vLLM-integration workloads stay at
-// or below ~2500 prompt tokens, and every DataBlock scales with this row
-// count (680 -> 170 MiB each; the 24-block pool drops ~12.3 GiB), which
-// matters on the nearly-full 80 GB A100.
-inline constexpr uint32_t kMaxTokens = 2560u;
+// Carrier envelope row capacity (multiple of the private 128-row micro-tile
+// used by the body implementations). Deployment profiles override via -D:
+// PROFILE=a100 sets 2560 — every DataBlock scales with this row count
+// (680 -> 170 MiB each; the 24-block pool drops ~12.3 GiB), which matters on
+// the nearly-full 80 GB A100 where the vLLM weight arena is co-resident.
+#ifndef TAPID_MAX_TOKENS
+#define TAPID_MAX_TOKENS 10240u
+#endif
+inline constexpr uint32_t kMaxTokens = TAPID_MAX_TOKENS;
 inline constexpr uint32_t kListGroupCap = kWorkersPerDevice;
 inline constexpr uint32_t kMaxStagesPerNode = 7u;
 // Dynamic-smem reservation of the persistent worker launch (omni_entry).

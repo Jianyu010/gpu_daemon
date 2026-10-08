@@ -105,9 +105,10 @@ DECODER_WEIGHT_COUNT = sum(
     for layer in range(NUM_LAYERS)
 )
 
-# Mirror of include/core/shared/capacity.cuh kMaxTokens / config.cuh
-# N_ROWS_BUFFER: the largest row count a submit may carry. The engine must
-# configure its scheduler (max_num_batched_tokens) at or below this.
+# Runner-side cap on the row count a single submit may carry; must stay at or
+# below the core envelope (capacity.cuh kMaxTokens). Equals the A100
+# PROFILE=a100 build (2560); core-default builds (10240) allow more, and the
+# runner simply stays conservative until the value is exported over the ABI.
 MAX_PREFILL_TOKENS = 2560
 
 # Checkpoint-side candidate names for the skeleton tensors. The official
