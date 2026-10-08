@@ -438,13 +438,13 @@ class Session:
     def kv_configure(self, max_slots: int, max_len: int,
                      layer_kinds: Sequence[int], *,
                      paged_stride_elems: int, fixed_state_elems: int,
-                     eos_id: int, embed_layer: int, embed_role: int,
-                     hidden: int, timeout_ms: int = 10000) -> None:
+                     eos_id: int, timeout_ms: int = 10000) -> None:
         """Arm the kv_cache_mgr + decode-loop daemon on every active device.
 
         layer_kinds[i] is KV_KIND_PAGED_APPEND (0) or KV_KIND_FIXED_STATE (1) for
-        model layer i. The embed binding (embed_layer/embed_role) is the
-        DenseWeight key the daemon gathers fed-token rows from.
+        model layer i. (Review 1.3: the daemon feeds token ids only — the
+        model's entry Embed SOP resolves the vocabulary binding itself, so the
+        old embed_layer/embed_role/hidden keys are gone.)
         """
         self._require_open()
         if not hasattr(self._lib, "tapid_kv_configure"):
@@ -459,7 +459,7 @@ class Session:
             self._handle, int(max_slots), int(max_len), buf, n,
             int(paged_stride_elems), int(fixed_state_elems),
             DTYPE_BF16, DTYPE_F32,
-            int(eos_id), int(embed_layer), int(embed_role), int(hidden),
+            int(eos_id),
             int(timeout_ms)))
 
     def kv_alloc(self, slot: int, prompt_len: int, max_new_tokens: int) -> None:

@@ -3,10 +3,12 @@
 // (omni_entry role 6) closes the decode loop entirely on-device:
 //
 //   terminal publish (cleanup CTA)  --mailbox-->  daemon polls done_gen
-//   daemon: EOS / budget spent ? done : claim term_in block, gather the
-//           embedding row of the sampled token, stamp + publish B_READY
+//   daemon: EOS / budget spent ? done : claim term_in block, write the
+//           sampled token id ([1,1] F32), stamp + publish B_READY
 //   JobIssuer picks the block up like any host-submitted batch, the program
-//   runs, the head publishes the next [1,2] — and the mailbox turns again.
+//   runs (its ENTRY stage is the model's Embed SOP — review 1.3: the gather
+//   is model code, the daemon only feeds ids), the head publishes the next
+//   [1,2] — and the mailbox turns again.
 //
 // A decode step therefore costs zero host round trips: the only host action
 // per sequence is alloc (arm) at admission and release at completion.
@@ -34,7 +36,6 @@
 // identity table instead of inspecting id values.
 
 #include <cstdint>
-#include <cuda_bf16.h>
 
 #include "core/shared/device_config.cuh"
 #include "core/shared/data_substrate.cuh"
@@ -129,38 +130,21 @@ __device__ bool DecodeFeedSlot(uint32_t slot, uint32_t token, uint32_t pos)
     }
     if (blk == nullptr) return false;   // pool momentarily dry — retry next poll
 
-    // 2. Gather the embedding row (F32 feed contract; the table is BF16).
-    //    ResolveWeight tolerates an unbound embed table with a zeroed desc —
-    //    that is a configure/bind ordering bug, so park the slot rather than
-    //    feed garbage.
-    WeightRef ref{};
-    ref.layer_idx = (uint16_t)ctl->embed_layer;
-    ref.role      = (WeightRole)ctl->embed_role;
-    ref.expert_id = WEIGHT_EXPERT_NONE;
-    ref.shard_id  = 0u;
-    const TensorDesc w = ResolveWeight(ref);
-    const bool w_ok = (d_config.weight_pool != nullptr &&
-                       d_config.weight_pool->base != nullptr &&
-                       w.nbytes != 0u && token < w.shape.dim[0]);
+    // 2. Review 1.3: the daemon only feeds TOKEN IDS — the model's entry
+    //    Embed SOP gathers the vocabulary row. One F32 id at col 0 (col 0 of
+    //    the block arena; token_col_n below says the row is one wide).
     float* dst = (float*)((char*)d_config.term_in_arena +
                           blk->matrix_offset_bytes);
-    if (!w_ok || dst == nullptr) {
+    if (dst == nullptr) {
         SubstrateReleaseToCleaned(blk);
         return false;
     }
-    const __nv_bfloat16* row =
-        (const __nv_bfloat16*)((char*)d_config.weight_pool->base +
-                               w.offset_bytes) +
-        (uint64_t)token * (w.stride.dim[0] ? w.stride.dim[0]
-                                           : (uint64_t)ctl->hidden);
-    for (uint32_t i = 0; i < ctl->hidden; i++) {
-        dst[i] = __bfloat162float(row[i]);
-    }
+    dst[0] = (float)token;
 
     // 3. Stamp the block meta exactly as the host feeder does.
     blk->epoch_id    = 0;
     blk->token_row_n = 1u;
-    blk->token_col_n = ctl->hidden;
+    blk->token_col_n = 1u;
     blk->expert_id   = 0u;
     // request_id is the CLIENT correlation key (ResultStore key — the
     // runner fetches by the slot handle it armed); the row's true identity
@@ -192,9 +176,8 @@ __device__ bool DecodeFeedSlot(uint32_t slot, uint32_t token, uint32_t pos)
 
 // ---------------------------------------------------------------------------
 // The daemon CTA body (omni_entry role 6). Single-threaded: a decode step's
-// on-device work between polls is one 5120-wide embed-row copy, well below
-// the step's own kernel time; one thread keeps the state machine trivially
-// serialized.
+// on-device work between polls is one token-id word, far below the step's own
+// kernel time; one thread keeps the state machine trivially serialized.
 // ---------------------------------------------------------------------------
 __device__ void DecodeLoopDaemon()
 {

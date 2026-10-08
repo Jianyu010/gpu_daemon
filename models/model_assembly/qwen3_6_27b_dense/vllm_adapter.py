@@ -333,7 +333,8 @@ def load_skeleton_tensors(checkpoint: str | Path) -> dict[str, torch.Tensor]:
     return {name: raw[name].contiguous() for name in found.values()}
 
 
-def decoder_program_payload(abi, *, output_head: bool = False):
+def decoder_program_payload(abi, *, output_head: bool = False,
+                            embed_entry: bool = False):
     """Compile the 64-layer prefill program into a payload.
 
     output_head=False (measurement path): program ends on the last MLP — the
@@ -344,9 +345,13 @@ def decoder_program_payload(abi, *, output_head: bool = False):
     output is [T, 2] (token id at col 1), which is exactly the contract the
     decode daemon's mailbox reads. The decode tail weights must be bound
     (load_decode_tail_weights) for the head stages to resolve their weights.
+    embed_entry=True (review 1.3): prepend the model's Embed SOP as the entry
+    node — the program takes [T, 1] F32 token ids and gathers the vocabulary
+    rows itself (the host/daemon no longer uploads gathered hidden states).
     """
     return production_pipeline(
-        abi, include_final_norm=output_head, output_head=output_head
+        abi, include_final_norm=output_head, output_head=output_head,
+        embed_entry=embed_entry,
     ).payload()
 
 
@@ -379,8 +384,9 @@ assert KV_FA_STRIDE_ELEMS == 2048 and KV_GDN_REGION_ELEMS == 817152, (
     "kv region geometry drifted from model_spec.cuh / design doc v2"
 )
 
-# The decode daemon gathers fed-token rows from the EmbedTable binding at
-# this DenseWeight layer key (DecodeLoopCtl.embed_layer).
+# The EmbedTable binding lives at this DenseWeight layer key: Node("embed", 0)
+# (the entry SOP, review 1.3) resolves the vocabulary there, and stamping the
+# gathered rows layer 0 keeps the downstream mixer-0 state binding unchanged.
 KV_EMBED_LAYER = 0
 
 
@@ -441,9 +447,9 @@ def configure_decode(session, *, max_slots: int, max_len: int, eos_id: int,
 
     Builds the per-layer kind vector from the model's 3+1 layer pattern and
     pushes the region geometry (FA stride 2048 elems, GDN region 817152
-    elems). Call AFTER bind_weights_from_host (the daemon resolves the embed
-    binding lazily at first feed, but configuring before launch-time binds
-    keeps ordering obvious) and BEFORE arming any slot.
+    elems). Call AFTER bind_weights_from_host (the entry Embed SOP resolves
+    the vocabulary from the bound table at run time) and BEFORE arming any
+    slot.
     """
     kinds = [
         KV_KIND_PAGED_APPEND if is_full_attention_layer(layer) else KV_KIND_FIXED_STATE
@@ -454,9 +460,6 @@ def configure_decode(session, *, max_slots: int, max_len: int, eos_id: int,
         paged_stride_elems=KV_FA_STRIDE_ELEMS,
         fixed_state_elems=KV_GDN_REGION_ELEMS,
         eos_id=eos_id,
-        embed_layer=KV_EMBED_LAYER,
-        embed_role=QWEN27B_ROLE_EMBED_TABLE,
-        hidden=HIDDEN,
         timeout_ms=timeout_ms,
     )
 

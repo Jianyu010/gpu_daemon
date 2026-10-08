@@ -157,12 +157,17 @@ struct DecodeSlotState {
 struct DecodeLoopCtl {
     uint32_t enabled;        // 0 = daemon exits immediately (bench/N=0 unchanged)
     uint32_t eos_id;         // early-stop token id
-    uint32_t embed_layer;    // DenseWeight layer_idx carrying the EmbedTable binding
-    uint32_t embed_role;     // DenseWeight role of the embed table (model vocabulary)
-    uint32_t hidden;         // embed row width = model hidden size
+    // Review 1.3 removed embed_layer/embed_role/hidden (DenseWeight layer_idx
+    // + role of the EmbedTable binding and its row width): the daemon feeds
+    // token ids only, and the model's entry Embed SOP resolves the vocabulary
+    // itself. The pads keep the struct layout stable for in-flight arm/cancel
+    // DMAs across a rebuild.
     uint32_t pad0;
     uint32_t pad1;
     uint32_t pad2;
+    uint32_t pad3;
+    uint32_t pad4;
+    uint32_t pad5;
     DecodeSlotState slot[MAX_DECODE_SLOTS];
     // Review 1.4 Part 2 (quiesce handshake): DEVICE→host mailbox, one word per
     // slot. The daemon bumps slot_quiesced_gen[s] once per identity generation

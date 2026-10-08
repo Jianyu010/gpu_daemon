@@ -57,8 +57,9 @@ inline constexpr WeightRole AttnQNorm = static_cast<WeightRole>(20);
 inline constexpr WeightRole AttnKNorm = static_cast<WeightRole>(21);
 inline constexpr WeightRole LmHead = static_cast<WeightRole>(22);
 // Issue #190 §3.2: the model vocabulary embedding table, bound like any dense
-// weight so the decode-loop daemon can gather the next token's row on-device
-// (DecodeLoopCtl.embed_layer/embed_role name this binding).
+// weight. Review 1.3 moved the gather into the model's entry SOP (node::Embed /
+// op::EmbedLookup) — the daemon feeds token ids only, and this binding is what
+// the Embed WorkerOP resolves.
 inline constexpr WeightRole EmbedTable = static_cast<WeightRole>(26);
 
 static_assert(static_cast<uint16_t>(EmbedTable) < MAX_DENSE_WEIGHT_ROLES,
@@ -281,10 +282,14 @@ inline constexpr tapid::KernelDescriptor DenseGemm{
     StageShape::Uniform, tapid::capacity::kWorkerSmemBytes,
     128u, 256u, 16384u};
 
-// Embedding: gather row `token_id` from [248320, 5120]. Output tile depends
-// only on its own rows -> TileLocal.
+// Embedding (review 1.3): input is [T, 1] F32 token ids, output is [T, kHidden]
+// — the degenerate GEMM view of a vocabulary gather. GemmLike with tile_k = 1
+// (the id column: inner_K <= input_cols keeps the row-preserving ABI happy)
+// and tile_n = kHidden (the table row width). The body does the gather itself;
+// the dim rule only fixes the extent algebra. Output tile depends only on its
+// own rows -> TileLocal.
 inline constexpr tapid::KernelDescriptor EmbedLookup{
-    1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::Identity,
+    1u, 1u, StageDependency::TileLocal, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
     StageShape::Uniform, 0u, 128u, 0u, 0u};
 

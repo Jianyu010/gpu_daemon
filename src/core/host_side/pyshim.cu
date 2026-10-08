@@ -677,13 +677,14 @@ int64_t tapid_fetch_with_token_ids(TapidSession* s, uint64_t request_id,
 // decode-ctl tables under the same admission quiesce as a DenseWeight bind.
 // ---------------------------------------------------------------------------
 
+// Review 1.3: the embed_layer/embed_role/hidden params are gone — the daemon
+// feeds token ids only and the model's entry Embed SOP resolves the vocabulary
+// binding itself, so core no longer carries the embed key.
 int tapid_kv_configure(TapidSession* s, uint32_t max_slots, uint32_t max_len,
                        const uint32_t* layer_kinds, uint32_t n_layers,
                        uint32_t paged_stride_elems, uint64_t fixed_state_elems,
                        uint32_t paged_dtype, uint32_t fixed_dtype,
-                       uint32_t eos_id, uint32_t embed_layer,
-                       uint32_t embed_role, uint32_t hidden,
-                       uint32_t timeout_ms)
+                       uint32_t eos_id, uint32_t timeout_ms)
 {
     try {
         if (s == nullptr || layer_kinds == nullptr || n_layers == 0u) {
@@ -704,9 +705,6 @@ int tapid_kv_configure(TapidSession* s, uint32_t max_slots, uint32_t max_len,
         }
         tapid::DecodeLoopCtl ctl{};
         ctl.eos_id     = eos_id;
-        ctl.embed_layer = embed_layer;
-        ctl.embed_role  = embed_role;
-        ctl.hidden      = hidden;
         std::string error;
         const bool ok = s->sched.KvConfigure(
             max_slots, max_len, layer_kinds, n_layers, paged_stride_elems,

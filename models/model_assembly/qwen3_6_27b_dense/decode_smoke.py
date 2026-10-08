@@ -1,11 +1,12 @@
 """TAPID-only decode smoke: prefill + device self-loop, no vLLM in the loop.
 
 Drives the WHOLE decode path (issue #190) the way the vLLM runner does, minus
-the engine: tokenize the prompt(s) host-side, gather embedding rows with plain
-torch CPU indexing (zero CUDA ops — safe after the persistent kernel is
-resident), kv_alloc + submit the prefill, then drain the head SOP's [T,2]
-terminals and let the device daemon feed itself until EOS or the token budget.
-Prints per-token timings the vLLM path does not surface.
+the engine: tokenize the prompt(s) host-side, kv_alloc + submit the prefill as
+[T, 1] F32 token ids (review 1.3 — the program's entry Embed SOP gathers the
+vocabulary rows on-device; no host-side gather, no [T, hidden] upload), then
+drain the head SOP's [T,2] terminals and let the device daemon feed itself
+until EOS or the token budget. Prints per-token timings the vLLM path does not
+surface.
 
 Only three knobs to care about: --prompt (repeatable), --max-tokens, --gpu.
 Everything else has a working default.
@@ -46,12 +47,9 @@ os.environ.setdefault(
     "TAPID_PY_LIB", str(_TAPID_REPO / "build" / "libtapid_py.so")
 )
 
-from tapid.bench.abi import N_TERMINAL, TapidError
+from tapid.bench.abi import DTYPE_F32, N_TERMINAL, TapidError
 from tapid_vllm import TapidVllmSession
 from models.model_assembly.qwen3_6_27b_dense import vllm_adapter
-from models.model_assembly.qwen3_6_27b_dense.qwen27b import (
-    QWEN27B_ROLE_EMBED_TABLE,
-)
 
 
 def resolve_eos(checkpoint: Path) -> int:
@@ -113,11 +111,6 @@ def main() -> int:
     t0 = time.perf_counter()
     weights = vllm_adapter.load_decoder_weights(checkpoint)
     tail = vllm_adapter.load_decode_tail_weights(checkpoint)
-    embed_table = next(
-        w.data for w in tail
-        if w.role == QWEN27B_ROLE_EMBED_TABLE
-        and w.layer_idx == vllm_adapter.KV_EMBED_LAYER
-    )
     session.bind_weights_from_host(0, weights + tail, timeout_ms=1_800_000)
     print(
         f"bind: {len(weights) + len(tail)} weights, "
@@ -128,7 +121,9 @@ def main() -> int:
     session.launch()
     time.sleep(0.3)
     session.set_program(
-        vllm_adapter.decoder_program_payload(session.abi, output_head=True),
+        vllm_adapter.decoder_program_payload(
+            session.abi, output_head=True, embed_entry=True
+        ),
         timeout_ms=600_000,
     )
     vllm_adapter.configure_decode(
@@ -148,11 +143,12 @@ def main() -> int:
                   f"max_tokens({args.max_tokens}) > max_len({args.max_len}); "
                   f"the device budget will cut the sequence short",
                   file=sys.stderr)
-        # Host-side embed gather: plain CPU torch indexing — no CUDA op, so
-        # nothing here can JIT after the persistent kernel went resident.
-        hidden = embed_table[ids].float()
+        # Review 1.3: submit TOKEN IDS as [T, 1] F32 — the program's entry
+        # Embed SOP gathers the vocabulary rows on-device. A plain python list
+        # costs nothing at this size and JITs nothing after the persistent
+        # kernel went resident.
         session.kv_alloc(slot, prompt_len, args.max_tokens)
-        session.submit_hidden(slot, hidden, vllm_adapter.HIDDEN)
+        session.submit(slot, ids, prompt_len, 1, dtype=DTYPE_F32)
         slot_state[slot] = {
             "ids": ids, "prompt_len": prompt_len, "text": text,
             "generated": [], "t_submit": time.perf_counter(),
