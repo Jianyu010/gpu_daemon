@@ -34,7 +34,7 @@ from pathlib import Path
 
 import torch
 
-from tapid.bench.abi import KV_LAYER_KIND_FA, KV_LAYER_KIND_GDN
+from tapid.bench.abi import KV_KIND_PAGED_APPEND, KV_KIND_FIXED_STATE
 from tapid.bench.session import DenseWeight
 
 from .prefill import (
@@ -446,13 +446,13 @@ def configure_decode(session, *, max_slots: int, max_len: int, eos_id: int,
     keeps ordering obvious) and BEFORE arming any slot.
     """
     kinds = [
-        KV_LAYER_KIND_FA if is_full_attention_layer(layer) else KV_LAYER_KIND_GDN
+        KV_KIND_PAGED_APPEND if is_full_attention_layer(layer) else KV_KIND_FIXED_STATE
         for layer in range(NUM_LAYERS)
     ]
     session.kv_configure(
         max_slots, max_len, kinds,
-        fa_stride_elems=KV_FA_STRIDE_ELEMS,
-        gdn_region_elems=KV_GDN_REGION_ELEMS,
+        paged_stride_elems=KV_FA_STRIDE_ELEMS,
+        fixed_state_elems=KV_GDN_REGION_ELEMS,
         eos_id=eos_id,
         embed_layer=KV_EMBED_LAYER,
         embed_role=QWEN27B_ROLE_EMBED_TABLE,

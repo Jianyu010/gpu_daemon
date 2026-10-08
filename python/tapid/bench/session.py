@@ -25,8 +25,8 @@ from .abi import (
     N_WORK_SLABS,
     N_RECV_RING_DEPTH,
     TokenIdMirror,
-    KV_LAYER_KIND_FA,
-    KV_LAYER_KIND_GDN,
+    KV_KIND_PAGED_APPEND,
+    KV_KIND_FIXED_STATE,
 )
 
 
@@ -437,12 +437,12 @@ class Session:
 
     def kv_configure(self, max_slots: int, max_len: int,
                      layer_kinds: Sequence[int], *,
-                     fa_stride_elems: int, gdn_region_elems: int,
+                     paged_stride_elems: int, fixed_state_elems: int,
                      eos_id: int, embed_layer: int, embed_role: int,
                      hidden: int, timeout_ms: int = 10000) -> None:
         """Arm the kv_cache_mgr + decode-loop daemon on every active device.
 
-        layer_kinds[i] is KV_LAYER_KIND_FA (0) or KV_LAYER_KIND_GDN (1) for
+        layer_kinds[i] is KV_KIND_PAGED_APPEND (0) or KV_KIND_FIXED_STATE (1) for
         model layer i. The embed binding (embed_layer/embed_role) is the
         DenseWeight key the daemon gathers fed-token rows from.
         """
@@ -457,7 +457,7 @@ class Session:
             buf[i] = int(kind)
         self._check(self._lib.tapid_kv_configure(
             self._handle, int(max_slots), int(max_len), buf, n,
-            int(fa_stride_elems), int(gdn_region_elems),
+            int(paged_stride_elems), int(fixed_state_elems),
             DTYPE_BF16, DTYPE_F32,
             int(eos_id), int(embed_layer), int(embed_role), int(hidden),
             int(timeout_ms)))

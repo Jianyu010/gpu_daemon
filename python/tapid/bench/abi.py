@@ -56,10 +56,10 @@ SECTION_FLAT = 2
 DTYPE_F32 = 0
 DTYPE_BF16 = 2
 
-# kv_cache layer-kind codes; mirrors KV_LAYER_KIND_* in
+# kv_cache layer-kind codes; mirrors KV_KIND_* in
 # include/core/kv_cache/kv_cache_types.cuh (issue #190 decode).
-KV_LAYER_KIND_FA = 0
-KV_LAYER_KIND_GDN = 1
+KV_KIND_PAGED_APPEND = 0
+KV_KIND_FIXED_STATE = 1
 
 # Runtime-config field ids; mirrors `enum class ConfigField` in buffer_types.cuh.
 # Kept as plain ints rather than an IntEnum so a stale library that rejects a

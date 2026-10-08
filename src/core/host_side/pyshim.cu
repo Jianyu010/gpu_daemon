@@ -679,8 +679,8 @@ int64_t tapid_fetch_with_token_ids(TapidSession* s, uint64_t request_id,
 
 int tapid_kv_configure(TapidSession* s, uint32_t max_slots, uint32_t max_len,
                        const uint32_t* layer_kinds, uint32_t n_layers,
-                       uint32_t fa_stride_elems, uint64_t gdn_region_elems,
-                       uint32_t fa_dtype, uint32_t gdn_dtype,
+                       uint32_t paged_stride_elems, uint64_t fixed_state_elems,
+                       uint32_t paged_dtype, uint32_t fixed_dtype,
                        uint32_t eos_id, uint32_t embed_layer,
                        uint32_t embed_role, uint32_t hidden,
                        uint32_t timeout_ms)
@@ -694,12 +694,12 @@ int tapid_kv_configure(TapidSession* s, uint32_t max_slots, uint32_t max_len,
             SetError("tapid_kv_configure: call tapid_launch() first");
             return TAPID_ERR_STATE;
         }
-        if (fa_dtype != (uint32_t)DType::BF16 && fa_dtype != (uint32_t)DType::F32) {
-            SetError("tapid_kv_configure: fa_dtype must be BF16 or F32");
+        if (paged_dtype != (uint32_t)DType::BF16 && paged_dtype != (uint32_t)DType::F32) {
+            SetError("tapid_kv_configure: paged_dtype must be BF16 or F32");
             return TAPID_ERR_ARG;
         }
-        if (gdn_dtype != (uint32_t)DType::BF16 && gdn_dtype != (uint32_t)DType::F32) {
-            SetError("tapid_kv_configure: gdn_dtype must be BF16 or F32");
+        if (fixed_dtype != (uint32_t)DType::BF16 && fixed_dtype != (uint32_t)DType::F32) {
+            SetError("tapid_kv_configure: fixed_dtype must be BF16 or F32");
             return TAPID_ERR_ARG;
         }
         tapid::DecodeLoopCtl ctl{};
@@ -709,8 +709,8 @@ int tapid_kv_configure(TapidSession* s, uint32_t max_slots, uint32_t max_len,
         ctl.hidden      = hidden;
         std::string error;
         const bool ok = s->sched.KvConfigure(
-            max_slots, max_len, layer_kinds, n_layers, fa_stride_elems,
-            gdn_region_elems, (DType)fa_dtype, (DType)gdn_dtype, ctl,
+            max_slots, max_len, layer_kinds, n_layers, paged_stride_elems,
+            fixed_state_elems, (DType)paged_dtype, (DType)fixed_dtype, ctl,
             std::chrono::milliseconds(timeout_ms), &error);
         if (!ok) {
             SetError(("tapid_kv_configure refused: " + error).c_str());

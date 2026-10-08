@@ -7,13 +7,15 @@
 // the same control-plane shape as the DenseWeight table: a stable DeviceConfig
 // pointer to an HBM table whose contents the host (re)publishes by DMA.
 //
-// Two access modes share one table:
-//   FaKv     — append-only KV, [cap, stride_elems] per region, dtype BF16 for
-//              the Qwen FA layers; reads are pos-masked and never depend on len
-//              (len is host-maintained bookkeeping for audit/evolution).
-//   GdnState — one fixed-size overwrite block per region (SSM state + conv
-//              window, F32); zeroed at AllocSequence because GDN has no pos
-//              mask to hide stale elements.
+// Two access modes share one table (issue #190 review 1.2 — these are the
+// ONLY state concepts core knows; sizes, dtypes and layer mapping are
+// configure-time parameters supplied by the model spec):
+//   PagedAppend — token rows appended through a per-slot page table; reads
+//              are pos-masked and never depend on len (len is host-maintained
+//              bookkeeping for audit/evolution).
+//   FixedState — one fixed-size in-place-overwrite block per region; zeroed
+//              at AllocSequence because there is no pos mask to hide stale
+//              elements.
 //
 // The generation word (gen) invalidates stale descriptors across
 // alloc→release→realloc reuse of a slot.
@@ -31,42 +33,47 @@ namespace tapid {
 inline constexpr uint32_t MAX_DECODE_SLOTS = (uint32_t)N_TERMINAL;
 
 // ---------------------------------------------------------------------------
-// Paged FA KV (issue #190 §3.1 evolution): the FA pool is a page pool, one
-// page = KV_PAGE_SIZE tokens x ALL FA layers (wide page). One page-id list is
-// shared per slot (a sequence is one sequence across layers); GDN regions stay
-// contiguous overwrite blocks. The page table is the TAPID-owned device
-// contract: the host fills fa_pages[slot] — from the built-in allocator
-// (standalone mode) or from vLLM's block table (filler mode) — through the
-// same publish-per-row DMA path as the region descriptors.
+// Paged-append mode (issue #190 §3.1 evolution): paged regions draw rows from
+// a page pool; one wide page holds KV_PAGE_SIZE tokens of EVERY paged layer.
+// One page-id list is shared per slot (a sequence is one sequence across
+// layers); fixed-state regions stay contiguous overwrite blocks. The page
+// table is the TAPID-owned device contract: the host fills slot_pages[slot] —
+// from the built-in allocator (standalone mode) or from an external page
+// allocator (filler mode) — through the same publish-per-row DMA path as the
+// region descriptors. The page size and the page-table depth are core
+// envelope constants; a filler aligning its allocation granularity to
+// KV_PAGE_SIZE pays no fragmentation.
 // ---------------------------------------------------------------------------
-inline constexpr uint32_t KV_PAGE_SIZE  = 16u;   // matches vLLM block_size
-inline constexpr uint32_t MAX_FA_PAGES  = 512u;  // per slot: 8192 tokens @16
+inline constexpr uint32_t KV_PAGE_SIZE = 16u;
+inline constexpr uint32_t MAX_SLOT_PAGES = 512u;   // per slot: 8192 tokens @16
 
-// Storage width of a region's dtype (BF16 = vLLM KV semantics, F32 = GDN).
+// Storage width of a region's dtype (2 bytes for the 16-bit kind, 4 for 32-bit).
 __host__ __device__ inline constexpr uint32_t elem_size_bytes(DType dt) {
     return (dt == DType::BF16) ? 2u : 4u;
 }
 
 // Layer-kind codes passed host→host through the pyshim (core stays
 // model-agnostic; the model adapter computes the per-layer kind).
-inline constexpr uint32_t KV_LAYER_KIND_FA  = 0u;
-inline constexpr uint32_t KV_LAYER_KIND_GDN = 1u;
+inline constexpr uint32_t KV_KIND_PAGED_APPEND = 0u;
+inline constexpr uint32_t KV_KIND_FIXED_STATE  = 1u;
 
-enum class KvRegionKind : uint32_t { FaKv = 0, GdnState = 1 };
+enum class KvRegionKind : uint32_t { PagedAppend = 0, FixedState = 1 };
 
 struct KvRegionDesc {
-    void*    base;          // FA: FA page-pool base (shared by all FA rows);
-                            // GDN: region base (HBM)
-    uint32_t len;           // FA: committed tokens (bookkeeping); GDN: 1
-    uint32_t cap;           // FA: max_len (tokens; device reads only pages
-                            //     < ceil(pos/16) published in fa_pages);
-                            // GDN: 1
+    void*    base;          // PagedAppend: page-pool base (shared by all
+                            //   paged rows); FixedState: region base (HBM)
+    uint32_t len;           // PagedAppend: committed tokens (bookkeeping);
+                            //   FixedState: 1
+    uint32_t cap;           // PagedAppend: max_len in tokens (device reads
+                            //   only pages < ceil(pos/page_size) published in
+                            //   slot_pages); FixedState: 1
     uint32_t in_use;        // AllocSequence sets, ReleaseSequence clears
-    uint32_t fa_row;        // FA: this layer's ordinal among FA layers (the
-                            //     per-layer offset inside a wide page);
-                            //     GDN: 0
-    uint64_t stride_elems;  // FA: elems per token; GDN: whole-block elems
-    DType    dtype;         // FA: BF16 (vLLM KV semantics); GDN: F32
+    uint32_t page_row;      // PagedAppend: this layer's ordinal among paged
+                            //   layers (the per-layer offset inside a wide
+                            //   page); FixedState: 0
+    uint64_t stride_elems;  // PagedAppend: elems per token; FixedState:
+                            //   whole-block elems
+    DType    dtype;         // storage width (configure-time parameter)
     uint32_t kind;          // KvRegionKind
     uint32_t gen;           // bumped on Alloc and on Release (stale-desc guard)
 };
@@ -81,15 +88,15 @@ struct KvCacheState {
     uint32_t max_len;
     uint32_t configured;
     uint32_t page_size;     // tokens per page (KV_PAGE_SIZE at Configure)
-    uint32_t n_fa_layers;   // FA-layer count (wide-page layer span)
+    uint32_t n_paged_layers;   // paged-layer count (wide-page layer span)
     uint32_t pad0;
     uint32_t pad1;
     KvRegionDesc regions[MAX_DECODE_SLOTS][MAX_LAYERS];
-    // Per-slot page-id lists, shared by all FA layers of the slot. Entries
+    // Per-slot page-id lists, shared by all paged layers of the slot. Entries
     // beyond a slot's committed page count are 0 — a position maps through
-    // fa_pages[slot][pos / page_size] only for pos < cap, and the host
+    // slot_pages[slot][pos / page_size] only for pos < cap, and the host
     // publishes the page row BEFORE the region row that extends cap over it.
-    uint32_t fa_pages[MAX_DECODE_SLOTS][MAX_FA_PAGES];
+    uint32_t slot_pages[MAX_DECODE_SLOTS][MAX_SLOT_PAGES];
 };
 
 // ---------------------------------------------------------------------------
@@ -142,16 +149,17 @@ namespace tapid {
 
 // Build the [slot][layer] descriptor table into `staging` (host-side), given
 // the model-agnostic layout scalars. Pool placement is a bump layout:
-// FA regions first, then GDN regions, both slot-major then layer-major.
+// Paged regions first, then fixed-state regions, both slot-major then
+// layer-major.
 // `pool_base` may be null for a sizing-only pass (bases stay null and
 // `configured` is left 0); with a base, descriptors are placed and
 // `configured` is set. Returns the total pool byte count; false on a bad
 // layout.
 bool BuildKvCacheState(KvCacheState* staging, uint32_t max_slots,
                        uint32_t max_len, const uint32_t* layer_kinds,
-                       uint32_t n_layers, uint32_t fa_stride_elems,
-                       uint64_t gdn_region_elems, DType fa_dtype,
-                       DType gdn_dtype, void* pool_base,
+                       uint32_t n_layers, uint32_t paged_stride_elems,
+                       uint64_t fixed_state_elems, DType paged_dtype,
+                       DType fixed_dtype, void* pool_base,
                        uint64_t& pool_bytes_out);
 
 }  // namespace tapid

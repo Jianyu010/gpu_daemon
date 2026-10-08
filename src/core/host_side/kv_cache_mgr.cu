@@ -39,29 +39,30 @@ constexpr uint64_t kKvRegionAlign = 256;   // matches DENSE_WEIGHT_ALIGNMENT
 namespace tapid {
 
 // Build the [slot][layer] descriptor table. `pool_base` may be null for a
-// sizing-only pass (bases stay null); with a base, the FA page pool sits at
-// the pool start and GDN regions bump after it, slot-major then layer-order.
+// sizing-only pass (bases stay null); with a base, the paged page pool sits
+// at the pool start and fixed-state regions bump after it, slot-major then
+// layer-order.
 //
-// Paged FA layout (issue #190 §3.1 evolution): the FA segment is ONE pool of
-// wide pages — a page holds KV_PAGE_SIZE tokens of every FA layer — addressed
-// through the per-slot fa_pages table in the device-visible KvCacheState. The
+// Paged layout (issue #190 §3.1 evolution): the paged segment is ONE pool of
+// wide pages — a page holds KV_PAGE_SIZE tokens of every paged layer — addressed
+// through the per-slot slot_pages table in the device-visible KvCacheState. The
 // v0 pool still covers the worst case (max_slots * ceil(max_len/16) pages),
 // the same order of magnitude as the pre-paging contiguous pool; the on-demand
 // win arrives with the filler modes, not with the layout itself.
 bool BuildKvCacheState(KvCacheState* staging, uint32_t max_slots,
                        uint32_t max_len, const uint32_t* layer_kinds,
-                       uint32_t n_layers, uint32_t fa_stride_elems,
-                       uint64_t gdn_region_elems, DType fa_dtype,
-                       DType gdn_dtype, void* pool_base,
+                       uint32_t n_layers, uint32_t paged_stride_elems,
+                       uint64_t fixed_state_elems, DType paged_dtype,
+                       DType fixed_dtype, void* pool_base,
                        uint64_t& pool_bytes_out)
 {
     if (staging == nullptr || layer_kinds == nullptr) return false;
     if (max_slots == 0u || max_slots > MAX_DECODE_SLOTS || max_len == 0u ||
         n_layers == 0u || n_layers > (uint32_t)MAX_LAYERS ||
-        fa_stride_elems == 0u || gdn_region_elems == 0u) {
+        paged_stride_elems == 0u || fixed_state_elems == 0u) {
         return false;
     }
-    if (max_len > MAX_FA_PAGES * KV_PAGE_SIZE) return false;   // page-table cap
+    if (max_len > MAX_SLOT_PAGES * KV_PAGE_SIZE) return false;   // page-table cap
 
     memset(staging, 0, sizeof(KvCacheState));
     staging->max_slots  = max_slots;
@@ -69,77 +70,77 @@ bool BuildKvCacheState(KvCacheState* staging, uint32_t max_slots,
     staging->max_len    = max_len;
     staging->page_size  = KV_PAGE_SIZE;
 
-    const uint64_t fa_elem_bytes  = elem_size_bytes(fa_dtype);
-    const uint64_t gdn_elem_bytes = elem_size_bytes(gdn_dtype);
+    const uint64_t paged_elem_bytes  = elem_size_bytes(paged_dtype);
+    const uint64_t fixed_elem_bytes = elem_size_bytes(fixed_dtype);
 
-    uint32_t n_fa_layers = 0u;
+    uint32_t n_paged_layers = 0u;
     for (uint32_t l = 0; l < n_layers; l++)
-        if (layer_kinds[l] == KV_LAYER_KIND_FA) n_fa_layers++;
-    staging->n_fa_layers = n_fa_layers;
+        if (layer_kinds[l] == KV_KIND_PAGED_APPEND) n_paged_layers++;
+    staging->n_paged_layers = n_paged_layers;
 
     const uint32_t pages_per_slot =
         (max_len + KV_PAGE_SIZE - 1u) / KV_PAGE_SIZE;
-    const uint64_t fa_page_bytes =
-        (uint64_t)KV_PAGE_SIZE * n_fa_layers * fa_stride_elems * fa_elem_bytes;
-    const uint64_t gdn_region_bytes = gdn_region_elems * gdn_elem_bytes;
-    const uint64_t fa_pool_bytes =
-        (uint64_t)max_slots * pages_per_slot * fa_page_bytes;
+    const uint64_t page_bytes =
+        (uint64_t)KV_PAGE_SIZE * n_paged_layers * paged_stride_elems * paged_elem_bytes;
+    const uint64_t fixed_region_bytes = fixed_state_elems * fixed_elem_bytes;
+    const uint64_t paged_pool_bytes =
+        (uint64_t)max_slots * pages_per_slot * page_bytes;
 
-    char* fa_cursor  = (char*)pool_base;
-    char* gdn_cursor = (char*)pool_base;
+    char* paged_cursor  = (char*)pool_base;
+    char* fixed_cursor = (char*)pool_base;
     if (pool_base != nullptr) {
-        // GDN cluster starts after the (aligned) FA page pool so the two bump
+        // Fixed-state cluster starts after the (aligned) page pool so the two bump
         // cursors never overlap.
-        gdn_cursor = fa_cursor + ((fa_pool_bytes + kKvRegionAlign - 1) /
+        fixed_cursor = paged_cursor + ((paged_pool_bytes + kKvRegionAlign - 1) /
                                   kKvRegionAlign) * kKvRegionAlign;
     }
 
     for (uint32_t s = 0; s < max_slots; s++) {
-        uint32_t fa_row = 0u;
+        uint32_t page_row = 0u;
         for (uint32_t l = 0; l < n_layers; l++) {
             KvRegionDesc& d = staging->regions[s][l];
-            if (layer_kinds[l] == KV_LAYER_KIND_FA) {
-                // All FA rows share the page-pool base; the per-layer offset
-                // inside a wide page comes from fa_row (see KvFaTokenPtr).
-                d.base         = fa_cursor;
+            if (layer_kinds[l] == KV_KIND_PAGED_APPEND) {
+                // All paged rows share the page-pool base; the per-layer offset
+                // inside a wide page comes from page_row (see KvFaTokenPtr).
+                d.base         = paged_cursor;
                 d.len          = 0u;
                 d.cap          = pages_per_slot * KV_PAGE_SIZE;  // narrowed at Alloc
                 d.in_use       = 0u;
-                d.fa_row       = fa_row++;
-                d.stride_elems = fa_stride_elems;
-                d.dtype        = fa_dtype;
-                d.kind         = (uint32_t)KvRegionKind::FaKv;
+                d.page_row       = page_row++;
+                d.stride_elems = paged_stride_elems;
+                d.dtype        = paged_dtype;
+                d.kind         = (uint32_t)KvRegionKind::PagedAppend;
                 d.gen          = 0u;
             } else {
-                d.base         = gdn_cursor;
+                d.base         = fixed_cursor;
                 d.len          = 1u;
                 d.cap          = 1u;
                 d.in_use       = 0u;
-                d.fa_row       = 0u;
-                d.stride_elems = gdn_region_elems;
-                d.dtype        = gdn_dtype;
-                d.kind         = (uint32_t)KvRegionKind::GdnState;
+                d.page_row       = 0u;
+                d.stride_elems = fixed_state_elems;
+                d.dtype        = fixed_dtype;
+                d.kind         = (uint32_t)KvRegionKind::FixedState;
                 d.gen          = 0u;
                 if (pool_base != nullptr) {
-                    gdn_cursor += (gdn_region_bytes + kKvRegionAlign - 1) /
+                    fixed_cursor += (fixed_region_bytes + kKvRegionAlign - 1) /
                                   kKvRegionAlign * kKvRegionAlign;
                 }
             }
         }
     }
 
-    char* end_cursor = (fa_cursor > gdn_cursor) ? fa_cursor : gdn_cursor;
+    char* end_cursor = (paged_cursor > fixed_cursor) ? paged_cursor : fixed_cursor;
     if (pool_base != nullptr) {
         staging->configured = 1u;
         pool_bytes_out = (uint64_t)(end_cursor - (char*)pool_base);
     } else {
-        // Sizing pass: FA pool + per-GDN-region bytes, both aligned.
-        uint64_t total = ((fa_pool_bytes + kKvRegionAlign - 1) /
+        // Sizing pass: page pool + per-region fixed-state bytes, both aligned.
+        uint64_t total = ((paged_pool_bytes + kKvRegionAlign - 1) /
                           kKvRegionAlign) * kKvRegionAlign;
         for (uint32_t s = 0; s < max_slots; s++) {
             for (uint32_t l = 0; l < n_layers; l++) {
-                if (layer_kinds[l] != KV_LAYER_KIND_FA) {
-                    total += (gdn_region_bytes + kKvRegionAlign - 1) /
+                if (layer_kinds[l] != KV_KIND_PAGED_APPEND) {
+                    total += (fixed_region_bytes + kKvRegionAlign - 1) /
                              kKvRegionAlign * kKvRegionAlign;
                 }
             }
@@ -157,8 +158,8 @@ bool BuildKvCacheState(KvCacheState* staging, uint32_t max_slots,
 
 bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
                               const uint32_t* layer_kinds, uint32_t n_layers,
-                              uint32_t fa_stride_elems, uint64_t gdn_region_elems,
-                              DType fa_dtype, DType gdn_dtype,
+                              uint32_t paged_stride_elems, uint64_t fixed_state_elems,
+                              DType paged_dtype, DType fixed_dtype,
                               const tapid::DecodeLoopCtl& decode_cfg,
                               std::string& error)
 {
@@ -172,8 +173,8 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
     // Sizing pass (pool_base == nullptr).
     uint64_t pool_bytes = 0u;
     if (!tapid::BuildKvCacheState(h_kv_cache_staging_, max_slots, max_len,
-                                  layer_kinds, n_layers, fa_stride_elems,
-                                  gdn_region_elems, fa_dtype, gdn_dtype,
+                                  layer_kinds, n_layers, paged_stride_elems,
+                                  fixed_state_elems, paged_dtype, fixed_dtype,
                                   nullptr, pool_bytes)) {
         error = "kv configure: invalid layout arguments";
         return false;
@@ -191,8 +192,8 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
     // Placement pass with the real base.
     uint64_t placed = 0u;
     if (!tapid::BuildKvCacheState(h_kv_cache_staging_, max_slots, max_len,
-                                  layer_kinds, n_layers, fa_stride_elems,
-                                  gdn_region_elems, fa_dtype, gdn_dtype,
+                                  layer_kinds, n_layers, paged_stride_elems,
+                                  fixed_state_elems, paged_dtype, fixed_dtype,
                                   d_kv_pool_, placed)) {
         error = "kv configure: placement pass failed";
         return false;
@@ -201,16 +202,16 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
                              sizeof(tapid::KvCacheState),
                              cudaMemcpyHostToDevice), error);
 
-    // FA page free list (paged KV). Identity order, or a fixed-seed
+    // Page free list (paged mode). Identity order, or a fixed-seed
     // Fisher-Yates permutation under TAPID_KV_SCRAMBLE=1: allocations then
     // hand out scattered pages, exercising the device's paged gather
     // end-to-end (decode_smoke output must be identical either way).
     {
-        uint32_t n_fa_layers = 0u;
+        uint32_t n_paged_layers = 0u;
         for (uint32_t l = 0; l < n_layers; l++)
-            if (layer_kinds[l] == tapid::KV_LAYER_KIND_FA) n_fa_layers++;
-        kv_page_bytes_ = (uint64_t)tapid::KV_PAGE_SIZE * n_fa_layers *
-                         fa_stride_elems * tapid::elem_size_bytes(fa_dtype);
+            if (layer_kinds[l] == tapid::KV_KIND_PAGED_APPEND) n_paged_layers++;
+        kv_page_bytes_ = (uint64_t)tapid::KV_PAGE_SIZE * n_paged_layers *
+                         paged_stride_elems * tapid::elem_size_bytes(paged_dtype);
         const uint32_t total_pages =
             max_slots * ((max_len + tapid::KV_PAGE_SIZE - 1u) /
                          tapid::KV_PAGE_SIZE);
@@ -266,7 +267,7 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     }
     cudaSetDevice(gpu_);
 
-    // Paged FA: allocate ceil((prompt_len + max_new_tokens) / page) pages.
+    // Paged mode: allocate ceil((prompt_len + max_new_tokens) / page) pages.
     // The region cap narrows to the allocated token capacity, so the device's
     // pos < cap guard can never index a page the slot's row does not publish.
     const uint32_t pages_per_slot =
@@ -285,14 +286,15 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
                 "leak; check kv_audit())";
         return false;
     }
-    uint32_t pages[tapid::MAX_FA_PAGES];
+    uint32_t pages[tapid::MAX_SLOT_PAGES];
     for (uint32_t i = 0; i < pages_needed; i++) {
         pages[i] = kv_free_pages_.back();
         kv_free_pages_.pop_back();
     }
     kv_slot_internal_pages_[slot].assign(pages, pages + pages_needed);
 
-    // Zero ONLY what this generation will touch (design §1.3 item 5: GDN has
+    // Zero ONLY what this generation will touch (design §1.3 item 5: fixed
+    // state has
     // no pos mask to hide stale elements). Regions/pages are idle here: the
     // slot is not in use and the daemon has not fed this generation. The
     // pre-paging code zeroed every slot's full max_len span (~hundreds of MiB
@@ -305,7 +307,7 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     for (uint32_t l = 0; l < h_kv_cache_staging_->max_layers; l++) {
         const tapid::KvRegionDesc& d = h_kv_cache_staging_->regions[slot][l];
         if (d.base == nullptr ||
-            d.kind != (uint32_t)tapid::KvRegionKind::GdnState) continue;
+            d.kind != (uint32_t)tapid::KvRegionKind::FixedState) continue;
         KV_CUDA_CHECK(cudaMemset(d.base, 0,
                                  d.stride_elems *
                                      ((d.dtype == DType::BF16) ? 2u : 4u)),
@@ -313,27 +315,27 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     }
 
     // gen++ on both paths: alloc and release each invalidate stale descriptors.
-    const uint32_t fa_cap = pages_needed * tapid::KV_PAGE_SIZE;
+    const uint32_t paged_cap = pages_needed * tapid::KV_PAGE_SIZE;
     for (uint32_t l = 0; l < h_kv_cache_staging_->max_layers; l++) {
         tapid::KvRegionDesc& d = h_kv_cache_staging_->regions[slot][l];
         d.in_use = 1u;
         d.gen   += 1u;
-        if (d.kind == (uint32_t)tapid::KvRegionKind::FaKv) {
+        if (d.kind == (uint32_t)tapid::KvRegionKind::PagedAppend) {
             d.len = 0u;
-            d.cap = fa_cap;
+            d.cap = paged_cap;
         } else {
             d.len = 1u;
         }
     }
     // Publish ORDER: page row BEFORE region row — the device must never see a
     // region (cap/in_use) covering page ids that are not yet published.
-    memset(h_kv_cache_staging_->fa_pages[slot], 0,
-           sizeof(h_kv_cache_staging_->fa_pages[slot]));
-    memcpy(h_kv_cache_staging_->fa_pages[slot], pages,
+    memset(h_kv_cache_staging_->slot_pages[slot], 0,
+           sizeof(h_kv_cache_staging_->slot_pages[slot]));
+    memcpy(h_kv_cache_staging_->slot_pages[slot], pages,
            pages_needed * sizeof(uint32_t));
-    KV_CUDA_CHECK(cudaMemcpy(d_kv_cache_->fa_pages[slot],
-                             h_kv_cache_staging_->fa_pages[slot],
-                             sizeof(h_kv_cache_staging_->fa_pages[slot]),
+    KV_CUDA_CHECK(cudaMemcpy(d_kv_cache_->slot_pages[slot],
+                             h_kv_cache_staging_->slot_pages[slot],
+                             sizeof(h_kv_cache_staging_->slot_pages[slot]),
                              cudaMemcpyHostToDevice), error);
     // Republish ONLY this slot's row: readers of other slots keep streaming the
     // live table, and this slot had in_use=0 (no device reader can hold a torn
@@ -378,14 +380,14 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
     // Region row FIRST (in_use=0 stops new device reads at the step boundary),
     // then the pages go back — ONLY pages the internal allocator handed out
     // (external filler pages are the caller's accounting, never re-mixed into
-    // the free list). FA cap resets to 0 alongside the free, so a double
+    // the free list). Paged cap resets to 0 alongside the free, so a double
     // release has nothing left to return (idempotent).
     bool had_pages = false;
     for (uint32_t l = 0; l < h_kv_cache_staging_->max_layers; l++) {
         tapid::KvRegionDesc& d = h_kv_cache_staging_->regions[slot][l];
         d.in_use = 0u;   // daemon's cancel probe sees this at the step boundary
         d.gen   += 1u;
-        if (d.kind == (uint32_t)tapid::KvRegionKind::FaKv && d.cap > 0u) {
+        if (d.kind == (uint32_t)tapid::KvRegionKind::PagedAppend && d.cap > 0u) {
             had_pages = true;
             d.cap     = 0u;
         }
@@ -404,11 +406,11 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                               kv_slot_internal_pages_[slot].begin(),
                               kv_slot_internal_pages_[slot].end());
         kv_slot_internal_pages_[slot].clear();
-        memset(h_kv_cache_staging_->fa_pages[slot], 0,
-               sizeof(h_kv_cache_staging_->fa_pages[slot]));
-        KV_CUDA_CHECK(cudaMemcpy(d_kv_cache_->fa_pages[slot],
-                                 h_kv_cache_staging_->fa_pages[slot],
-                                 sizeof(h_kv_cache_staging_->fa_pages[slot]),
+        memset(h_kv_cache_staging_->slot_pages[slot], 0,
+               sizeof(h_kv_cache_staging_->slot_pages[slot]));
+        KV_CUDA_CHECK(cudaMemcpy(d_kv_cache_->slot_pages[slot],
+                                 h_kv_cache_staging_->slot_pages[slot],
+                                 sizeof(h_kv_cache_staging_->slot_pages[slot]),
                                  cudaMemcpyHostToDevice), error);
     }
 
@@ -421,7 +423,7 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
     return true;
 }
 
-// External page-table filler (vLLM mode). Replaces the slot's FA page row
+// External page-table filler (filler mode). Replaces the slot's page row
 // with caller-supplied page ids and republishes. Safe mid-generation: the
 // device only maps positions pos < cap through the row, and a step's page
 // appends change only the row's tail — old entries keep their bytes.
@@ -440,7 +442,7 @@ bool DeviceAgent::KvSetPages(uint32_t slot, const uint32_t* page_ids,
         error = "kv set_pages: slot out of range";
         return false;
     }
-    if (page_ids == nullptr || n_pages == 0u || n_pages > tapid::MAX_FA_PAGES) {
+    if (page_ids == nullptr || n_pages == 0u || n_pages > tapid::MAX_SLOT_PAGES) {
         error = "kv set_pages: bad page list";
         return false;
     }
@@ -452,14 +454,15 @@ bool DeviceAgent::KvSetPages(uint32_t slot, const uint32_t* page_ids,
     }
     cudaSetDevice(gpu_);
 
-    // Zero-on-first-sight: vLLM hands back freed blocks with stale content.
+    // Zero-on-first-sight: an external allocator may hand back freed pages
+    // carrying another sequence's stale content.
     // A page already in the slot's previous row keeps its bytes; every other
-    // page in the new list is zeroed. Linear scan — rows are ≤ MAX_FA_PAGES
+    // page in the new list is zeroed. Linear scan — rows are ≤ MAX_SLOT_PAGES
     // and the call happens only on admission/append, never per token.
     const tapid::KvRegionDesc* fa0 = nullptr;
     for (uint32_t l = 0; l < h_kv_cache_staging_->max_layers; l++) {
         const tapid::KvRegionDesc& d = h_kv_cache_staging_->regions[slot][l];
-        if (d.kind == (uint32_t)tapid::KvRegionKind::FaKv) { fa0 = &d; break; }
+        if (d.kind == (uint32_t)tapid::KvRegionKind::PagedAppend) { fa0 = &d; break; }
     }
     const uint32_t prev_pages =
         (fa0 != nullptr) ? fa0->cap / tapid::KV_PAGE_SIZE : 0u;
@@ -467,7 +470,7 @@ bool DeviceAgent::KvSetPages(uint32_t slot, const uint32_t* page_ids,
         const uint32_t id = page_ids[i];
         bool known = false;
         for (uint32_t j = 0; j < prev_pages && !known; j++) {
-            known = (h_kv_cache_staging_->fa_pages[slot][j] == id);
+            known = (h_kv_cache_staging_->slot_pages[slot][j] == id);
         }
         if (!known) {
             KV_CUDA_CHECK(cudaMemset((char*)d_kv_pool_ +
@@ -485,19 +488,19 @@ bool DeviceAgent::KvSetPages(uint32_t slot, const uint32_t* page_ids,
 
     // Publish ORDER: page row BEFORE region row (cap grows only after the
     // pages it covers are visible).
-    memset(h_kv_cache_staging_->fa_pages[slot], 0,
-           sizeof(h_kv_cache_staging_->fa_pages[slot]));
-    memcpy(h_kv_cache_staging_->fa_pages[slot], page_ids,
+    memset(h_kv_cache_staging_->slot_pages[slot], 0,
+           sizeof(h_kv_cache_staging_->slot_pages[slot]));
+    memcpy(h_kv_cache_staging_->slot_pages[slot], page_ids,
            n_pages * sizeof(uint32_t));
-    KV_CUDA_CHECK(cudaMemcpy(d_kv_cache_->fa_pages[slot],
-                             h_kv_cache_staging_->fa_pages[slot],
-                             sizeof(h_kv_cache_staging_->fa_pages[slot]),
+    KV_CUDA_CHECK(cudaMemcpy(d_kv_cache_->slot_pages[slot],
+                             h_kv_cache_staging_->slot_pages[slot],
+                             sizeof(h_kv_cache_staging_->slot_pages[slot]),
                              cudaMemcpyHostToDevice), error);
     if (fa0 != nullptr) {
-        const uint32_t fa_cap = n_pages * tapid::KV_PAGE_SIZE;
+        const uint32_t paged_cap = n_pages * tapid::KV_PAGE_SIZE;
         for (uint32_t l = 0; l < h_kv_cache_staging_->max_layers; l++) {
             tapid::KvRegionDesc& d = h_kv_cache_staging_->regions[slot][l];
-            if (d.kind == (uint32_t)tapid::KvRegionKind::FaKv) d.cap = fa_cap;
+            if (d.kind == (uint32_t)tapid::KvRegionKind::PagedAppend) d.cap = paged_cap;
         }
         KV_CUDA_CHECK(cudaMemcpy(d_kv_cache_->regions[slot],
                                  h_kv_cache_staging_->regions[slot],
@@ -531,7 +534,7 @@ bool DeviceAgent::KvDumpAudit(std::string& out)
              "[gpu%u] kv audit: configured=%u slots=%u layers=%u max_len=%u "
              "page=%u n_fa=%u\n",
              gpu_, st.configured, st.max_slots, st.max_layers, st.max_len,
-             st.page_size, st.n_fa_layers);
+             st.page_size, st.n_paged_layers);
     out += line;
     if (st.configured == 0u) return true;
     for (uint32_t s = 0; s < st.max_slots; s++) {
@@ -540,7 +543,7 @@ bool DeviceAgent::KvDumpAudit(std::string& out)
             snprintf(line, sizeof(line),
                      "  slot=%u layer=%2u kind=%s len=%u cap=%u in_use=%u gen=%u base=%p\n",
                      s, l,
-                     (d.kind == (uint32_t)tapid::KvRegionKind::FaKv) ? "FA" : "GDN",
+                     (d.kind == (uint32_t)tapid::KvRegionKind::PagedAppend) ? "paged" : "fixed",
                      d.len, d.cap, d.in_use, d.gen, d.base);
             out += line;
         }

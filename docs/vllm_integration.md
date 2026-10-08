@@ -210,7 +210,7 @@ Additional config gate: `additional_config["tapid"]["decode"] = true`
 
 The FA segment of the kv_cache_mgr pool is now a **page pool**: one page =
 `KV_PAGE_SIZE = 16` tokens × all FA layers (wide page), addressed through a
-per-slot page table `KvCacheState::fa_pages[slot]` shared by every FA layer
+per-slot page table `KvCacheState::slot_pages[slot]` shared by every FA layer
 of the sequence. GDN regions stay contiguous overwrite blocks. The device
 contract is TAPID's own table; **who fills it is pluggable**:
 

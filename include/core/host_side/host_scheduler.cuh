@@ -93,8 +93,8 @@ public:
     // idle on alloc, and release's in_use=0 word is what stops the reader).
     bool KvConfigure(uint32_t max_slots, uint32_t max_len,
                      const uint32_t* layer_kinds, uint32_t n_layers,
-                     uint32_t fa_stride_elems, uint64_t gdn_region_elems,
-                     DType fa_dtype, DType gdn_dtype,
+                     uint32_t paged_stride_elems, uint64_t fixed_state_elems,
+                     DType paged_dtype, DType fixed_dtype,
                      const tapid::DecodeLoopCtl& decode_cfg,
                      std::chrono::milliseconds timeout,
                      std::string* error = nullptr);

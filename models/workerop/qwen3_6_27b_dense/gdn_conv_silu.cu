@@ -75,7 +75,9 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
     const tapid::RuntimeOutput output(ctx.out_, ctx.out_dtype);
 
     // §3.1: decode window state. Region exists only when KvConfigure armed
-    // the slot; the dtype check separates GDN regions (F32) from FA regions.
+    // the slot; the explicit kind check separates fixed-state regions (this
+    // operator's parity window) from paged-append regions (issue #190 review
+    // 1.2: dtype is storage width, not region identity).
     const TokenId* side = ctx.token_in_[0];
     const tapid::KvRegionDesc* reg = nullptr;
     uint32_t pos0 = 0u;                       // block start absolute position
@@ -83,7 +85,8 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
     if (side != nullptr) {
         const tapid::KvRegionDesc* r =
             tapid::KvLookup((uint32_t)side[0].seq_id, ctx.layer_idx);
-        if (r != nullptr && r->dtype == DType::F32) {
+        if (r != nullptr &&
+            r->kind == (uint32_t)tapid::KvRegionKind::FixedState) {
             reg  = r;
             pos0 = (uint32_t)side[0].pos;
         }

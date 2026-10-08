@@ -33,30 +33,31 @@ __device__ inline bool KvSlotInUse(uint32_t slot)
     return st->regions[slot][0].in_use != 0u;
 }
 
-// Wide-page FA token-row base (paged KV, issue #190 §3.1 evolution). Maps
+// Wide-page paged-append token-row base (paged KV, issue #190 §3.1). Maps
 // absolute token position pos_abs through the slot's page list:
-//   page = fa_pages[slot][pos_abs / page_size]
-//   row  = page * (page_size * n_fa_layers) + fa_row * page_size + pos_abs % page_size
+//   page = slot_pages[slot][pos_abs / page_size]
+//   row  = page * (page_size * n_paged_layers) + page_row * page_size + pos_abs % page_size
 // and returns the storage-typed pointer to the token's row start (col 0) in
 // the region's pool. Returns nullptr when unconfigured / out of range —
 // callers keep the pre-paging nullptr semantics (skip the write; read 0.0,
 // which is the pos-mask's arithmetic identity).
 //
-// The FA layout is a WIDE page: one page holds KV_PAGE_SIZE tokens of ALL FA
-// layers (page table is per slot, shared by every FA layer of the sequence).
-// GDN regions are NOT paged — callers keep using d.base for them.
+// The paged layout is a WIDE page: one page holds KV_PAGE_SIZE tokens of ALL
+// paged layers (the page table is per slot, shared by every paged layer of
+// the sequence). FixedState regions are NOT paged — callers keep using
+// d.base for them.
 __device__ inline void* KvFaTokenPtr(const KvRegionDesc& d, uint32_t slot,
                                      uint32_t pos_abs)
 {
     const KvCacheState* st = d_config.kv_cache;
     if (st == nullptr || st->configured == 0u) return nullptr;
-    if (slot >= st->max_slots || d.kind != (uint32_t)KvRegionKind::FaKv)
+    if (slot >= st->max_slots || d.kind != (uint32_t)KvRegionKind::PagedAppend)
         return nullptr;
     if (pos_abs >= d.cap) return nullptr;   // same drop/clamp as contiguous cap
-    const uint32_t page = st->fa_pages[slot][pos_abs / st->page_size];
+    const uint32_t page = st->slot_pages[slot][pos_abs / st->page_size];
     const uint64_t row =
-        (uint64_t)page * ((uint64_t)st->page_size * st->n_fa_layers) +
-        (uint64_t)d.fa_row * st->page_size + (pos_abs % st->page_size);
+        (uint64_t)page * ((uint64_t)st->page_size * st->n_paged_layers) +
+        (uint64_t)d.page_row * st->page_size + (pos_abs % st->page_size);
     return (char*)d.base + row * d.stride_elems * elem_size_bytes(d.dtype);
 }
 
@@ -72,13 +73,13 @@ __device__ inline void KvWriteRange(uint32_t slot, const KvRegionDesc& d,
     if (d.base == nullptr || src == nullptr || n_elems == 0u) return;
     if (d.dtype != DType::BF16 && d.dtype != DType::F32) return;
     char* base;
-    if (d.kind == (uint32_t)KvRegionKind::FaKv) {
-        // Paged FA: one call writes one token row (n_elems ≤ stride_elems).
+    if (d.kind == (uint32_t)KvRegionKind::PagedAppend) {
+        // PagedAppend: one call writes one token row (n_elems ≤ stride_elems).
         void* row = KvFaTokenPtr(d, slot, pos_abs);
         if (row == nullptr || n_elems > d.stride_elems) return;
         base = (char*)row;
     } else {
-        // GDN overwrite block: the whole region is the "row" (pos ignored,
+        // FixedState overwrite block: the whole region is the "row" (pos ignored,
         // matching the pre-paging layout).
         if (n_elems > d.stride_elems) return;
         base = (char*)d.base;
@@ -93,7 +94,7 @@ __device__ inline void KvWriteRange(uint32_t slot, const KvRegionDesc& d,
 }
 
 // Read n_elems elements at absolute position pos_abs, widening to F32. Reads
-// past the region clamp to zero-fill (the FA read path is pos-masked by the
+// past the region clamp to zero-fill (the paged read path is pos-masked by the
 // caller anyway; zero is the mask's arithmetic identity, not a data source).
 __device__ inline void KvReadRange(uint32_t slot, const KvRegionDesc& d,
                                    uint32_t pos_abs, float* dst,
@@ -101,7 +102,7 @@ __device__ inline void KvReadRange(uint32_t slot, const KvRegionDesc& d,
 {
     if (d.base == nullptr || dst == nullptr || n_elems == 0u) return;
     char* base = nullptr;
-    if (d.kind == (uint32_t)KvRegionKind::FaKv) {
+    if (d.kind == (uint32_t)KvRegionKind::PagedAppend) {
         void* row = KvFaTokenPtr(d, slot, pos_abs);
         if (row != nullptr && n_elems <= d.stride_elems) base = (char*)row;
     } else if (n_elems <= d.stride_elems) {
@@ -122,11 +123,12 @@ __device__ inline void KvReadRange(uint32_t slot, const KvRegionDesc& d,
     }
 }
 
-// Advance the committed-token head pointer by n (FA bookkeeping only — reads
+// Advance the committed-token head pointer by n (PagedAppend bookkeeping
+// only — reads
 // are pos-masked and do not consult len; design §3.1 append semantics).
 __device__ inline void KvAdvance(const KvRegionDesc& d, uint32_t n)
 {
-    if (d.kind != (uint32_t)KvRegionKind::FaKv) return;
+    if (d.kind != (uint32_t)KvRegionKind::PagedAppend) return;
     KvRegionDesc* mutable_d = const_cast<KvRegionDesc*>(&d);
     const uint32_t next = mutable_d->len + n;
     mutable_d->len = (next <= d.cap) ? next : d.cap;

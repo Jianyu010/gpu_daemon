@@ -110,7 +110,7 @@ Status DumpAudit(FILE*);                          // 逐 (seq,layer) len/校验�
 
 **多 batch 并发正确性**:不同 (seq,layer) → 不同描述符 → 无共享可写区;同一 (seq,layer) 的写由程序链串行化;跨步顺序由 daemon 的"terminal 后才喂下一步"保证(terminal = 全链完成,含全部 write 的可见性)。
 
-> **2026-09-30 页化演进**:FA 段从每 slot 整段连续区改为**页池**(一页 = 16 token × 全部 FA 层的宽页),经 per-slot 页表 `KvCacheState::fa_pages[slot]` 间接寻址;GDN 固定态块保持连续。设备契约仍是 **TAPID 自有页表**(同一 DMA 逐行发布通道),填表人可插拔:独立模式用内置分配器(`TAPID_KV_SCRAMBLE=1` 可发乱序页验证跨页 gather),vLLM 模式由 runner 每步把 FA cache group 的 block id 经新增 `tapid_kv_set_pages` 写入同一张表——引擎拥有页分配决策,设备侧不知晓 vLLM 数据结构。发布顺序铁律:页行先于 region 行(cap/in_use);零页策略:仅对新归属页清零。设备侧改动收敛于 `KvFaTokenPtr` 取址 + qk_norm_rope 写行(KvStoreElem)与 full_attn M==1 读行两处;v0 池容量仍按最坏情况预留,不省显存。详见 `vllm_integration.md` "Paged KV" 一节。
+> **2026-09-30 页化演进**:FA 段从每 slot 整段连续区改为**页池**(一页 = 16 token × 全部 FA 层的宽页),经 per-slot 页表 `KvCacheState::slot_pages[slot]` 间接寻址;GDN 固定态块保持连续。设备契约仍是 **TAPID 自有页表**(同一 DMA 逐行发布通道),填表人可插拔:独立模式用内置分配器(`TAPID_KV_SCRAMBLE=1` 可发乱序页验证跨页 gather),vLLM 模式由 runner 每步把 FA cache group 的 block id 经新增 `tapid_kv_set_pages` 写入同一张表——引擎拥有页分配决策,设备侧不知晓 vLLM 数据结构。发布顺序铁律:页行先于 region 行(cap/in_use);零页策略:仅对新归属页清零。设备侧改动收敛于 `KvFaTokenPtr` 取址 + qk_norm_rope 写行(KvStoreElem)与 full_attn M==1 读行两处;v0 池容量仍按最坏情况预留,不省显存。详见 `vllm_integration.md` "Paged KV" 一节。
 
 **offload**:v1 直接回收(discard);wheel 通知 CPU 清理留演进(§9)。
 
