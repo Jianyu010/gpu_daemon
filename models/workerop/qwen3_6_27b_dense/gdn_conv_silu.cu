@@ -30,29 +30,59 @@ constexpr uint32_t CONV_WIDTH = qwen27b::kLinConvWidth;  // 4
 // PARITY BUFFERS: buf[p % 3][c] holds input row (absolute position) p,
 // channel c.
 //
-//   read  — a tap at block-relative src_row < 0 needs absolute position
-//           q = P0 + src_row (P0 = block start pos, from the TokenId sidecar):
-//           q < 0 → no history, contributes 0 (fresh sequence, matches the
-//           pre-decode zero behavior); else acc += buf[q % 3][c] * w[c][tap].
+//   read  — a tap reaching before the row's own sequence history needs
+//           absolute position q. Review 1.6: the tap's source is IN-BLOCK
+//           iff block row rr = r-(3-tap) carries the SAME seq_id as r
+//           (rows of one sequence are contiguous); otherwise it is history
+//           of r's sequence at q = side[r].pos - (r - rr). Identical to the
+//           old P0 + src_row arithmetic for single-sequence blocks, where
+//           side[r].pos == P0 + r. q < 0 → no history, contributes 0
+//           (fresh sequence, matches the pre-decode zero behavior).
 //   write — the CTA computing output (row r, col c) commits the raw input
-//           value: buf[(P0 + r) % 3][c] = input[r][c], for the trailing rows
-//           r >= N-3 (N = src_row_n). Exactly one CTA owns each (row, col)
-//           output element, so each buffer cell has a single writer.
+//           value: buf[side[r].pos % 3][c] = input[r][c]. Exactly one CTA
+//           owns each (row, col) output element, so each buffer cell has a
+//           single writer.
 //
-//   RACE-FREEDOM: within one launch, readers touch buf[q % 3] with q < P0;
-//   writers touch buf[(P0 + r) % 3] with r >= N-3. Two shapes occur in the
-//   decode flow, and both are safe:
-//     * decode (N == 1): the tap at src_row == -3 reads buf[P0 % 3][c] — the
-//       SAME buffer the commit overwrites (P0-3 ≡ P0 mod 3). Safe because
-//       per channel c the only reader and the only writer are the same
-//       thread: the element (0, c) owner reads its taps in the loop and
-//       commits after, in program order. No other element touches
-//       window channel c.
-//     * first prefill (P0 == 0): every tap has q < 0 → no reads at all;
-//       the three committed rows map to three distinct buffers, one writer
-//       cell each.
-//   A multi-row block with P0 > 0 (chunked prefill) WOULD overlap cross-CTA
-//   and is NOT supported — the runner contract keeps prefill single-block.
+//   RACE-FREEDOM (per sequence; different sequences own different windows):
+//     * single-row segment (a decode row, review 1.6): the tap 3 back reads
+//       buf[P % 3][c] — the SAME buffer the commit overwrites (P-3 ≡ P
+//       mod 3). Safe because per channel c the only reader and the only
+//       writer are the same thread: the element (r, c) owner reads its taps
+//       in the loop and commits after, in program order.
+//     * multi-row first-prefill segment (P0 == 0): every history tap has
+//       q < 0 → no window reads at all; the three committed rows map to
+//       three distinct buffers, one writer cell each.
+//     * a multi-row segment with P0 > 0 (chunked prefill) WOULD overlap
+//       cross-CTA and is NOT supported — the runner contract keeps prefill
+//       single-block. Detected per row below as "multi-row segment AND this
+//       row's taps read the window" → no commit (honest truncation, not a
+//       silent race).
+// Review 1.6 per-row segment tests. Rows of one sequence are contiguous in
+// a block, so sequence adjacency is a sidecar seq_id compare against the
+// BLOCK's real rows (ctx.src_row_n) — a tile may be narrower than the
+// segment it slices, but taps and commits are segment-scoped, never
+// tile-scoped.
+// True when a row 1..3 ahead of r (within the sidecar's real rows) belongs
+// to r's sequence — i.e. r is NOT one of the segment's trailing 3 rows.
+__device__ __forceinline__ bool SeqRowAhead(
+    const TokenId* side, uint32_t r, uint32_t side_rows)
+{
+    if (side == nullptr) return false;
+    for (uint32_t i = 1u; i < CONV_WIDTH; i++) {
+        const uint32_t rr = r + i;
+        if (rr >= side_rows) break;
+        if (side[rr].seq_id == side[r].seq_id) return true;
+    }
+    return false;
+}
+// True when block row r-1 belongs to r's sequence — i.e. r's segment has
+// more than one row in this block.
+__device__ __forceinline__ bool SeqRowBehind(const TokenId* side, uint32_t r)
+{
+    return side != nullptr && r > 0u &&
+           side[r - 1u].seq_id == side[r].seq_id;
+}
+
 __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
 {
     const bool encoded =
@@ -74,40 +104,46 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
     const tapid::RuntimeInput conv_weight(ctx.wt_[0], ctx.weight_dtype(0));
     const tapid::RuntimeOutput output(ctx.out_, ctx.out_dtype);
 
-    // §3.1: decode window state. Region exists only when KvConfigure armed
-    // the slot; the explicit kind check separates fixed-state regions (this
-    // operator's parity window) from paged-append regions (issue #190 review
-    // 1.2: dtype is storage width, not region identity).
+    // §3.1: decode window state, per row (review 1.6). The region exists
+    // only when KvConfigure armed the slot; the explicit kind check
+    // separates fixed-state regions (this operator's parity window) from
+    // paged-append regions (issue #190 review 1.2: dtype is storage width,
+    // not region identity).
     const TokenId* side = ctx.token_in_[0];
-    const tapid::KvStateView& reg = ctx.state();
-    uint32_t pos0 = 0u;                       // block start absolute position
-    uint32_t seq_rows = (ctx.src_row_n != 0u) ? ctx.src_row_n : n_rows;
-    // Explicit kind guard (review 1.2: dtype is storage width, not region
-    // identity): only a fixed-state region carries the conv parity window.
-    const bool reg_ok = (side != nullptr) && reg.is_fixed_state();
-    if (reg_ok) pos0 = (uint32_t)side[0].pos;
-    float* win = reg_ok
-        ? (float*)reg.state_block() + (uint64_t)qwen27b::kGdnSsmElems : nullptr;
-    // Commit only in the shapes the runner produces (see race-freedom note).
-    const bool win_commit = (win != nullptr) && (seq_rows == 1u || pos0 == 0u);
+    const uint32_t side_rows =
+        (ctx.src_row_n != 0u) ? ctx.src_row_n : n_rows;
 
     for (uint32_t k = ctx.tl.linear_id; k < n_rows * n_cols; k += ctx.tl.stride) {
         const uint32_t r = ctx.row_beg + k / n_cols;
         const uint32_t c = ctx.col_beg + k % n_cols;
 
         if (c < QKV_DIM) {
+            const tapid::KvStateView& reg = ctx.state_for_row(r);
+            // Explicit kind guard (review 1.2): only a fixed-state region
+            // carries the conv parity window.
+            const bool reg_ok = (side != nullptr) && reg.is_fixed_state();
+            float* win = reg_ok
+                ? (float*)reg.state_block() + (uint64_t)qwen27b::kGdnSsmElems
+                : nullptr;
+
             // Causal depthwise conv: output[r] sees input[r-3..r].
             float acc = 0.0f;
+            bool reads_window = false;   // any history tap with q >= 0
             for (uint32_t tap = 0; tap < CONV_WIDTH; tap++) {
-                const int src_row = (int)r - (int)(CONV_WIDTH - 1 - tap);
-                if (src_row >= 0) {
+                const int back = (int)(CONV_WIDTH - 1u - tap);
+                const int src_row = (int)r - back;
+                const bool in_block =
+                    (side != nullptr) && src_row >= 0 &&
+                    side[src_row].seq_id == side[r].seq_id;
+                if (in_block) {
                     acc += input[(uint64_t)src_row * ctx.in_stride + c]
                          * conv_weight[(uint64_t)c * CONV_WIDTH + tap];
                 } else if (win != nullptr) {
-                    // §3.1: tap reaches before the block — parity buffer of
-                    // the absolute position it names.
-                    const int q = (int)pos0 + src_row;
+                    // §3.1: tap reaches before r's in-block history —
+                    // parity buffer of the absolute position it names.
+                    const int q = (int)side[r].pos - back;
                     if (q >= 0) {
+                        reads_window = true;
                         acc += win[(uint64_t)(q % 3) * QKV_DIM + c]
                              * conv_weight[(uint64_t)c * CONV_WIDTH + tap];
                     }
@@ -116,12 +152,21 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
             // SiLU: x * sigmoid(x)
             output[(uint64_t)r * ctx.out_stride + c] =
                 acc * (1.0f / (1.0f + expf(-acc)));
-            // §3.1: commit the raw input value of the trailing rows (single
-            // writer per cell; write buffer is disjoint from this launch's
-            // read buffers — see the race-freedom note above).
-            if (win_commit && (int)r >= (int)seq_rows - (int)(CONV_WIDTH - 1u)) {
-                win[(uint64_t)((pos0 + r) % 3u) * QKV_DIM + c] =
-                    input[(uint64_t)r * ctx.in_stride + c];
+
+            // §3.1: commit the raw input value of each sequence's trailing
+            // rows (single writer per cell; write buffer disjoint from this
+            // launch's read buffers — see the race-freedom note above).
+            // Trailing-3 test: no same-sequence row 1..3 rows ahead in the
+            // block. Race gate: a single-row segment is always safe (same
+            // thread); a multi-row segment may commit only when its rows
+            // read no window cells (first prefill, q < 0 everywhere).
+            if (win != nullptr) {
+                const bool trailing = !SeqRowAhead(side, r, side_rows);
+                const bool solo_row = !SeqRowBehind(side, r);
+                if (trailing && (solo_row || !reads_window)) {
+                    win[(uint64_t)((uint32_t)side[r].pos % 3u) * QKV_DIM + c] =
+                        input[(uint64_t)r * ctx.in_stride + c];
+                }
             }
         } else {
             // Pass through: z, ba

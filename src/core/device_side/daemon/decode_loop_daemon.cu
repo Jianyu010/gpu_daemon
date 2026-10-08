@@ -57,30 +57,13 @@ __device__ void NotifyDecodeLoopTerminal(DataBlock* cleaning_output)
 
     const uint32_t rows = cleaning_output->token_row_n;
     if (rows == 0u) return;
-    const TokenId tid = cleaning_output->token_id[rows - 1u];
-    // Review 1.4: route by sequence RESOLUTION, not by id value — the row's
-    // 64-bit seq_id maps through the identity table; anything else (golden
-    // runs, probe paths, non-decode request ids) resolves to nothing. Loose
-    // resolution (in_use ignored) so a publish from a step that raced its
-    // slot's release still lands: the daemon counts that turn as the proof
-    // the step's kernel is done (review 1.4 Part 2 quiesce accounting).
-    const int slot = KvResolveSlotLoose(tid.seq_id);
-    if (slot < 0) return;   // not a decode sequence
-
-    DecodeSlotState& st = ctl->slot[slot];
-    if (st.active.load(cuda::memory_order_acquire) == 0u) {
-        // Released mid-flight: the work is DONE (the publish happens after
-        // the kernel's KV access), but the daemon must still observe the
-        // turn or its quiesce accounting never settles. Bump the mailbox
-        // WITHOUT writing done_token — the slot is idle/re-arming and the
-        // arm DMA rewrites the token word anyway.
-        st.done_gen.fetch_add(1u, cuda::memory_order_release);
-        return;
-    }
-
-    // [T,2] head contract: col 1 of the last row is the sampled token id.
-    // Rows live at the block's physical pitch (token_col_cap), like every
-    // producer; col 1 of an f32 row is exact for any vocab < 2^24.
+    // Review 1.6: EVERY row of a terminal block is one sequence's head
+    // result. A prefill terminal is [T,2] with all rows on one slot (only
+    // the last row carries the sampled token — pos == prompt_len-1); a
+    // batched-decode terminal is [M,2] with one row per slot. Demux per
+    // slot: remember each slot's LAST row, then publish once per slot —
+    // one turn per slot per block, matching the feed side (feeds[s]++ per
+    // fed slot per step), so the quiesce ledger stays self-consistent.
     const float* base =
         (d_config.term_out_arena != nullptr)
             ? (const float*)((char*)d_config.term_out_arena +
@@ -90,12 +73,47 @@ __device__ void NotifyDecodeLoopTerminal(DataBlock* cleaning_output)
     const uint32_t pitch = (cleaning_output->token_col_cap != 0u)
                                ? cleaning_output->token_col_cap
                                : 2u;
-    st.done_token = (uint32_t)base[(uint64_t)(rows - 1u) * pitch + 1u];
-    // Publish done_token BEFORE bumping done_gen: the poller reads done_token
-    // only after observing the gen bump, so this fence + release-add is the
-    // mailbox release edge (same shape as the #164 publish below the seam).
-    __threadfence();
-    st.done_gen.fetch_add(1u, cuda::memory_order_release);
+
+    int last_row[MAX_DECODE_SLOTS];
+    for (uint32_t s = 0u; s < MAX_DECODE_SLOTS; s++) last_row[s] = -1;
+    for (uint32_t r = 0u; r < rows; r++) {
+        // Review 1.4: route by sequence RESOLUTION, not by id value — the
+        // row's 64-bit seq_id maps through the identity table; anything
+        // else (golden runs, probe paths, non-decode request ids) resolves
+        // to nothing. Loose resolution (in_use ignored) so a publish from a
+        // step that raced its slot's release still lands: the daemon counts
+        // that turn as the proof the step's kernel is done (review 1.4
+        // Part 2 quiesce accounting).
+        const int slot = KvResolveSlotLoose(cleaning_output->token_id[r].seq_id);
+        if (slot >= 0 && (uint32_t)slot < MAX_DECODE_SLOTS)
+            last_row[slot] = (int)r;
+    }
+
+    for (uint32_t s = 0u; s < MAX_DECODE_SLOTS; s++) {
+        if (last_row[s] < 0) continue;   // no row of this slot in the block
+        DecodeSlotState& st = ctl->slot[s];
+        if (st.active.load(cuda::memory_order_acquire) == 0u) {
+            // Released mid-flight: the work is DONE (the publish happens
+            // after the kernel's KV access), but the daemon must still
+            // observe the turn or its quiesce accounting never settles.
+            // Bump the mailbox WITHOUT writing done_token — the slot is
+            // idle/re-arming and the arm DMA rewrites the token word anyway.
+            st.done_gen.fetch_add(1u, cuda::memory_order_release);
+            continue;
+        }
+
+        // Head contract: col 1 of the row is the sampled token id. Rows
+        // live at the block's physical pitch (token_col_cap), like every
+        // producer; col 1 of an f32 row is exact for any vocab < 2^24.
+        st.done_token =
+            (uint32_t)base[(uint64_t)last_row[s] * pitch + 1u];
+        // Publish done_token BEFORE bumping done_gen: the poller reads
+        // done_token only after observing the gen bump, so this fence +
+        // release-add is the mailbox release edge (same shape as the #164
+        // publish below the seam).
+        __threadfence();
+        st.done_gen.fetch_add(1u, cuda::memory_order_release);
+    }
 }
 
 // ---------------------------------------------------------------------------

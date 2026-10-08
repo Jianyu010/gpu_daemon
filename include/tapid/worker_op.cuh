@@ -103,6 +103,20 @@ struct TileCtx {
     // op-specific parameter words (e.g. SlowIdentity's DelayConfig via params.comm)
     // without any scheduler-only side channel.
     KernelParams params;
+    // Issue #190 review 1.6: per-row state bindings for multi-sequence
+    // blocks (batched decode). A block's rows may belong to different
+    // sequences; BuildTileCtx binds one KvStateView per DISTINCT sidecar
+    // seq_id among the tile's rows. state_ keeps the FIRST bound row's
+    // view, so single-sequence shapes (one prefill block; one decode row)
+    // behave exactly as review 1.1 specified. The trailing sentinel slot
+    // answers a lookup miss with an INVALID view instead of some other
+    // sequence's region — a block cannot carry more distinct sequences
+    // than there are decode slots (the feeders never interleave), so a
+    // miss is a structural bug, not a case to paper over.
+    static constexpr uint32_t MAX_ROW_SEQS = MAX_DECODE_SLOTS;
+    uint32_t    n_row_seqs_;    // 0 = no sidecar (golden/probe runs)
+    uint64_t    row_seq_[MAX_ROW_SEQS];
+    KvStateView row_state_[MAX_ROW_SEQS + 1u];   // last entry: invalid sentinel
     ThreadLayout tl;       // block-parallel iteration coordinates for the body
 
     // Typed front door: the body names the storage type it wants to load, the accumulator type
@@ -134,6 +148,19 @@ struct TileCtx {
     // bodies already null-check their operands, so the failure surfaces through the path
     // they have, at no cost on the hot path.
     __device__ const KvStateView& state() const { return state_; }
+    // Review 1.6: the state binding of ONE row. Single-sequence blocks
+    // (n_row_seqs_ == 1) resolve every row to the same view as state();
+    // a miss (row's sequence not bound — table overflow, structurally
+    // impossible) returns the invalid sentinel rather than a wrong
+    // region, so the body's existing !valid() guard fails safe.
+    __device__ const KvStateView& state_for_row(uint32_t row) const
+    {
+        if (n_row_seqs_ == 0u || token_in_[0] == nullptr) return state_;
+        const uint64_t seq = token_in_[0][row].seq_id;
+        for (uint32_t i = 0u; i < n_row_seqs_; i++)
+            if (row_seq_[i] == seq) return row_state_[i];
+        return row_state_[n_row_seqs_];
+    }
     __device__ uint32_t tp_degree() const { return tp_degree_; }
     __device__ uint32_t tp_rank() const { return tp_rank_; }
     __device__ bool adds_residual() const { return adds_residual_; }
@@ -511,44 +538,69 @@ __device__ inline tapid::TileCtx BuildTileCtx(
                           ? j.sb->input_blocks[0]->token_row_n
                           : 0u;         // issue #190 §3.3: real source rows
     {
-        // Issue #190 review 1.1: resolve the state binding for this block's
-        // (sequence, layer) — the weight channel's analog. Blocks are
-        // single-sequence (the runner submits one sequence per block; the
-        // decode daemon feeds one slot per step), so the first sidecar row
-        // identifies the sequence. The layer key is the block's program
-        // layer, stamped by StampOutputPc for every stage>0 consumer.
-        // Note: BuildTileCtx lives outside namespace tapid (the SDK wrapper
-        // half is global-namespace by design), so core kv types are named
-        // through tapid:: qualification. Review 1.4: the binding resolves by
-        // the row's 64-bit sequence identity (seq → (slot, gen) map) — never
-        // by casting the id into a slot index.
+        // Issue #190 review 1.1, generalized per-row in review 1.6: resolve
+        // the state binding(s) for this tile — the weight channel's analog.
+        // A block's rows may belong to different sequences (the batched
+        // decode block); bind one view per DISTINCT sidecar seq_id among the
+        // tile's rows. A single-sequence tile binds exactly one entry and
+        // state_ keeps its review-1.1 meaning. The layer key is the block's
+        // program layer, stamped by StampOutputPc for every stage>0
+        // consumer. Note: BuildTileCtx lives outside namespace tapid (the
+        // SDK wrapper half is global-namespace by design), so core kv types
+        // are named through tapid:: qualification. Review 1.4: bindings
+        // resolve by the row's 64-bit sequence identity (seq → (slot, gen)
+        // map) — never by casting the id into a slot index.
         ctx.state_ = tapid::KvStateView{};
+        ctx.n_row_seqs_ = 0u;
         const DataBlock* blk = (j.sb != nullptr && j.sb->n_input_blocks > 0u)
                                    ? j.sb->input_blocks[0] : nullptr;
         if (blk != nullptr && blk->token_id != nullptr) {
-            const tapid::KvRegionDesc* reg =
-                tapid::KvLookupSeq(blk->token_id[0].seq_id, blk->layer_idx);
-            if (reg != nullptr) {
-                const tapid::KvCacheState* kst = d_config.kv_cache;
-                const int slot = tapid::KvResolveSlot(
-                    blk->token_id[0].seq_id);
-                ctx.state_.base         = reg->base;
-                ctx.state_.kind         = reg->kind;
-                ctx.state_.cap          = reg->cap;
-                ctx.state_.stride_elems = reg->stride_elems;
-                ctx.state_.dtype        = reg->dtype;
+            const uint32_t side_rows = blk->token_row_n;
+            const uint32_t r_end = (ctx.row_end < side_rows)
+                                       ? ctx.row_end : side_rows;
+            const tapid::KvCacheState* kst = d_config.kv_cache;
+            for (uint32_t r = ctx.row_beg; r < r_end; r++) {
+                const uint64_t seq = blk->token_id[r].seq_id;
+                bool bound = false;
+                for (uint32_t i = 0u; i < ctx.n_row_seqs_; i++)
+                    bound = bound || (ctx.row_seq_[i] == seq);
+                if (bound) continue;
+                if (ctx.n_row_seqs_ >= tapid::TileCtx::MAX_ROW_SEQS) {
+                    // Structurally impossible (a block carries at most one
+                    // row per decode slot); stay loud rather than silently
+                    // binding a subset.
+                    printf("[gpu%u] BuildTileCtx: tile rows span more than %u "
+                           "sequences; state bindings incomplete\n",
+                           d_config.self_device_id,
+                           (unsigned)tapid::TileCtx::MAX_ROW_SEQS);
+                    break;
+                }
+                const tapid::KvRegionDesc* reg =
+                    tapid::KvLookupSeq(seq, blk->layer_idx);
+                if (reg == nullptr) continue;   // not a stateful layer here
+                tapid::KvStateView v;
+                v.base         = reg->base;
+                v.kind         = reg->kind;
+                v.cap          = reg->cap;
+                v.stride_elems = reg->stride_elems;
+                v.dtype        = reg->dtype;
+                const int slot = tapid::KvResolveSlot(seq);
                 if (slot >= 0) {
-                    ctx.state_.slot = (uint32_t)slot;
-                    ctx.state_.gen  = kst->slot_id[slot].gen;
+                    v.slot = (uint32_t)slot;
+                    v.gen  = kst->slot_id[slot].gen;
                 }
                 if (reg->kind == (uint32_t)tapid::KvRegionKind::PagedAppend &&
                     kst != nullptr && reg->base != nullptr && slot >= 0) {
-                    ctx.state_.pages          = kst->slot_pages[slot];
-                    ctx.state_.page_size      = kst->page_size;
-                    ctx.state_.page_row       = reg->page_row;
-                    ctx.state_.n_paged_layers = kst->n_paged_layers;
+                    v.pages          = kst->slot_pages[slot];
+                    v.page_size      = kst->page_size;
+                    v.page_row       = reg->page_row;
+                    v.n_paged_layers = kst->n_paged_layers;
                 }
+                ctx.row_seq_[ctx.n_row_seqs_]   = seq;
+                ctx.row_state_[ctx.n_row_seqs_] = v;
+                ctx.n_row_seqs_++;
             }
+            if (ctx.n_row_seqs_ > 0u) ctx.state_ = ctx.row_state_[0];
         }
     }
     ctx.params      = params;   // issue #33: body-visible stage parameter words

@@ -118,8 +118,10 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
         // only when KvConfigure armed the slot AND this layer is an FA layer —
         // golden/probe runs see an invalid view (!reg.valid()) and keep the
         // exact pre-decode behavior (RoPE pos = row index, no region writes).
+        // Review 1.6: the binding is PER ROW — a batched-decode block
+        // commits each row's K/V into its own sequence's region.
         const TokenId* side = ctx.token_in_[0];
-        const tapid::KvStateView& reg = ctx.state();
+        const tapid::KvStateView& reg = ctx.state_for_row(row);
         uint32_t pos_row = row;
         void* kv_row = nullptr;   // paged row base for this input row
         if (side != nullptr && reg.valid() && reg.is_paged()) {

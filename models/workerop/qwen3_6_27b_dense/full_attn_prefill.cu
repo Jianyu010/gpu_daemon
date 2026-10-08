@@ -78,32 +78,41 @@ __device__ bool FullAttnPrefillMicroBody(tapid::TileCtx& ctx)
     const float inv_sqrt_dk = rsqrtf((float)HD);
 
     // ------------------------------------------------------------------
-    // Issue #190 §3.4: M==1 decode attention. One query row (absolute
-    // position P, from the TokenId sidecar) attends the whole history
-    // 0..P from the slot's FA region — stage 1 (QkNormRope) has already
-    // committed this step's K/V at pos P, and the stage barrier makes
+    // Issue #190 §3.4: decode attention. Each query row (absolute position
+    // from the TokenId sidecar) attends the whole history 0..pos of ITS OWN
+    // sequence from that sequence's FA region — stage 1 (QkNormRope) has
+    // already committed this step's K/V at pos, and the stage barrier makes
     // those writes visible here, so the input row's own K/V is not read.
     //
-    // Split-K softmax: the 8 warps take keys by parity (p ≡ warp mod 8),
-    // each keeping an online-softmax partial (m, l, acc); a shared-memory
-    // merge rescales and sums the partials. Region rows past cap or an
-    // unconfigured slot fall through to the prefill path below.
+    // Review 1.6: a row is a decode row when its sidecar seq_rows == 1
+    // (one real row per sequence in the block). The old single-row decode
+    // block is the M==1 case of this loop and executes the identical
+    // instruction sequence. A batched-decode block runs the loop once per
+    // row, each against its own region view. A row whose view is invalid
+    // (!reg.valid(), golden run) or whose pos is past cap is not a live
+    // decode row: it falls back to self-attention — exactly what the old
+    // prefill path computed for a one-row block (softmax over the single
+    // in-block key is exactly v * gate), bit-for-bit.
     // ------------------------------------------------------------------
     const TokenId* dec_side = ctx.token_in_[0];
-    if (tile_h == 1u && ctx.src_row_n == 1u && dec_side != nullptr &&
-        HD == qwen27b::kHeadDim) {
-        const tapid::KvStateView& reg = ctx.state();
-        const uint32_t dec_pos = (uint32_t)dec_side[row_beg].pos;
-        if (reg.valid() && reg.is_paged() && dec_pos < reg.cap) {
+    if (dec_side != nullptr && HD == qwen27b::kHeadDim) {
+        bool all_decode = true;
+        for (uint32_t r = row_beg; r < row_end; r++)
+            all_decode = all_decode && (dec_side[r].seq_rows == 1u);
+        if (all_decode) {
+            for (uint32_t row = row_beg; row < row_end; row++) {
+            const tapid::KvStateView& reg = ctx.state_for_row(row);
+            const uint32_t dec_pos = (uint32_t)dec_side[row].pos;
+            if (reg.valid() && reg.is_paged() && dec_pos < reg.cap) {
             const uint32_t pos = dec_pos;
-            const uint32_t n_keys = pos + 1u;   // keys 0..P inclusive
+            const uint32_t n_keys = pos + 1u;   // keys 0..pos inclusive
 
             float q[kDimsPerLane] = {};
             #pragma unroll
             for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
                 const uint32_t d = lane + dd * 32u;
                 if (d < HD) {
-                    q[dd] = input[(uint64_t)row_beg * in_stride +
+                    q[dd] = input[(uint64_t)row * in_stride +
                                   head_idx * HD + d];
                 }
             }
@@ -189,18 +198,41 @@ __device__ bool FullAttnPrefillMicroBody(tapid::TileCtx& ctx)
                     for (uint32_t w = 0u; w < kWarps; w++)
                         a += s_acc[w * HD + d] * expf(s_m[w] - m);
                     float value = a / denom;
-                    const float gate = input[(uint64_t)row_beg * in_stride +
+                    const float gate = input[(uint64_t)row * in_stride +
                                              Q_DIM + head_idx * HD + d];
                     value *= SigmoidGate(gate);
-                    output[(uint64_t)row_beg * out_stride + col_beg + d] =
+                    output[(uint64_t)row * out_stride + col_beg + d] =
                         value;
                 }
             }
+            } else {
+                // Not a live decode row (golden run: invalid view; or pos
+                // past cap): self-attention fallback — softmax over exactly
+                // this row's own K is exactly v * gate, which is what the
+                // old prefill path computed for a one-row block,
+                // bit-for-bit.
+                #pragma unroll
+                for (uint32_t dd = 0u; dd < kDimsPerLane; dd++) {
+                    const uint32_t d = lane + dd * 32u;
+                    if (d < HD) {
+                        const float v = input[(uint64_t)row * in_stride +
+                                              V_OFF + kv_head * HD + d];
+                        const float gate =
+                            input[(uint64_t)row * in_stride +
+                                  Q_DIM + head_idx * HD + d];
+                        output[(uint64_t)row * out_stride + col_beg + d] =
+                            v * SigmoidGate(gate);
+                    }
+                }
+            }
+            // The merge smem is reused across row iterations; the barrier
+            // keeps row r's merge reads ahead of row r+1's partial writes.
+            __syncthreads();
+            }
             return true;
         }
-        // Invalid view (!reg.valid()) or pos past cap: not a live decode
-        // slot — fall through to the prefill path (plain causal attention
-        // over the in-block rows).
+        // Some row carries more than one real sequence row: a prefill
+        // block — the plain causal path below.
     }
 
     extern __shared__ float smem[];
