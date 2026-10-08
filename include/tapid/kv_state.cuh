@@ -39,6 +39,12 @@ struct KvStateView {
     uint64_t stride_elems = 0u;   // PagedAppend: elems per token;
                                   //   FixedState: whole-block elems
     DType    dtype{};             // storage width (configure-time parameter)
+    // Identity the binding was resolved under (issue #190 review 1.4): the
+    // slot index and the slot-identity generation at resolution time. Core
+    // validated gen at resolution; the fields ride the view for audit and
+    // for the per-row checks the multi-sequence blocks will need.
+    uint32_t slot = 0u;
+    uint32_t gen = 0u;
     // Paged indirection payload (null / 0 for FixedState):
     const uint32_t* pages = nullptr;   // this slot's page-id row
     uint32_t page_size = 0u;           // tokens per page

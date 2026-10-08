@@ -522,13 +522,16 @@ bool HostScheduler::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
                                     uint32_t max_new_tokens, std::string* error)
 {
     // No admission quiesce: the target slot's regions are idle (in_use=0), so
-    // the row publish races nothing.
+    // the row publish races nothing. The 64-bit sequence id is issued ONCE
+    // here and handed to every device (review 1.4: a TP group must bind the
+    // same identity everywhere).
+    const uint64_t seq = kv_next_seq_id_++;
     bool ok = true;
     std::string first_error;
     for (uint32_t i = 0; i < active_device_count_; i++) {
         std::string local_error;
         if (!agents_[i]->KvAllocSequence(slot, prompt_len, max_new_tokens,
-                                         local_error)) {
+                                         seq, local_error)) {
             if (ok) { ok = false; first_error = "[gpu" + std::to_string(i) + "] " + local_error; }
         }
     }

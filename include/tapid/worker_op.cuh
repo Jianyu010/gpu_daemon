@@ -519,24 +519,31 @@ __device__ inline tapid::TileCtx BuildTileCtx(
         // layer, stamped by StampOutputPc for every stage>0 consumer.
         // Note: BuildTileCtx lives outside namespace tapid (the SDK wrapper
         // half is global-namespace by design), so core kv types are named
-        // through tapid:: qualification.
+        // through tapid:: qualification. Review 1.4: the binding resolves by
+        // the row's 64-bit sequence identity (seq → (slot, gen) map) — never
+        // by casting the id into a slot index.
         ctx.state_ = tapid::KvStateView{};
         const DataBlock* blk = (j.sb != nullptr && j.sb->n_input_blocks > 0u)
                                    ? j.sb->input_blocks[0] : nullptr;
         if (blk != nullptr && blk->token_id != nullptr) {
             const tapid::KvRegionDesc* reg =
-                tapid::KvLookup((uint32_t)blk->token_id[0].seq_id,
-                                blk->layer_idx);
+                tapid::KvLookupSeq(blk->token_id[0].seq_id, blk->layer_idx);
             if (reg != nullptr) {
                 const tapid::KvCacheState* kst = d_config.kv_cache;
+                const int slot = tapid::KvResolveSlot(
+                    blk->token_id[0].seq_id);
                 ctx.state_.base         = reg->base;
                 ctx.state_.kind         = reg->kind;
                 ctx.state_.cap          = reg->cap;
                 ctx.state_.stride_elems = reg->stride_elems;
                 ctx.state_.dtype        = reg->dtype;
+                if (slot >= 0) {
+                    ctx.state_.slot = (uint32_t)slot;
+                    ctx.state_.gen  = kst->slot_id[slot].gen;
+                }
                 if (reg->kind == (uint32_t)tapid::KvRegionKind::PagedAppend &&
-                    kst != nullptr && reg->base != nullptr) {
-                    ctx.state_.pages          = kst->slot_pages[(uint32_t)blk->token_id[0].seq_id];
+                    kst != nullptr && reg->base != nullptr && slot >= 0) {
+                    ctx.state_.pages          = kst->slot_pages[slot];
                     ctx.state_.page_size      = kst->page_size;
                     ctx.state_.page_row       = reg->page_row;
                     ctx.state_.n_paged_layers = kst->n_paged_layers;

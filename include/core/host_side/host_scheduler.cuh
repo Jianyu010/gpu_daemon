@@ -307,6 +307,10 @@ public:
     bool IpcShutdownRequested() const;
 
 private:
+    // Sequence-id issuer for kv alloc (review 1.4): ONE counter for the whole
+    // scheduler so a TP group binds the same 64-bit id on every device.
+    // Starts at 1; 0 is the unbound sentinel.
+    uint64_t kv_next_seq_id_{1};
     void EnablePeerAccess();
     void AllocateSharedRouterMap();
     void WireUpCrossDevicePointers();

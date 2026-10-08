@@ -123,15 +123,47 @@ __device__ inline void KvReadRange(uint32_t slot, const KvRegionDesc& d,
     }
 }
 
-// Advance the committed-token head pointer by n (PagedAppend bookkeeping
-// only — reads
-// are pos-masked and do not consult len; design §3.1 append semantics).
-__device__ inline void KvAdvance(const KvRegionDesc& d, uint32_t n)
+// Sequence identity resolution (issue #190 review 1.4): the 64-bit
+// host-assigned seq_id riding TokenId maps to (slot, gen) through the
+// device-visible SlotIdentity table. Device code routes by RESOLUTION, never
+// by inspecting the id's value — a non-decode sequence simply resolves to
+// nothing.
+__device__ inline int KvResolveSlot(uint64_t seq_id)
 {
-    if (d.kind != (uint32_t)KvRegionKind::PagedAppend) return;
-    KvRegionDesc* mutable_d = const_cast<KvRegionDesc*>(&d);
-    const uint32_t next = mutable_d->len + n;
-    mutable_d->len = (next <= d.cap) ? next : d.cap;
+    const KvCacheState* st = d_config.kv_cache;
+    if (st == nullptr || st->configured == 0u) return -1;
+    for (uint32_t s = 0; s < st->max_slots; s++) {
+        if (st->slot_id[s].in_use != 0u && st->slot_id[s].seq_id == seq_id)
+            return (int)s;
+    }
+    return -1;
+}
+
+// The seq_id a slot's live generation owns (0 = no binding — unconfigured
+// table, or the daemon polled a slot between release and realloc).
+__device__ inline uint64_t KvSlotSeqId(uint32_t slot)
+{
+    const KvCacheState* st = d_config.kv_cache;
+    if (st == nullptr || st->configured == 0u || slot >= st->max_slots)
+        return 0u;
+    return (st->slot_id[slot].in_use != 0u) ? st->slot_id[slot].seq_id : 0u;
+}
+
+// Bind by sequence identity: resolve seq → slot, then take the region only
+// when the slot's identity gen still matches the region's gen. The gen
+// match is what drops a binding that raced a release/realloc instead of
+// silently handing a dead sequence's row identity the new generation's
+// region.
+__device__ inline const KvRegionDesc* KvLookupSeq(uint64_t seq_id,
+                                                  uint32_t layer)
+{
+    const int slot = KvResolveSlot(seq_id);
+    if (slot < 0) return nullptr;
+    const KvRegionDesc* d = KvLookup((uint32_t)slot, layer);
+    if (d == nullptr) return nullptr;
+    const KvCacheState* st = d_config.kv_cache;
+    if (st->slot_id[slot].gen != d->gen) return nullptr;
+    return d;
 }
 
 }  // namespace tapid

@@ -196,7 +196,8 @@ public:
                      DType paged_dtype, DType fixed_dtype,
                      const tapid::DecodeLoopCtl& decode_cfg, std::string& error);
     bool KvAllocSequence(uint32_t slot, uint32_t prompt_len,
-                         uint32_t max_new_tokens, std::string& error);
+                         uint32_t max_new_tokens, uint64_t seq,
+                         std::string& error);
     bool KvReleaseSequence(uint32_t slot, std::string& error);
     // External page-table filler (vLLM mode): replace the slot's FA page row
     // with caller-supplied page ids. Zeroes only pages new to the slot; hands
@@ -205,6 +206,11 @@ public:
     bool KvSetPages(uint32_t slot, const uint32_t* page_ids, uint32_t n_pages,
                     std::string& error);
     bool KvDumpAudit(std::string& out);
+    // Review 1.4: the seq_id a request_id stamps into TokenId. A request_id
+    // that names an armed slot maps to that slot's 64-bit sequence identity;
+    // anything else passes through unchanged (non-decode submissions keep
+    // their client key as identity).
+    uint64_t ResolveSeqId(uint64_t request_id) const;
     tapid::KvCacheState*  GetDeviceKvCache()   const { return d_kv_cache_; }
     tapid::DecodeLoopCtl* GetDeviceDecodeCtl() const { return d_decode_ctl_; }
     // Dedicated non-blocking stream used by DenseWeight upload (CODEX-P1-001/P1-002).
@@ -458,10 +464,22 @@ private:
     std::vector<uint32_t> kv_free_pages_;
     uint64_t              kv_page_bytes_{0};   // one wide page, bytes
     uint32_t              kv_total_pages_{0};  // free-list size at Configure
-    // Pages the INTERNAL allocator handed each slot (freed back at release).
-    // Empty once an external filler (KvSetPages) takes the slot over — the
-    // filler's ids are the caller's accounting, never re-mixed into the list.
+    // Pages the INTERNAL allocator handed each slot. Review 1.4 lifecycle:
+    // release does NOT return them to the free list — they stay HELD by the
+    // slot until its next alloc reuses/extends them, so an async ghost step
+    // from the released generation can never write into a page another
+    // sequence owns. (The daemon-confirmed quiesce handshake will own the
+    // eventual return; until then the free list never grows back and the
+    // audit shows held pages per slot.) Empty once an external filler
+    // (KvSetPages) takes the slot over — the filler's ids are the caller's
+    // accounting, never re-mixed into the list.
     std::vector<uint32_t> kv_slot_internal_pages_[tapid::MAX_DECODE_SLOTS];
+    // Sequence identity (review 1.4): the 64-bit id of each slot's live
+    // generation. Assigned by HostScheduler (ONE counter for all devices —
+    // a TP group must bind the same id everywhere) and mirrored into the
+    // device SlotIdentity table at alloc/release. Also the TokenId.seq_id
+    // stamp source for host-fed terminal rows (io_interface).
+    uint64_t kv_slot_seq_[tapid::MAX_DECODE_SLOTS] = {};
     tapid::DecodeLoopCtl* d_decode_ctl_{nullptr};
     tapid::DecodeLoopCtl* h_decode_ctl_staging_{nullptr}; // pinned, host mirror
     uint32_t*    h_term_hint_stage_{nullptr};   // [2][N_TERMINAL], pinned

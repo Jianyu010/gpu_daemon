@@ -91,6 +91,11 @@ struct KvCacheState {
     uint32_t n_paged_layers;   // paged-layer count (wide-page layer span)
     uint32_t pad0;
     uint32_t pad1;
+    // Sequence identity map (review 1.4): seq_id → (slot, gen). Published by
+    // the host BEFORE the slot's region rows on alloc, and invalidated
+    // (in_use=0, gen bump) FIRST on release — a binding resolved from a row
+    // that raced the release fails the gen match and drops.
+    SlotIdentity slot_id[MAX_DECODE_SLOTS];
     KvRegionDesc regions[MAX_DECODE_SLOTS][MAX_LAYERS];
     // Per-slot page-id lists, shared by all paged layers of the slot. Entries
     // beyond a slot's committed page count are 0 — a position maps through
@@ -109,20 +114,44 @@ struct KvCacheState {
 
 
 // ---------------------------------------------------------------------------
+// Per-slot sequence identity (issue #190 review 1.4). The client-facing
+// handle (request_id / pyshim "slot") is the slot index; the SEQUENCE
+// identity is a host-assigned 64-bit unique id that rides TokenId and is
+// resolved to (slot, gen) through this device-visible table. A sequence
+// released and a slot reused can therefore never be confused, and device
+// code never inspects an id's VALUE to decide decode-vs-not.
+// ---------------------------------------------------------------------------
+struct SlotIdentity {
+    uint64_t seq_id;   // 0 = slot unbound; monotonic host counter otherwise
+    uint32_t gen;      // mirrors the slot's region gens (bumped on alloc/release)
+    uint32_t in_use;   // 1 between alloc and release
+};
+
+// ---------------------------------------------------------------------------
 // Decode-loop daemon control plane (design §3.2). One HBM struct per device;
 // the SBW terminal-publish seam and the daemon CTA coordinate through it.
 // The host arms/cancels slots by DMA over the whole struct.
+//
+// Field ownership (review 1.4: the arm/cancel DMA must never clobber a
+// device-owned word — a full-struct copy used to push a STALE host mirror of
+// done_gen over the device's monotonic counter, regressing the mailbox
+// sequence and letting a previous generation's late publish fire a ghost
+// feed). done_gen therefore sits LAST, and the arm DMA covers only
+// offsetof(DecodeSlotState, done_gen) bytes.
+//   host-owned  : active, remaining (set), done (clear), pos (arm-time init)
+//   device-owned: done_gen, pos (after arm), done_token, fed_steps,
+//                 remaining (decrement)
 // ---------------------------------------------------------------------------
 
 struct DecodeSlotState {
     cuda::atomic<uint32_t, cuda::thread_scope_device> active;     // host arms/cancels
     cuda::atomic<uint32_t, cuda::thread_scope_device> remaining;  // feed budget (host sets, daemon decrements)
     cuda::atomic<uint32_t, cuda::thread_scope_device> done;       // terminal reached (EOS / budget / cancel)
-    cuda::atomic<uint32_t, cuda::thread_scope_device> done_gen;   // SBW mailbox seq — monotonic, never reset
-    uint32_t pos;            // committed tokens = next feed position (daemon-owned)
-    uint32_t done_token;     // last head output col1 ([T,2] contract, SBW writes)
+    uint32_t pos;            // committed tokens = next feed position (host inits at arm, daemon owns after)
+    uint32_t done_token;     // last head output col1 ([T,2] contract, terminal seam writes)
     uint32_t fed_steps;      // daemon bookkeeping: steps fed this generation
     uint32_t pad0;
+    cuda::atomic<uint32_t, cuda::thread_scope_device> done_gen;   // SBW mailbox seq — DEVICE-OWNED, monotonic, never reset, never host-written
 };
 
 struct DecodeLoopCtl {

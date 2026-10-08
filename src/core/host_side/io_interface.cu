@@ -233,8 +233,13 @@ void DeviceAgent::DrainTokenQueue()
                     //   device HBM, so stage on host + copy. n_rows_meta was set at allocation.
                     if (ti->token_id) {
                         std::vector<TokenId> stage(ti->token_row_n);
+                        // Review 1.4: a request_id naming an armed slot
+                        // stamps that slot's 64-bit sequence identity, so
+                        // the prefill rows and the daemon's fed rows bind
+                        // as ONE sequence through the identity table.
+                        const uint64_t seq = ResolveSeqId(req.request_id);
                         for (uint32_t r = 0; r < ti->token_row_n; ++r) {
-                            stage[r].seq_id   = (uint64_t)req.request_id;
+                            stage[r].seq_id   = seq;
                             stage[r].pos      = r;
                             // D1.8/#34: rows this sequence contributes in this window —
                             // the per-sequence re-gather gate unit.

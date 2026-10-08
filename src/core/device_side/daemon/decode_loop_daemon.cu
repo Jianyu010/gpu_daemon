@@ -17,9 +17,11 @@
 // JobIssuer claims B_READY → B_INUSE, this daemon claims B_CLEANED →
 // B_FILLING. The residual overlap is a host DrainTokenQueue fill racing a
 // daemon fill on the same B_CLEANED block; the runner contract (prefill for a
-// slot is submitted before the slot is armed, and non-decode request ids stay
-// outside [0, MAX_DECODE_SLOTS) while slots are armed) keeps host submissions
-// out of that window in the vLLM flow.
+// slot is submitted before the slot is armed) keeps host submissions out of
+// that window in the vLLM flow. Review 1.4 removed the other caller-side
+// rule ("non-decode request ids stay outside [0, MAX_DECODE_SLOTS)"):
+// terminal routing and the KV binding now resolve through the sequence
+// identity table instead of inspecting id values.
 
 #include <cstdint>
 #include <cuda_bf16.h>
@@ -45,8 +47,11 @@ __device__ void NotifyDecodeLoopTerminal(DataBlock* cleaning_output)
     const uint32_t rows = cleaning_output->token_row_n;
     if (rows == 0u) return;
     const TokenId tid = cleaning_output->token_id[rows - 1u];
-    const uint32_t slot = (uint32_t)tid.seq_id;
-    if (slot >= (uint32_t)MAX_DECODE_SLOTS) return;   // not a decode sequence
+    // Review 1.4: route by sequence RESOLUTION, not by id value — the row's
+    // 64-bit seq_id maps through the identity table; anything else (golden
+    // runs, probe paths, non-decode request ids) resolves to nothing.
+    const int slot = KvResolveSlot(tid.seq_id);
+    if (slot < 0) return;   // not a decode sequence
 
     DecodeSlotState& st = ctl->slot[slot];
     if (st.active.load(cuda::memory_order_acquire) == 0u) return;
@@ -83,6 +88,12 @@ __device__ bool DecodeFeedSlot(uint32_t slot, uint32_t token, uint32_t pos)
 {
     DecodeLoopCtl* ctl = d_config.decode_ctl;
     if (ctl == nullptr || d_config.program == nullptr) return false;
+
+    // Identity gate first (review 1.4), BEFORE any block is claimed: no live
+    // binding means the slot was released mid-poll — refuse the feed without
+    // touching the terminal-input pool.
+    const uint64_t seq = KvSlotSeqId(slot);
+    if (seq == 0u) return false;
 
     // 1. Claim a clean terminal-input block (host-feeder handoff; see the
     //    claim-concurrency note in the file comment). SubstrateTryClaimStatus
@@ -130,7 +141,10 @@ __device__ bool DecodeFeedSlot(uint32_t slot, uint32_t token, uint32_t pos)
     blk->token_row_n = 1u;
     blk->token_col_n = ctl->hidden;
     blk->expert_id   = 0u;
-    blk->request_id  = (uint64_t)slot;      // §3.4: request_id == slot
+    // request_id is the CLIENT correlation key (ResultStore key — the
+    // runner fetches by the slot handle it armed); the row's true identity
+    // is TokenId.seq_id, stamped below from the identity table (review 1.4).
+    blk->request_id  = (uint64_t)slot;
     blk->dtype       = DType::F32;
     blk->pc          = d_config.program->entry_pc;
     blk->block_class = BlockClass{};
@@ -138,9 +152,11 @@ __device__ bool DecodeFeedSlot(uint32_t slot, uint32_t token, uint32_t pos)
 
     // 4. TokenId sidecar: identity of the fed row — pos is the absolute
     //    sequence position (the RoPE/mask authority for the M==1 operators).
+    //    seq_id is the slot's host-assigned 64-bit sequence identity (review
+    //    1.4), not the slot index.
     if (blk->token_id != nullptr) {
         TokenId tid{};
-        tid.seq_id   = (uint64_t)slot;
+        tid.seq_id   = seq;
         tid.pos      = pos;
         tid.seq_rows = 1u;
         blk->token_id[0] = tid;
