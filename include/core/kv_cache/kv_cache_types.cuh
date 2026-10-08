@@ -82,6 +82,20 @@ struct KvRegionDesc {
 // at launch, stable for the daemon lifetime); the CONTENTS are republished by
 // the host on Configure/Alloc/Release — readers always go through the pointer,
 // never a constant-memory snapshot.
+// ---------------------------------------------------------------------------
+// Per-slot sequence identity (issue #190 review 1.4). The client-facing
+// handle (request_id / pyshim "slot") is the slot index; the SEQUENCE
+// identity is a host-assigned 64-bit unique id that rides TokenId and is
+// resolved to (slot, gen) through this device-visible table. A sequence
+// released and a slot reused can therefore never be confused, and device
+// code never inspects an id's VALUE to decide decode-vs-not.
+// ---------------------------------------------------------------------------
+struct SlotIdentity {
+    uint64_t seq_id;   // 0 = slot unbound; monotonic host counter otherwise
+    uint32_t gen;      // mirrors the slot's region gens (bumped on alloc/release)
+    uint32_t in_use;   // 1 between alloc and release
+};
+
 struct KvCacheState {
     uint32_t max_slots;
     uint32_t max_layers;
@@ -112,20 +126,6 @@ struct KvCacheState {
 
 // (device API lives in kv_cache_mgr.cuh, which includes device_config.cuh)
 
-
-// ---------------------------------------------------------------------------
-// Per-slot sequence identity (issue #190 review 1.4). The client-facing
-// handle (request_id / pyshim "slot") is the slot index; the SEQUENCE
-// identity is a host-assigned 64-bit unique id that rides TokenId and is
-// resolved to (slot, gen) through this device-visible table. A sequence
-// released and a slot reused can therefore never be confused, and device
-// code never inspects an id's VALUE to decide decode-vs-not.
-// ---------------------------------------------------------------------------
-struct SlotIdentity {
-    uint64_t seq_id;   // 0 = slot unbound; monotonic host counter otherwise
-    uint32_t gen;      // mirrors the slot's region gens (bumped on alloc/release)
-    uint32_t in_use;   // 1 between alloc and release
-};
 
 // ---------------------------------------------------------------------------
 // Decode-loop daemon control plane (design §3.2). One HBM struct per device;
