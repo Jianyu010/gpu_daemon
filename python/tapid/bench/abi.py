@@ -348,11 +348,14 @@ def _declare(lib: ctypes.CDLL) -> None:
         ]
         lib.tapid_fetch_with_token_ids.restype = ctypes.c_int64
     if hasattr(lib, "tapid_kv_configure"):
+        # (handle, max_slots, max_len, kinds*, n_layers, paged_stride_elems,
+        #  fixed_state_elems, paged_dtype, fixed_dtype, eos_id, timeout_ms)
+        # — review 1.3 dropped the embed_layer/embed_role/hidden keys.
         lib.tapid_kv_configure.argtypes = [
             ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
             ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
             ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint32,
-            ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.c_uint32,
             ctypes.c_uint32,
         ]
         lib.tapid_kv_configure.restype = ctypes.c_int
