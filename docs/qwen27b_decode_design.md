@@ -141,6 +141,8 @@ Status DumpAudit(FILE*);                          // 逐 (seq,layer) len/校验�
 
 **[验证]** ①daemon 与 io_interface 复刻路径的状态机一致性(镜像先行、epoch、B_CLEANED);②N=1(纯 prefill)时 daemon 完全旁路;③EOS 与 max_new_tokens 双终止都可达;④release 后 daemon 步间退出(取消路径)。
 
+**[review 1.5 更新:daemon CTA 退役,回边接管]** 上图的轮询循环不再是常驻 CTA:head 完成点(CleanupTail)自己闭合回边——`DecodeBackEdge(cleaning_output, terminal_input)`(decode_loop_daemon.cu)在终端清理缝上读产出 SOP(经 consumed input 的 pc + SopFor,zero 结构改动),SOP 声明 `OutputPcPolicy::DecodeBackEdge` 时:①逐 slot 记回合账本 turn_wm(EOS/budget/取消槽就地置 done,不喂);②把**正在清理的输入块原位重盖**成下一步 [M,1] token-id 块(entry_pc、#164 发布规则、request_id=slot id 走直取),替代旧的 claim B_CLEANED + 轮询喂——下一步自调度,零 host 往返、零额外块占用。quiesce 握手(review 1.4)迁移为 `DecodeSlotState.feeds/turn_wm` 设备侧账本 + `DecodeQuiesceSweep()`(JobIssuer 轮询循环与回边自身驱动,按 identity gen 边沿 bump,去重状态在 DecodeLoopCtl::reported_gen);arm 时宿主只写 done_gen 前缀 + 单独 8 字节 DMA 清账本。N_DAEMON_BLOCKS 7→6(少占一个 CTA/SM)。诚实边界:v0 单卡——回边只做输入块原位复用,不可复用(多卡 reception 块)时大声拒绝、链停止;每 slot 链独立步进(静止时无跨 slot 批合并);TP feed_seq 轨道盖发布时刻轨值,并发清理可能撞号(TP decode 本就未支持)。
+
 ### 3.3 决策三:单程序 + 算子 M==1 分支(澄清后维持)
 
 同 v1 D2(修订记录表第二行已澄清:指注意力/扫描算子按行数分支,与 head 无关),要点重述:

@@ -20,7 +20,13 @@ constexpr SOP MakeHeadSop()
     s.fanout = FanoutRule::SingleSink;
     s.weight_src = WeightSource::DenseWeight;
     s.handler = JobHandlerMode::WORKER;
-    s.out_pc = OutputPcPolicy::DefaultNext;
+    // Review 1.5 (decode back edge): this SOP's terminal IS the head result
+    // of a decode chain — declare that the completion seam (CleanupTail →
+    // DecodeBackEdge) closes the loop here: credit the slot's turn ledger,
+    // mark EOS/budget slots done, restamp the consumed terminal-input block
+    // into the next [M,1] token-id block and republish it. Inert for
+    // non-decode runs (no armed slot ⇒ no rows resolve ⇒ plain release).
+    s.out_pc = OutputPcPolicy::DecodeBackEdge;
     s.has_combine = 0u;
 
     // Final RMSNorm. Same scale binding as final_norm_sop.cu: the DenseWeight

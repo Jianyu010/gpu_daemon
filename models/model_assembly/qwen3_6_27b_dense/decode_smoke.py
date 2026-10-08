@@ -25,7 +25,8 @@ Classification of drained rows (head SOP contract): the prefill terminal is
 [T, 2] — one per-position argmax row per prompt token, of which ONLY the last
 row (pos == prompt_len-1) is the sampled token; every decode step's terminal
 is [1, 2] with pos >= prompt_len. Rows are told apart by their TokenId
-sidecar pos, exactly as NotifyDecodeLoopTerminal reads the slot.
+sidecar pos, exactly as the decode back edge (DecodeBackEdge, review 1.5)
+reads the slot.
 """
 
 from __future__ import annotations

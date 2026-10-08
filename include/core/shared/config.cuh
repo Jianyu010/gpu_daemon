@@ -33,10 +33,11 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // a grid that merely equals the SM count deadlocks the Qwen GDN FullBarrier
 // path rather than running.
 //
-// N_DAEMON_BLOCKS is 7 (local to src/core/host_side/device_agent.cu): S5c
+// N_DAEMON_BLOCKS is 6 (local to src/core/host_side/device_agent.cu): S5c
 // removed the JobPromoter (workers take work off the graph ready frontier)
 // and S6 the ScoreBoardWatcher (the completing worker CTA owns the ordered
-// cleanup); issue #190 §3.2 added role 6 = DecodeLoopDaemon.
+// cleanup); issue #190 §3.2 added role 6 = DecodeLoopDaemon, which review 1.5
+// retired again (the head-completion seam closes the decode loop itself).
 //
 // THIS VALUE IS DEVICE-SPECIFIC AND IS NOT PORTABLE. 120 is sized for
 // gpu_node (1x L20X, 132 SMs): 120 + 6 = 126 CTAs, measured working, and

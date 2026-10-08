@@ -54,8 +54,7 @@ struct NodeRuntime;
 //   block 3               – CoordProviderDaemon
 //   block 4               – CoordGrantTracker
 //   block 5               – HostCommandDecoder
-//   block 6               – DecodeLoopDaemon     (issue #190 §3.2)
-//   blocks 7 .. 7+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=7, local to device_agent.cu)
+//   blocks 6 .. 6+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=6, local to device_agent.cu; review 1.5 retired the issue #190 DecodeLoopDaemon block)
 // All state is accessed via __constant__ d_config; kernel is zero-arg.
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry();
 

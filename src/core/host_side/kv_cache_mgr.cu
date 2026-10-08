@@ -234,10 +234,10 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
         }
     }
 
-    // Decode daemon generation config. `enabled` always follows a successful
-    // configure — the daemon exists only when the mgr does. DecodeSlotState
-    // embeds cuda::atomic (copy ctor deleted), so the struct travels by
-    // memcpy, matching how it crosses PCIe below.
+    // Decode back-edge generation config. `enabled` always follows a
+    // successful configure — the loop exists only when the mgr does.
+    // DecodeSlotState embeds cuda::atomic (copy ctor deleted), so the struct
+    // travels by memcpy, matching how it crosses PCIe below.
     memcpy(h_decode_ctl_staging_, &decode_cfg, sizeof(tapid::DecodeLoopCtl));
     h_decode_ctl_staging_->enabled = 1u;
     memset(h_decode_ctl_staging_->slot, 0, sizeof(h_decode_ctl_staging_->slot));
@@ -245,6 +245,12 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
     // after this zero.
     memset(h_decode_ctl_staging_->slot_quiesced_gen, 0,
            sizeof(h_decode_ctl_staging_->slot_quiesced_gen));
+    // Review 1.5: batch-namespace correlation counter and the quiesce-report
+    // dedup generations are DEVICE-owned from here on — zeroed once now.
+    h_decode_ctl_staging_->batch_seq.store(0u,
+                                           std::memory_order_relaxed);
+    memset(h_decode_ctl_staging_->reported_gen, 0,
+           sizeof(h_decode_ctl_staging_->reported_gen));
     KV_CUDA_CHECK(cudaMemcpy(d_decode_ctl_, h_decode_ctl_staging_,
                              sizeof(tapid::DecodeLoopCtl),
                              cudaMemcpyHostToDevice), error);
@@ -398,14 +404,14 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
                              cudaMemcpyHostToDevice), error);
 
     // Arm the decode loop. The FIRST generated token arrives through the
-    // prefill's own terminal [T,2] (SBW mailbox), so the feed budget is
-    // max_new_tokens - 1; the daemon stops on EOS or when the budget is spent.
+    // prefill's own terminal [T,2] (the back edge credits its turn at the
+    // seam), so the feed budget is max_new_tokens - 1; the back edge stops
+    // on EOS or when the budget is spent.
     tapid::DecodeSlotState& st = h_decode_ctl_staging_->slot[slot];
     st.active    = 1u;
     st.remaining = (max_new_tokens > 0u) ? max_new_tokens - 1u : 0u;
     st.done      = 0u;
     st.pos       = prompt_len;    // next feed position = prompt length
-    st.done_token = 0u;
     st.fed_steps  = 0u;
     // done_gen is DEVICE-OWNED (review 1.4): a monotonic mailbox sequence the
     // host mirror can never know. The DMA covers only the host-visible prefix
@@ -414,6 +420,16 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     KV_CUDA_CHECK(cudaMemcpy(&d_decode_ctl_->slot[slot], &st,
                              offsetof(tapid::DecodeSlotState, done_gen),
                              cudaMemcpyHostToDevice), error);
+    // Review 1.5: zero the DEVICE-owned turn ledger (feeds/turn_wm, the two
+    // words past done_gen) with a separate DMA. Safe only because arming
+    // happens after the previous release's quiesce handshake completed — no
+    // sweep or back edge can be writing those words then. (done_token is
+    // gone with the daemon CTA: the back edge reads the sample straight off
+    // the terminal block it is cleaning.)
+    const uint32_t ledger_zero[2] = {0u, 0u};
+    KV_CUDA_CHECK(cudaMemcpy(&d_decode_ctl_->slot[slot].feeds, ledger_zero,
+                             sizeof(ledger_zero), cudaMemcpyHostToDevice),
+                  error);
     return true;
 }
 
@@ -434,7 +450,7 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
     cudaSetDevice(gpu_);
 
     // Quiesce-handshake baseline (review 1.4 Part 2). Read BEFORE the identity
-    // row is invalidated: while in_use==1 the daemon never publishes
+    // row is invalidated: while in_use==1 the sweep never publishes
     // quiescence, so any mailbox change observed after this point is the ack
     // for THIS release (the ledger is cumulative, so a late ack owed to an
     // earlier timed-out release is an equally valid quiesce confirmation).
@@ -497,8 +513,9 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                              sizeof(uint32_t), cudaMemcpyHostToDevice), error);
 
     // Review 1.4 Part 2 — quiesce handshake. The release is not "done" until
-    // the DEVICE confirms the slot quiesced: the daemon bumps
-    // slot_quiesced_gen[slot] once its turn ledger (arms + feeds - publishes)
+    // the DEVICE confirms the slot quiesced: the quiesce sweep (review 1.5:
+    // JobIssuer poll loop + back edge, no daemon CTA) bumps
+    // slot_quiesced_gen[slot] once the turn ledger (feeds - turn_wm drained)
     // proves every issued step's terminal publish has landed, i.e. no kernel
     // can still be reading or writing the slot's pages. Only then do the held
     // pages return to the free list; on timeout they stay held (the safe

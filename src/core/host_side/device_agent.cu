@@ -25,10 +25,11 @@
 __constant__ DeviceConfig d_config;
 
 // Block index offset: daemons occupy blocks [0, N_DAEMON_BLOCKS), workers [N_DAEMON_BLOCKS, ...).
-// Matches the omni_entry if-chain: roles 0-6 = daemons, role 7+ = workers.
+// Matches the omni_entry if-chain: roles 0-5 = daemons, role 6+ = workers.
 // Local to this file — not a global config parameter.
-// Issue #190 §3.2: added role 6 = DecodeLoopDaemon (GPU self-loop decode).
-static constexpr size_t N_DAEMON_BLOCKS = 7;   // 6 legacy daemons + decode_loop (issue #190 §3.2)
+// Review 1.5: role 6 (DecodeLoopDaemon, issue #190 §3.2) is retired — the
+// head-completion seam (CleanupTail → DecodeBackEdge) closes the decode loop.
+static constexpr size_t N_DAEMON_BLOCKS = 6;
 
 #define CUDA_CHECK(call) \
     do { \
@@ -305,13 +306,13 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     // Block layout: 0=JobIssuer,
     //               1=CoordRequester, 2=CoordRequestTracker,
     //               3=CoordProvider,  4=CoordGrantTracker,
-    //               5=HostCommandDecoder,          (= N_DAEMON_BLOCKS - 2)
-    //               6=DecodeLoopDaemon,            (= N_DAEMON_BLOCKS - 1)
-    //               7..7+N_WORKERS_PER_DEVICE-1 = Workers
+    //               5=HostCommandDecoder,          (= N_DAEMON_BLOCKS - 1)
+    //               6..6+N_WORKERS_PER_DEVICE-1 = Workers
     // S5c removed the JobPromoter (workers take work off the graph's ready
     // frontier) and S6 the ScoreBoardWatcher (the completing worker CTA owns
-    // the ordered cleanup). What is left is one issuer, the four coordination
-    // daemons, the host command decoder, and the #190 decode-loop daemon.
+    // the ordered cleanup). Review 1.5 retired the #190 decode-loop daemon
+    // (the head-completion seam closes the loop itself). What is left is one
+    // issuer, the four coordination daemons, and the host command decoder.
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
     // kWorkerSmemBytes is the WorkerOP-wide smem maximum: the largest dynamic
     // demand of any registered body, owned (and sized) by the models tree,
@@ -1794,9 +1795,6 @@ __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry()
     }
     else if (role == 5) {
         HostCommandDecoder();
-    }
-    else if (role == 6) {
-        tapid::DecodeLoopDaemon();   // issue #190 §3.2: GPU self-loop decode
     }
     else {
         if (role >= N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS) return;

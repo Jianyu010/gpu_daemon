@@ -128,19 +128,22 @@ struct KvCacheState {
 
 
 // ---------------------------------------------------------------------------
-// Decode-loop daemon control plane (design §3.2). One HBM struct per device;
-// the SBW terminal-publish seam and the daemon CTA coordinate through it.
-// The host arms/cancels slots by DMA over the whole struct.
+// Decode back-edge control plane (design §3.2, review 1.5). One HBM struct per
+// device; the head-completion seam (CleanupTail → DecodeBackEdge), the
+// JobIssuer quiesce sweep and the host arm/release coordinate through it.
 //
 // Field ownership (review 1.4: the arm/cancel DMA must never clobber a
 // device-owned word — a full-struct copy used to push a STALE host mirror of
 // done_gen over the device's monotonic counter, regressing the mailbox
 // sequence and letting a previous generation's late publish fire a ghost
-// feed). done_gen therefore sits LAST, and the arm DMA covers only
-// offsetof(DecodeSlotState, done_gen) bytes.
+// feed). done_gen therefore sits before the device-only ledger words, and the
+// arm DMA covers only offsetof(DecodeSlotState, done_gen) bytes. The ledger
+// pair (feeds/turn_wm) is zeroed by a SEPARATE 8-byte arm DMA that is safe
+// only because arming happens after the previous release's quiesce handshake
+// completed — the counters are stable then (review 1.5).
 //   host-owned  : active, remaining (set), done (clear), pos (arm-time init)
-//   device-owned: done_gen, pos (after arm), done_token, fed_steps,
-//                 remaining (decrement)
+//   device-owned: done_gen, pos (after arm), fed_steps, remaining (decrement),
+//                 feeds, turn_wm (back-edge ledger)
 // ---------------------------------------------------------------------------
 
 // Review 1.6-b: request_id namespace of daemon-fed BATCH decode blocks. The
@@ -155,13 +158,19 @@ constexpr uint64_t kDecodeBatchReqIdBase = 0xD3C0DEBA7C000000ull;
 
 struct DecodeSlotState {
     cuda::atomic<uint32_t, cuda::thread_scope_device> active;     // host arms/cancels
-    cuda::atomic<uint32_t, cuda::thread_scope_device> remaining;  // feed budget (host sets, daemon decrements)
+    cuda::atomic<uint32_t, cuda::thread_scope_device> remaining;  // feed budget (host sets, back edge decrements)
     cuda::atomic<uint32_t, cuda::thread_scope_device> done;       // terminal reached (EOS / budget / cancel)
-    uint32_t pos;            // committed tokens = next feed position (host inits at arm, daemon owns after)
-    uint32_t done_token;     // last head output col1 ([T,2] contract, terminal seam writes)
-    uint32_t fed_steps;      // daemon bookkeeping: steps fed this generation
-    uint32_t pad0;
+    uint32_t pos;            // committed tokens = next feed position (host inits at arm, back edge owns after)
+    uint32_t fed_steps;      // back-edge bookkeeping: steps fed this generation
     cuda::atomic<uint32_t, cuda::thread_scope_device> done_gen;   // SBW mailbox seq — DEVICE-OWNED, monotonic, never reset, never host-written
+    // Review 1.5 (back-edge turn ledger, device-only, after done_gen so the
+    // arm DMA cannot touch it): feeds counts steps this device admitted for
+    // the slot, turn_wm counts terminal publishes it observed. A step in
+    // flight is exactly feeds - turn_wm == 1 (the feed and the turn of the
+    // PREVIOUS step land at the same seam); the quiesce sweep may report an
+    // idle slot only when the difference has drained to <= 0.
+    cuda::atomic<uint32_t, cuda::thread_scope_device> feeds;
+    cuda::atomic<uint32_t, cuda::thread_scope_device> turn_wm;
 };
 
 struct DecodeLoopCtl {
@@ -180,13 +189,26 @@ struct DecodeLoopCtl {
     uint32_t pad5;
     DecodeSlotState slot[MAX_DECODE_SLOTS];
     // Review 1.4 Part 2 (quiesce handshake): DEVICE→host mailbox, one word per
-    // slot. The daemon bumps slot_quiesced_gen[s] once per identity generation
-    // after it confirms slot s is quiesced — every terminal publish the slot's
-    // work could still produce has been observed, so no in-flight kernel can
+    // slot. The quiesce sweep (review 1.5: driven from the JobIssuer poll loop
+    // and the back edge itself, no daemon CTA any more) bumps
+    // slot_quiesced_gen[s] once per identity generation after it confirms slot
+    // s is quiesced — every terminal publish the slot's work could still
+    // produce has been observed, so no in-flight kernel can
     // touch the slot's pages any more. The host only READS it (D2H, release
     // path / audit) to gate the return of held pages; it never writes here.
     cuda::atomic<uint32_t, cuda::thread_scope_device>
         slot_quiesced_gen[MAX_DECODE_SLOTS];
+    // Review 1.5: batch-namespace correlation counter for the rare multi-row
+    // back-edge feed (single-slot chains restamp request_id = slot id and the
+    // host drain Puts directly under it). DEVICE-only; the host configure
+    // zeroes it once, nothing writes it afterwards but the back edge.
+    cuda::atomic<uint64_t, cuda::thread_scope_device> batch_seq;
+    // Review 1.5: quiesce-report dedup, DEVICE-private (the host never reads
+    // or writes these): the sweep bumps slot_quiesced_gen[s] once per identity
+    // generation by comparing against kv_cache->slot_id[s].gen. Lives here
+    // because the sweep is stateless across callers (JobIssuer poll loop AND
+    // the back edge itself), unlike the retired daemon CTA's locals.
+    uint32_t reported_gen[MAX_DECODE_SLOTS];
 };
 
 }  // namespace tapid

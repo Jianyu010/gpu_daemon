@@ -7,7 +7,7 @@
 #include "core/shared/parallel_strategies.cuh"  // issue #187: installed plan (fan-out mask, gather arity)
 #include "core/shared/auxiliary.cuh"        // TapidGlobalClockNs (issue #122 probe)
 #include "core/device_side/daemon/graph_orchestration.cuh"  // graph instance publication
-#include "core/device_side/daemon/decode_loop_daemon.cuh"   // #190 §3.2 decode mailbox hook
+#include "core/device_side/daemon/decode_loop_daemon.cuh"   // #190 §3.2 decode back edge (review 1.5)
 
 extern __constant__ DeviceConfig d_config;
 
@@ -2198,6 +2198,14 @@ __device__ void JobIssuer()
 #endif
             }
 
+            // Review 1.5: quiesce-handshake sweep (decode back edge). The
+            // retired daemon CTA used to own this; the JobIssuer poll loop
+            // is ALWAYS running, so it covers the idle-device gap a release
+            // can land in (all activity stopped, no cleanup will run). Cheap:
+            // per slot one in_use load plus two counter loads, edge-triggered
+            // per identity gen inside.
+            tapid::DecodeQuiesceSweep();
+
             b_exit = false;
             this_buffer_out = nullptr;
             this_sb = nullptr;
@@ -3809,6 +3817,12 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         cleaning_output->status.store(B_READY, cuda::memory_order_release);
                     }
                 } else if (cleaning_terminal_output) {
+                    // Review 1.5: snapshot the producing SOP key BEFORE the
+                    // input release below — SubstrateReleaseToCleaned clears
+                    // the source's pc, and the back edge at the bottom of
+                    // this branch resolves the SOP from exactly this pc.
+                    const uint32_t back_edge_pc =
+                        (sb->input != nullptr) ? sb->input->pc : INVALID_PC;
                     if (sb->input != nullptr && sb->input->pool_id == POOL_TERMINAL) {
                         SubstrateReleaseToCleaned(sb->input);
                     } else if (sb->input != nullptr &&
@@ -3846,12 +3860,18 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         SubstrateTerminalHintStore(cleaning_output, B_READY);
                         __threadfence();
                         cleaning_output->status.store(B_READY, cuda::memory_order_release);
-                        // Issue #190 §3.2 decode mailbox: record the sampled token
-                        // and bump the slot's done_gen. Inert unless KvConfigure
-                        // ran (decode_ctl null / enabled==0 / non-decode slot).
-                        // Runs AFTER the publish — the token read needs the head
-                        // payload, which is final once this CTA owns the cleanup.
-                        tapid::NotifyDecodeLoopTerminal(cleaning_output);
+                        // Issue #190 §3.2 decode back edge (review 1.5): the
+                        // mailbox write (NotifyDecodeLoopTerminal) is GONE —
+                        // the seam itself now closes the loop. DecodeBackEdge
+                        // credits the slot's turn ledger, marks EOS/budget
+                        // slots done and, when the producing SOP declared
+                        // OutputPcPolicy::DecodeBackEdge, claims and publishes
+                        // the next [M,1] token-id block in the same breath —
+                        // no daemon CTA, no poll latency. Inert unless
+                        // KvConfigure ran (decode_ctl null / enabled==0).
+                        // Runs AFTER the publish — the token read needs the
+                        // head payload, final once this CTA owns the cleanup.
+                        tapid::DecodeBackEdge(cleaning_output, back_edge_pc);
                     }
                 } else {
                     // Local continuation exists only if a LOCAL ready block survives

@@ -9,7 +9,8 @@
 namespace tapid::capacity {
 
 // Persistent worker CTAs per device. The launch grid is this plus
-// N_DAEMON_BLOCKS (7 since the issue #190 decode daemon), and it must stay
+// N_DAEMON_BLOCKS (6 since review 1.5 retired the issue #190 decode daemon),
+// and it must stay
 // strictly below the device SM count: measured on gpu_node (L20X, 132 SMs),
 // 80/120/122/124 all run, while 126 (grid == 132 == SM count) and 132 hang.
 // See the residency guard in src/core/host_side/device_agent.cu, and issue
@@ -17,7 +18,7 @@ namespace tapid::capacity {
 //
 // Deployment profiles override via -D (issue #190 review §1.7 — these are
 // build-profile values, not core edits): `make PROFILE=a100` sets 99, sized
-// for the A100 cloud node (108 SMs): 99 + 7 = 106 = 108 - 2, exactly the
+// for the A100 cloud node (108 SMs): 99 + 6 = 105 = 108 - 3, inside the
 // N_OMNI_LAUNCH_SM_HEADROOM boundary. If an A100 run still hangs at launch,
 // drop to 98 (PROFILE=a100 N_WORKERS=98) and re-measure — the residency guard
 // turns the mismatch into a fail-fast error, not a hang.

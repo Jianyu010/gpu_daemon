@@ -282,6 +282,16 @@ enum class JobHandlerMode : uint8_t { WORKER = 0, HOST = 1 };
 enum class OutputPcPolicy : uint8_t {
     DefaultNext = 0,        // pc_out = program[src.pc].next_pc (normal advance)
     RecirculateCurrent = 1, // pc_out = src.pc on a fresh retry/regroup carrier (Reduction SOP, 5b)
+    // Review 1.5 (decode back edge): the head-completion seam (CleanupTail)
+    // closes the decode loop itself — credits the slot's turn ledger, marks
+    // EOS/budget-exhausted slots done, and restamps the consumed terminal-input
+    // block in place into the next [M,1] token-id block (entry_pc) so the next
+    // decode step self-schedules with no daemon CTA and no host round trip.
+    // Declared by the model's head SOP (e.g. qwen3_6_27b_dense head_sop);
+    // consumed by tapid::DecodeBackEdge (decode_loop_daemon.cu), which resolves
+    // the producing SOP from the terminal input's pc via SopFor — zero struct
+    // changes on the block/SB path.
+    DecodeBackEdge = 2,
 };
 
 // Recombine rule (Combine-like SOPs; 5b wires first clients). Reserved-inert in 5a.
