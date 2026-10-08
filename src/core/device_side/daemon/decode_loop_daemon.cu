@@ -39,7 +39,6 @@
 // identity table instead of inspecting id values.
 
 #include <cstdint>
-#include <cstdio>
 
 #include "core/shared/device_config.cuh"
 #include "core/shared/data_substrate.cuh"
@@ -199,12 +198,6 @@ __device__ bool DecodeFeedBatch(const uint32_t* tokens, const uint32_t* poses,
     SubstrateTerminalHintStore(blk, B_READY);
     __threadfence();
     blk->status.store(B_READY, cuda::memory_order_release);
-    // TEMP DEBUG (1.6-b bring-up): confirm the feed's stamped meta.
-    printf("[gpu%u] feed: n=%u batch=%llu req=%llu rows=%u cols=%u pos0=%u tok0=%u seq0=%llu\n",
-           d_config.self_device_id, n, (unsigned long long)batch_id,
-           (unsigned long long)blk->request_id, blk->token_row_n,
-           blk->token_col_n, poses[0], tokens[0],
-           (unsigned long long)seqs[0]);
     return true;
 }
 

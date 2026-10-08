@@ -371,12 +371,6 @@ bool DeviceAgent::MoveDataToHost(void* src, DType dtype, uint64_t request_id,
                                  uint32_t rows, uint32_t cols, uint32_t row_stride,
                                  std::vector<TokenId> token_ids)
 {
-    // TEMP DEBUG (1.6-b bring-up): every terminal drain — pc tells us whether
-    // this is a live pipeline product or a released/stale block.
-    std::fprintf(stderr,
-                 "[gpu%d] drain: req=%llu rows=%u cols=%u ids=%zu\n",
-                 gpu_, (unsigned long long)request_id, rows, cols,
-                 token_ids.size());
     const size_t n_elements = (size_t)rows * cols;
     std::vector<float> result(n_elements);
     const size_t elem_bytes = DTypeBytes(dtype);
