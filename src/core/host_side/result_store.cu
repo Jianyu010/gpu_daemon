@@ -52,7 +52,12 @@ bool ResultStore::TakeLocked(uint64_t request_id, const Policy& policy, Entry& o
     // `copies`-sized replica group at the front of the request's FIFO; the
     // queue keeps earlier steps ahead of later ones and lets a decode sequence
     // consume step results one drain at a time.
-    std::deque<Entry>& q = store_.at(request_id);
+    auto it = store_.find(request_id);
+    // Not "at": the decode-drain loop calls this repeatedly under the same
+    // lock and stops on the first false — an exhausted request erases its
+    // queue, so absence here is the loop's normal exit, not an error.
+    if (it == store_.end()) return false;
+    std::deque<Entry>& q = it->second;
     if (q.size() < policy.copies) return false;
     std::vector<Entry> group;
     group.reserve(policy.copies);
