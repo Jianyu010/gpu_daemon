@@ -455,8 +455,13 @@ bool DeviceAgent::MoveDataToHost(void* src, DType dtype, uint64_t request_id,
                         s_ids.push_back(token_ids[r]);
                     }
                     if (s_ids.empty()) continue;
+                    // Size BEFORE the moves: argument evaluation order is
+                    // unspecified — with std::move(s_ids) later in the same
+                    // call, gcc's right-to-left order emptied s_ids before
+                    // s_ids.size() was read (rows=0, payload intact).
+                    const uint32_t s_rows = (uint32_t)s_ids.size();
                     result_store_->Put(s, std::move(s_payload),
-                                       (uint32_t)s_ids.size(), cols,
+                                       s_rows, cols,
                                        std::move(s_ids),
                                        (uint32_t)logical_id_);
                 }
