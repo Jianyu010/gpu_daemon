@@ -19,6 +19,12 @@ void ResultStore::Put(uint64_t request_id, std::vector<float> result,
         std::lock_guard<std::mutex> lk(mu_);
         store_[request_id].push_back(Entry{
             std::move(result), std::move(token_ids), rows, cols, from_device});
+        // TEMP DEBUG (1.6-b bring-up): every Put — who put a rows=0 entry
+        // under a client key, and when.
+        std::fprintf(stderr,
+                     "[store] put key=%llu rows=%u cols=%u dev=%u q=%zu\n",
+                     (unsigned long long)request_id, rows, cols, from_device,
+                     store_[request_id].size());
     }
     cv_.notify_all();
 }
@@ -148,5 +154,9 @@ bool ResultStore::FetchWithTokenIds(uint64_t request_id,
         token_ids.insert(token_ids.end(), e.token_ids.begin(), e.token_ids.end());
         rows += e.rows;
     }
+    // TEMP DEBUG (1.6-b bring-up): what each drain actually took.
+    std::fprintf(stderr,
+                 "[store] fetch key=%llu rows=%u cols=%u payload=%zu\n",
+                 (unsigned long long)request_id, rows, cols, payload.size());
     return true;
 }
