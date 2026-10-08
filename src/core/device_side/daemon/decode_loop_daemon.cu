@@ -39,6 +39,7 @@
 // identity table instead of inspecting id values.
 
 #include <cstdint>
+#include <cstdio>
 
 #include "core/shared/device_config.cuh"
 #include "core/shared/data_substrate.cuh"
