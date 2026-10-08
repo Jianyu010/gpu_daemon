@@ -164,6 +164,14 @@ struct DecodeLoopCtl {
     uint32_t pad1;
     uint32_t pad2;
     DecodeSlotState slot[MAX_DECODE_SLOTS];
+    // Review 1.4 Part 2 (quiesce handshake): DEVICE→host mailbox, one word per
+    // slot. The daemon bumps slot_quiesced_gen[s] once per identity generation
+    // after it confirms slot s is quiesced — every terminal publish the slot's
+    // work could still produce has been observed, so no in-flight kernel can
+    // touch the slot's pages any more. The host only READS it (D2H, release
+    // path / audit) to gate the return of held pages; it never writes here.
+    cuda::atomic<uint32_t, cuda::thread_scope_device>
+        slot_quiesced_gen[MAX_DECODE_SLOTS];
 };
 
 }  // namespace tapid

@@ -139,6 +139,24 @@ __device__ inline int KvResolveSlot(uint64_t seq_id)
     return -1;
 }
 
+// Review 1.4 Part 2: like KvResolveSlot but ignores in_use. The terminal
+// publish of a step that was in flight when the host released its slot must
+// still land (the daemon's quiesce accounting counts that turn — it is the
+// proof the step's kernel is done touching the slot's pages). Binding paths
+// must keep using KvResolveSlot: a released identity binds to nothing. The
+// row keeps seq_id until the slot's next alloc overwrites it, so this
+// resolves exactly in the release→realloc window; after a rebind the old
+// identity is gone and the late publish (correctly) resolves to nothing.
+__device__ inline int KvResolveSlotLoose(uint64_t seq_id)
+{
+    const KvCacheState* st = d_config.kv_cache;
+    if (st == nullptr || st->configured == 0u) return -1;
+    for (uint32_t s = 0; s < st->max_slots; s++) {
+        if (st->slot_id[s].seq_id == seq_id) return (int)s;
+    }
+    return -1;
+}
+
 // The seq_id a slot's live generation owns (0 = no binding — unconfigured
 // table, or the daemon polled a slot between release and realloc).
 __device__ inline uint64_t KvSlotSeqId(uint32_t slot)

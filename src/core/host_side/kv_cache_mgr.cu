@@ -6,6 +6,7 @@
 // Publication pattern is the DenseWeight one: pinned host staging → cudaMemcpy
 // into an HBM table the device reads through a stable DeviceConfig pointer.
 
+#include <chrono>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdio>
@@ -14,6 +15,7 @@
 #include <numeric>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <cuda_runtime.h>
@@ -239,6 +241,10 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
     memcpy(h_decode_ctl_staging_, &decode_cfg, sizeof(tapid::DecodeLoopCtl));
     h_decode_ctl_staging_->enabled = 1u;
     memset(h_decode_ctl_staging_->slot, 0, sizeof(h_decode_ctl_staging_->slot));
+    // Quiesce mailbox (review 1.4 Part 2) is DEVICE-OWNED: never host-written
+    // after this zero.
+    memset(h_decode_ctl_staging_->slot_quiesced_gen, 0,
+           sizeof(h_decode_ctl_staging_->slot_quiesced_gen));
     KV_CUDA_CHECK(cudaMemcpy(d_decode_ctl_, h_decode_ctl_staging_,
                              sizeof(tapid::DecodeLoopCtl),
                              cudaMemcpyHostToDevice), error);
@@ -422,7 +428,20 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
         error = "kv release: slot out of range";
         return false;
     }
+    // Idempotent no-op: an idle slot (never allocated, or already released)
+    // has nothing to invalidate and nothing to reclaim.
+    if (kv_slot_seq_[slot] == 0u) return true;
     cudaSetDevice(gpu_);
+
+    // Quiesce-handshake baseline (review 1.4 Part 2). Read BEFORE the identity
+    // row is invalidated: while in_use==1 the daemon never publishes
+    // quiescence, so any mailbox change observed after this point is the ack
+    // for THIS release (the ledger is cumulative, so a late ack owed to an
+    // earlier timed-out release is an equally valid quiesce confirmation).
+    uint32_t q_baseline = 0u;
+    KV_CUDA_CHECK(cudaMemcpy(&q_baseline,
+                             &d_decode_ctl_->slot_quiesced_gen[slot],
+                             sizeof(uint32_t), cudaMemcpyDeviceToHost), error);
 
     // Identity FIRST (review 1.4): invalidate the seq → slot mapping before
     // anything else, so a row identity in flight resolves to nothing instead
@@ -456,12 +475,13 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                              cudaMemcpyHostToDevice), error);
 
     // Review 1.4 lifecycle: the slot's pages stay HELD (not returned to the
-    // free list). An async ghost step from the released generation may still
-    // hold region pointers; if its pages went back and another sequence
-    // allocated them, that step would write cross-sequence KV pollution.
-    // Holding keeps reuse within the same slot, where a stale write can only
-    // touch the dead generation's own state. The daemon-confirmed quiesce
-    // handshake will own the eventual return to the free list.
+    // free list) until the device-confirmed quiesce handshake below. An async
+    // ghost step from the released generation may still hold region pointers;
+    // if its pages went back and another sequence allocated them, that step
+    // would write cross-sequence KV pollution. Holding keeps reuse within the
+    // same slot, where a stale write can only touch the dead generation's own
+    // state — and the handshake's return happens only after the daemon proves
+    // no such step can still be in flight.
     // (External filler pages were never ours; nothing to hold or return.)
 
     // Cancel the daemon feed: host-owned words only — the DMA must not touch
@@ -475,6 +495,44 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
     KV_CUDA_CHECK(cudaMemcpy(&d_decode_ctl_->slot[slot].done,
                              &h_decode_ctl_staging_->slot[slot].done,
                              sizeof(uint32_t), cudaMemcpyHostToDevice), error);
+
+    // Review 1.4 Part 2 — quiesce handshake. The release is not "done" until
+    // the DEVICE confirms the slot quiesced: the daemon bumps
+    // slot_quiesced_gen[slot] once its turn ledger (arms + feeds - publishes)
+    // proves every issued step's terminal publish has landed, i.e. no kernel
+    // can still be reading or writing the slot's pages. Only then do the held
+    // pages return to the free list; on timeout they stay held (the safe
+    // direction — a ghost step can only pollute its own dead generation) and
+    // kv_audit shows them.
+    static constexpr int kQuiesceWaitMs = 2000;
+    bool quiesced = false;
+    for (int i = 0; i < kQuiesceWaitMs; i++) {
+        uint32_t q_now = 0u;
+        KV_CUDA_CHECK(cudaMemcpy(&q_now, &d_decode_ctl_->slot_quiesced_gen[slot],
+                                 sizeof(uint32_t), cudaMemcpyDeviceToHost),
+                      error);
+        if (q_now != q_baseline) {
+            quiesced = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (quiesced) {
+        const size_t returned = kv_slot_internal_pages_[slot].size();
+        kv_free_pages_.insert(kv_free_pages_.end(),
+                              kv_slot_internal_pages_[slot].begin(),
+                              kv_slot_internal_pages_[slot].end());
+        kv_slot_internal_pages_[slot].clear();
+        fprintf(stderr,
+                "[gpu%u] kv release: slot %u quiesced by device, %zu page(s) "
+                "returned\n",
+                gpu_, slot, returned);
+    } else {
+        fprintf(stderr,
+                "[gpu%u] kv release: slot %u quiesce ack NOT received within "
+                "%d ms — %zu page(s) stay held (see kv_audit)\n",
+                gpu_, slot, kQuiesceWaitMs, kv_slot_internal_pages_[slot].size());
+    }
     return true;
 }
 
@@ -611,14 +669,25 @@ bool DeviceAgent::KvDumpAudit(std::string& out)
              st.page_size, st.n_paged_layers);
     out += line;
     if (st.configured == 0u) return true;
+    // Quiesce mailbox (review 1.4 Part 2): the device's ack counter per slot.
+    // A slot holding pages with a stalled counter is a release whose
+    // handshake has not (yet) completed — exactly what an audit should show.
+    uint32_t q_gen[tapid::MAX_DECODE_SLOTS];
+    KV_CUDA_CHECK(cudaMemcpy(q_gen, d_decode_ctl_->slot_quiesced_gen,
+                             sizeof(q_gen), cudaMemcpyDeviceToHost), err);
+    if (!err.empty()) {
+        out = "kv audit: " + err + "\n";
+        return false;
+    }
     for (uint32_t s = 0; s < st.max_slots; s++) {
         // Review 1.4: the slot's sequence identity — audit shows the 64-bit
         // id and whether the identity gen still matches the regions' gens
         // (a mismatch means a binding raced the release/realloc).
         snprintf(line, sizeof(line),
-                 "  slot=%u seq=%llu id_gen=%u held_pages=%zu\n",
+                 "  slot=%u seq=%llu id_gen=%u held_pages=%zu quiesced_gen=%u\n",
                  s, (unsigned long long)st.slot_id[s].seq_id,
-                 st.slot_id[s].gen, kv_slot_internal_pages_[s].size());
+                 st.slot_id[s].gen, kv_slot_internal_pages_[s].size(),
+                 q_gen[s]);
         out += line;
         for (uint32_t l = 0; l < st.max_layers; l++) {
             const tapid::KvRegionDesc& d = st.regions[s][l];

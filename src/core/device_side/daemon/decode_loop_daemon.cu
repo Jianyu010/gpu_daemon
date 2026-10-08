@@ -11,6 +11,16 @@
 // A decode step therefore costs zero host round trips: the only host action
 // per sequence is alloc (arm) at admission and release at completion.
 //
+// QUIESCE HANDSHAKE (review 1.4 Part 2): the host no longer decides reclaim
+// timing alone. The daemon keeps a per-slot turn ledger — every terminal
+// publish is a finished turn (done_gen is the monotonic turn count), every
+// feed owes one, every arm owes the generation's prefill turn. When an
+// in_use==0 slot's ledger drains to <= 0, no kernel can still touch the
+// slot's pages, and the daemon bumps DecodeLoopCtl::slot_quiesced_gen[slot]
+// (device→host mailbox, edge-triggered per identity gen). The host's
+// KvReleaseSequence waits for that message before returning held pages to
+// the free list; on timeout the pages stay held (the safe direction).
+//
 // CLAIM CONCURRENCY NOTE (term_in pools are pinned host memory, no
 // system-scope RMW — see SubstrateTryClaimStatus): device claimants are race-
 // free among themselves because they claim DISJOINT status pairs — the
@@ -49,12 +59,23 @@ __device__ void NotifyDecodeLoopTerminal(DataBlock* cleaning_output)
     const TokenId tid = cleaning_output->token_id[rows - 1u];
     // Review 1.4: route by sequence RESOLUTION, not by id value — the row's
     // 64-bit seq_id maps through the identity table; anything else (golden
-    // runs, probe paths, non-decode request ids) resolves to nothing.
-    const int slot = KvResolveSlot(tid.seq_id);
+    // runs, probe paths, non-decode request ids) resolves to nothing. Loose
+    // resolution (in_use ignored) so a publish from a step that raced its
+    // slot's release still lands: the daemon counts that turn as the proof
+    // the step's kernel is done (review 1.4 Part 2 quiesce accounting).
+    const int slot = KvResolveSlotLoose(tid.seq_id);
     if (slot < 0) return;   // not a decode sequence
 
     DecodeSlotState& st = ctl->slot[slot];
-    if (st.active.load(cuda::memory_order_acquire) == 0u) return;
+    if (st.active.load(cuda::memory_order_acquire) == 0u) {
+        // Released mid-flight: the work is DONE (the publish happens after
+        // the kernel's KV access), but the daemon must still observe the
+        // turn or its quiesce accounting never settles. Bump the mailbox
+        // WITHOUT writing done_token — the slot is idle/re-arming and the
+        // arm DMA rewrites the token word anyway.
+        st.done_gen.fetch_add(1u, cuda::memory_order_release);
+        return;
+    }
 
     // [T,2] head contract: col 1 of the last row is the sampled token id.
     // Rows live at the block's physical pitch (token_col_cap), like every
@@ -181,6 +202,27 @@ __device__ void DecodeLoopDaemon()
 
     uint32_t last_seen[MAX_DECODE_SLOTS];
     for (uint32_t i = 0; i < (uint32_t)MAX_DECODE_SLOTS; i++) last_seen[i] = 0u;
+    // Quiesce accounting (review 1.4 Part 2): done_gen is a monotonic count
+    // of every terminal publish this slot ever produced — one per generation
+    // (the prefill's own [T,2]) plus one per fed step. The ledger:
+    //   outstanding = arms + feeds - turn_wm
+    // where turn_wm is the watermark of publishes this daemon has absorbed
+    // (NEVER rewound — the dry-pool retry below rewinds only last_seen, the
+    // feed cursor; rewinding the ledger watermark would re-count one turn
+    // twice and let quiescence fire early). When outstanding drains to <= 0
+    // on an in_use==0 slot, no kernel can still be touching the slot's pages
+    // and the daemon publishes quiescence to the host, once per identity
+    // generation. done_gen and the identity gens are monotonic, so the
+    // difference needs no per-generation reset.
+    uint32_t turn_wm[MAX_DECODE_SLOTS];
+    uint32_t feeds[MAX_DECODE_SLOTS];
+    uint32_t arms[MAX_DECODE_SLOTS];
+    uint32_t prev_active[MAX_DECODE_SLOTS];
+    uint32_t reported_gen[MAX_DECODE_SLOTS];
+    for (uint32_t i = 0; i < (uint32_t)MAX_DECODE_SLOTS; i++) {
+        turn_wm[i] = 0u; feeds[i] = 0u; arms[i] = 0u;
+        prev_active[i] = 0u; reported_gen[i] = 0u;
+    }
 
     while (ShouldRun()) {
         DecodeLoopCtl* ctl = d_config.decode_ctl;
@@ -192,11 +234,35 @@ __device__ void DecodeLoopDaemon()
         for (uint32_t s = 0; s < (uint32_t)MAX_DECODE_SLOTS; s++) {
             DecodeSlotState& st = ctl->slot[s];
             const uint32_t gen = st.done_gen.load(cuda::memory_order_acquire);
-            if (gen == last_seen[s]) continue;
-            last_seen[s] = gen;   // sync even when inactive: stale publishes
-                                  // from a previous generation must not fire
-                                  // when the slot is re-armed
-            if (st.active.load(cuda::memory_order_acquire) == 0u) continue;
+            if (gen != last_seen[s]) {
+                // Absorb every arrived turn into the ledger watermark — even
+                // while inactive: stale publishes from a previous generation
+                // must not fire a feed when the slot is re-armed, but each IS
+                // a finished piece of work the ledger must credit.
+                turn_wm[s] += (uint32_t)(gen - turn_wm[s]);
+                last_seen[s] = gen;
+            }
+            const uint32_t act = st.active.load(cuda::memory_order_acquire);
+            if (act != 0u && prev_active[s] == 0u) arms[s]++;
+            prev_active[s] = act;
+
+            // Quiesce publish (Part 2): an idle slot whose turn ledger has
+            // drained is confirmed quiesced — edge-triggered on the identity
+            // gen, never a busy bump.
+            if (d_config.kv_cache != nullptr && !KvSlotInUse(s)) {
+                const int64_t outstanding =
+                    (int64_t)arms[s] + (int64_t)feeds[s] - (int64_t)turn_wm[s];
+                if (outstanding <= 0) {
+                    const uint32_t igen = d_config.kv_cache->slot_id[s].gen;
+                    if (igen != reported_gen[s]) {
+                        ctl->slot_quiesced_gen[s].fetch_add(
+                            1u, cuda::memory_order_release);
+                        reported_gen[s] = igen;
+                    }
+                }
+            }
+
+            if (act == 0u) continue;
             if (!KvSlotInUse(s)) continue;   // host released mid-flight: cancel
 
             const uint32_t token = st.done_token;
@@ -208,10 +274,13 @@ __device__ void DecodeLoopDaemon()
             if (DecodeFeedSlot(s, token, st.pos)) {
                 st.pos       += 1u;
                 st.fed_steps += 1u;
+                feeds[s]     += 1u;   // one more turn owed to the ledger
                 st.remaining.fetch_sub(1u, cuda::memory_order_acq_rel);
             } else {
                 // Dry term_in pool: nothing consumed, token not lost — rewind
-                // the local cursor so the same mailbox entry re-fires next poll.
+                // the FEED cursor so the same mailbox entry re-fires next
+                // poll. turn_wm is not touched: the turn was genuinely
+                // absorbed once; the retry's feed will owe its own turn.
                 last_seen[s] = gen - 1u;
             }
         }
