@@ -602,6 +602,11 @@ __device__ inline tapid::TileCtx BuildTileCtx(
             }
             if (ctx.n_row_seqs_ > 0u) ctx.state_ = ctx.row_state_[0];
         }
+        // The miss sentinel MUST be an invalid view: BuildTileCtx does not
+        // zero-initialize the context, so an unbound slot would otherwise
+        // answer lookups with stack garbage that may masquerade as a valid
+        // region (state_for_row's miss path reads exactly this entry).
+        ctx.row_state_[ctx.n_row_seqs_] = tapid::KvStateView{};
     }
     ctx.params      = params;   // issue #33: body-visible stage parameter words
     ctx.tl          = t;

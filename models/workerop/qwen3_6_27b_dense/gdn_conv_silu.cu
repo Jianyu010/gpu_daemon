@@ -113,35 +113,68 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
     const uint32_t side_rows =
         (ctx.src_row_n != 0u) ? ctx.src_row_n : n_rows;
 
+    // Per-thread ROW-SCOPED cache (review 1.6 perf): k walks r monotonically,
+    // so every row-scoped lookup — state view, sidecar fields, segment
+    // gates, the behind-walk — is recomputed only when the row changes.
+    // A single-row block (decode) pays them once per thread; the old
+    // pre-review code paid them once per LAUNCH, which this restores.
+    uint32_t cur_row   = 0xFFFFFFFFu;
+    uint64_t cur_seq   = 0u;
+    uint32_t cur_pos   = 0u;
+    uint32_t back_same = 0u;      // consecutive same-seq rows behind r (≤3)
+    float*   win       = nullptr;
+    bool     trailing  = false;
+    bool     solo_row  = false;
+
     for (uint32_t k = ctx.tl.linear_id; k < n_rows * n_cols; k += ctx.tl.stride) {
         const uint32_t r = ctx.row_beg + k / n_cols;
         const uint32_t c = ctx.col_beg + k % n_cols;
 
         if (c < QKV_DIM) {
-            const tapid::KvStateView& reg = ctx.state_for_row(r);
-            // Explicit kind guard (review 1.2): only a fixed-state region
-            // carries the conv parity window.
-            const bool reg_ok = (side != nullptr) && reg.is_fixed_state();
-            float* win = reg_ok
-                ? (float*)reg.state_block() + (uint64_t)qwen27b::kGdnSsmElems
-                : nullptr;
+            if (r != cur_row) {
+                cur_row = r;
+                // Explicit kind guard (review 1.2): only a fixed-state
+                // region carries the conv parity window.
+                const tapid::KvStateView& reg = ctx.state_for_row(r);
+                win = ((side != nullptr) && reg.is_fixed_state())
+                    ? (float*)reg.state_block() + (uint64_t)qwen27b::kGdnSsmElems
+                    : nullptr;
+                if (side != nullptr) {
+                    cur_seq = side[r].seq_id;
+                    cur_pos = (uint32_t)side[r].pos;
+                    back_same = 0u;
+                    for (uint32_t i = 1u; i < CONV_WIDTH; i++) {
+                        if (r < i || side[r - i].seq_id != cur_seq) break;
+                        back_same = i;
+                    }
+                    trailing = !SeqRowAhead(side, r, side_rows);
+                    solo_row = !SeqRowBehind(side, r);
+                } else {
+                    // No sidecar (golden/probe): the whole block is one
+                    // sequence — the pre-review in-block behavior (capped
+                    // by the block start, r itself, so taps never go
+                    // negative).
+                    cur_seq = 0u; cur_pos = 0u;
+                    back_same = (r < CONV_WIDTH - 1u) ? r : (CONV_WIDTH - 1u);
+                    trailing = false; solo_row = false;
+                }
+            }
 
-            // Causal depthwise conv: output[r] sees input[r-3..r].
+            // Causal depthwise conv: output[r] sees input[r-3..r]. A tap is
+            // in-block iff it reaches one of r's own back_same rows; else
+            // it is history of r's sequence at q = pos - back.
             float acc = 0.0f;
             bool reads_window = false;   // any history tap with q >= 0
             for (uint32_t tap = 0; tap < CONV_WIDTH; tap++) {
-                const int back = (int)(CONV_WIDTH - 1u - tap);
-                const int src_row = (int)r - back;
-                const bool in_block =
-                    (side != nullptr) && src_row >= 0 &&
-                    side[src_row].seq_id == side[r].seq_id;
-                if (in_block) {
+                const uint32_t back = CONV_WIDTH - 1u - tap;
+                if (back_same >= back) {
+                    const uint32_t src_row = r - back;
                     acc += input[(uint64_t)src_row * ctx.in_stride + c]
                          * conv_weight[(uint64_t)c * CONV_WIDTH + tap];
                 } else if (win != nullptr) {
                     // §3.1: tap reaches before r's in-block history —
                     // parity buffer of the absolute position it names.
-                    const int q = (int)side[r].pos - back;
+                    const int q = (int)cur_pos - (int)back;
                     if (q >= 0) {
                         reads_window = true;
                         acc += win[(uint64_t)(q % 3) * QKV_DIM + c]
@@ -156,17 +189,12 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
             // §3.1: commit the raw input value of each sequence's trailing
             // rows (single writer per cell; write buffer disjoint from this
             // launch's read buffers — see the race-freedom note above).
-            // Trailing-3 test: no same-sequence row 1..3 rows ahead in the
-            // block. Race gate: a single-row segment is always safe (same
-            // thread); a multi-row segment may commit only when its rows
-            // read no window cells (first prefill, q < 0 everywhere).
-            if (win != nullptr) {
-                const bool trailing = !SeqRowAhead(side, r, side_rows);
-                const bool solo_row = !SeqRowBehind(side, r);
-                if (trailing && (solo_row || !reads_window)) {
-                    win[(uint64_t)((uint32_t)side[r].pos % 3u) * QKV_DIM + c] =
-                        input[(uint64_t)r * ctx.in_stride + c];
-                }
+            // Race gate: a single-row segment is always safe (same thread);
+            // a multi-row segment may commit only when its rows read no
+            // window cells (first prefill, q < 0 everywhere).
+            if (win != nullptr && trailing && (solo_row || !reads_window)) {
+                win[(uint64_t)(cur_pos % 3u) * QKV_DIM + c] =
+                    input[(uint64_t)r * ctx.in_stride + c];
             }
         } else {
             // Pass through: z, ba
