@@ -270,6 +270,18 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     }
     cudaSetDevice(gpu_);
 
+    // Sticky-error probe: a CUDA error from an earlier async op surfaces on
+    // the next synchronizing call and would blame an innocent memset. Read,
+    // report and clear whatever is pending BEFORE touching anything.
+    {
+        const cudaError_t pending = cudaGetLastError();
+        if (pending != cudaSuccess) {
+            error = std::string("kv alloc: sticky CUDA error on entry: ") +
+                    cudaGetErrorString(pending);
+            return false;
+        }
+    }
+
     // Paged mode: allocate ceil((prompt_len + max_new_tokens) / page) pages.
     // The region cap narrows to the allocated token capacity, so the device's
     // pos < cap guard can never index a page the slot's row does not publish.
@@ -312,9 +324,19 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     // pre-paging code zeroed every slot's full max_len span (~hundreds of MiB
     // per admission); pages bring this down to the allocated span.
     for (uint32_t i = 0; i < pages_needed; i++) {
-        KV_CUDA_CHECK(cudaMemset((char*)d_kv_pool_ +
-                                     (size_t)pages[i] * kv_page_bytes_,
-                                 0, kv_page_bytes_), error);
+        cudaError_t me_ = cudaMemset((char*)d_kv_pool_ +
+                                         (size_t)pages[i] * kv_page_bytes_,
+                                     0, kv_page_bytes_);
+        if (me_ != cudaSuccess) {
+            char ctx_[256];
+            snprintf(ctx_, sizeof(ctx_),
+                     "CUDA error: %s (kv_cache_mgr.cu:%d page memset: "
+                     "slot=%u page_id=%u page_bytes=%llu pool=%p)",
+                     cudaGetErrorString(me_), __LINE__, slot, pages[i],
+                     (unsigned long long)kv_page_bytes_, d_kv_pool_);
+            error = ctx_;
+            return false;
+        }
     }
     for (uint32_t l = 0; l < h_kv_cache_staging_->max_layers; l++) {
         const tapid::KvRegionDesc& d = h_kv_cache_staging_->regions[slot][l];
