@@ -234,7 +234,12 @@ __device__ void DecodeLoopDaemon()
         for (uint32_t s = 0; s < (uint32_t)MAX_DECODE_SLOTS; s++) {
             DecodeSlotState& st = ctl->slot[s];
             const uint32_t gen = st.done_gen.load(cuda::memory_order_acquire);
-            if (gen != last_seen[s]) {
+            // One processing pass per NEW mailbox turn (the dry-pool rewind
+            // below re-arms this by rewinding last_seen). This gate is load-
+            // bearing: without it the daemon re-feeds the current done_token
+            // on every poll and floods the pipeline with duplicate steps.
+            const bool fresh = (gen != last_seen[s]);
+            if (fresh) {
                 // Absorb every arrived turn into the ledger watermark — even
                 // while inactive: stale publishes from a previous generation
                 // must not fire a feed when the slot is re-armed, but each IS
@@ -248,7 +253,8 @@ __device__ void DecodeLoopDaemon()
 
             // Quiesce publish (Part 2): an idle slot whose turn ledger has
             // drained is confirmed quiesced — edge-triggered on the identity
-            // gen, never a busy bump.
+            // gen, never a busy bump. Every-poll (not turn-gated): the host's
+            // release may be waiting on this at any moment.
             if (d_config.kv_cache != nullptr && !KvSlotInUse(s)) {
                 const int64_t outstanding =
                     (int64_t)arms[s] + (int64_t)feeds[s] - (int64_t)turn_wm[s];
@@ -262,6 +268,7 @@ __device__ void DecodeLoopDaemon()
                 }
             }
 
+            if (!fresh) continue;
             if (act == 0u) continue;
             if (!KvSlotInUse(s)) continue;   // host released mid-flight: cancel
 
