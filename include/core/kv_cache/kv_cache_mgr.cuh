@@ -30,10 +30,8 @@ __device__ inline const KvRegionDesc* KvLookup(uint32_t slot, uint32_t layer)
 // CTA that keeps such a line resident in its L1 (the idle JobIssuer's sweep
 // working set is a handful of lines — exactly the pinned-L1 case) would read
 // a STALE value forever: the host write lands in L2 and invalidates nothing
-// device-side. Cloud evidence (dbg_inuse=1 vs dev_inuse=0, same pointer):
-// the release quiesce handshake never fired because the sweep's cached load
-// of regions[slot][0].in_use hit a stale line from the busy phase. Every
-// read of a host-updated identity word is therefore a VOLATILE load —
+// device-side. Every read of a host-updated identity word is therefore a
+// VOLATILE load —
 // ld.volatile is system-scope relaxed under the PTX memory model: it never
 // hits L1 and always observes the coherence point (L2). (__ldcg was tried
 // first and did NOT change behavior — .cg bypasses L1 allocation but its

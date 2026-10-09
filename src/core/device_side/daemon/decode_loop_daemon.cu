@@ -375,21 +375,17 @@ __device__ void DecodeQuiesceSweep()
     DecodeLoopCtl* ctl = d_config.decode_ctl;
     if (ctl == nullptr || ctl->enabled == 0u || d_config.kv_cache == nullptr)
         return;
-    ctl->sweep_iters += 1u;   // quiesce-hunt probe: liveness of this sweep
     for (uint32_t s = 0u; s < MAX_DECODE_SLOTS; s++) {
         const bool in_use = KvSlotInUse(s);
-        ctl->dbg_inuse[s] = in_use ? 1u : 0u;   // probe: the device's own view
         if (in_use) continue;
         const int64_t outstanding =
             (int64_t)ctl->slot[s].feeds.load(cuda::memory_order_acquire) -
             (int64_t)ctl->slot[s].turn_wm.load(cuda::memory_order_acquire);
         if (outstanding > 0) continue;   // a step is admitted or in flight
-        // L2 read: slot_id gen is host-DMA-updated (see the KvLdcg* note in
-        // kv_cache_mgr.cuh) and this sweep is exactly the pinned-L1 poller
-        // that motivated it.
+        // L2 read: slot_id gen is host-DMA-updated (see the KvL2Read*
+        // note in kv_cache_mgr.cuh).
         const uint32_t igen =
             KvL2ReadU32(&d_config.kv_cache->slot_id[s].gen);
-        ctl->dbg_igen[s] = igen;         // probe: gen the sweep compared
         if (igen != ctl->reported_gen[s]) {
             ctl->slot_quiesced_gen[s].fetch_add(1u,
                                                 cuda::memory_order_release);

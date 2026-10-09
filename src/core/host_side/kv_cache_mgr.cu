@@ -522,13 +522,6 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
     // kv_audit shows them.
     static constexpr int kQuiesceWaitMs = 2000;
     bool quiesced = false;
-    // Probe: sweep pass counter at wait-entry vs timeout. A growing count
-    // means the JobIssuer loop IS iterating during the wait (→ a stale-gate
-    // problem); a frozen count means the loop stopped (→ the sweep is dead,
-    // nothing can ack).
-    uint32_t sweep0 = 0u;
-    cudaMemcpy(&sweep0, &d_decode_ctl_->sweep_iters, sizeof(sweep0),
-               cudaMemcpyDeviceToHost);
     for (int i = 0; i < kQuiesceWaitMs; i++) {
         uint32_t q_now = 0u;
         KV_CUDA_CHECK(cudaMemcpy(&q_now, &d_decode_ctl_->slot_quiesced_gen[slot],
@@ -551,81 +544,10 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                 "returned\n",
                 gpu_, slot, returned);
     } else {
-        // Review 1.5 probe: dump the sweep's gates at timeout — which one
-        // blocked? outstanding = feeds - turn_wm > 0 → a turn never landed;
-        // rgen == id_gen → the gen-dedup already consumed this generation's
-        // ack; sweep_iters frozen → the sweep is not running at all;
-        // dbg_inuse/dbg_igen are the DEVICE's own view of the gates (vs the
-        // host staging's), and the d_config pointers reconcile which struct
-        // the device actually reads.
-        uint32_t ledger[2] = {0u, 0u};
-        uint32_t rgen = 0u;
-        uint32_t qnow = q_baseline;
-        uint32_t en = 0u;
-        uint32_t sweep_iters = 0u;
-        uint32_t dbg_inuse = 0u;
-        uint32_t dbg_igen = 0u;
-        uint32_t dev_inuse = 0u;
-        uint32_t dev_gen = 0u;
-        cudaMemcpy(&ledger, &d_decode_ctl_->slot[slot].feeds, sizeof(ledger),
-                   cudaMemcpyDeviceToHost);
-        cudaMemcpy(&rgen, &d_decode_ctl_->reported_gen[slot], sizeof(rgen),
-                   cudaMemcpyDeviceToHost);
-        cudaMemcpy(&qnow, &d_decode_ctl_->slot_quiesced_gen[slot],
-                   sizeof(qnow), cudaMemcpyDeviceToHost);
-        cudaMemcpy(&en, &d_decode_ctl_->enabled, sizeof(en),
-                   cudaMemcpyDeviceToHost);
-        cudaMemcpy(&sweep_iters, &d_decode_ctl_->sweep_iters,
-                   sizeof(sweep_iters), cudaMemcpyDeviceToHost);
-        cudaMemcpy(&dbg_inuse, &d_decode_ctl_->dbg_inuse[slot],
-                   sizeof(dbg_inuse), cudaMemcpyDeviceToHost);
-        cudaMemcpy(&dbg_igen, &d_decode_ctl_->dbg_igen[slot],
-                   sizeof(dbg_igen), cudaMemcpyDeviceToHost);
-        cudaMemcpy(&dev_inuse, &d_kv_cache_->regions[slot][0].in_use,
-                   sizeof(dev_inuse), cudaMemcpyDeviceToHost);
-        cudaMemcpy(&dev_gen, &d_kv_cache_->slot_id[slot].gen,
-                   sizeof(dev_gen), cudaMemcpyDeviceToHost);
-        // Probe round 4: where did the JobIssuer's thread 0 stop? dbg_phase is
-        // its last body checkpoint (20 claim / 30..37 issue / 38..39 cleanup /
-        // 40 loop bottom); dbg_got_source is the last claim result. stop_word
-        // != 0 means ShouldRun() went false — the loop exited legitimately and
-        // nothing device-side can ack anymore.
-        uint32_t dbg_phase_job = 0u;
-        uint32_t dbg_phase_clean = 0u;
-        uint32_t dbg_got_source = 0u;
-        uint32_t stop_word = 0u;
-        cudaMemcpy(&dbg_phase_job, &d_decode_ctl_->dbg_phase_job,
-                   sizeof(dbg_phase_job), cudaMemcpyDeviceToHost);
-        cudaMemcpy(&dbg_phase_clean, &d_decode_ctl_->dbg_phase_clean,
-                   sizeof(dbg_phase_clean), cudaMemcpyDeviceToHost);
-        cudaMemcpy(&dbg_got_source, &d_decode_ctl_->dbg_got_source,
-                   sizeof(dbg_got_source), cudaMemcpyDeviceToHost);
-        if (d_stop_word_ != nullptr) {
-            cudaMemcpy(&stop_word, d_stop_word_, sizeof(stop_word),
-                       cudaMemcpyDeviceToHost);
-        }
-        DeviceConfig cfg_view{};
-        const cudaError_t cfg_st =
-            cudaMemcpyFromSymbol(&cfg_view, d_config, sizeof(DeviceConfig));
         fprintf(stderr,
                 "[gpu%u] kv release: slot %u quiesce ack NOT received within "
-                "%d ms — %zu page(s) stay held (see kv_audit)\n"
-                "  [feeds=%u turn_wm=%u rgen=%u id_gen=%u mailbox=%u "
-                "baseline=%u enabled=%u]\n"
-                "  [sweep_iters=%u (wait window +%u) dbg_inuse=%u dbg_igen=%u "
-                "dev_inuse=%u dev_gen=%u cfg_ok=%d "
-                "cfg_ctl=%s cfg_kv=%s]\n"
-                "  [dbg_phase_job=%u dbg_phase_clean=%u dbg_got_source=%u stop_word=%u]\n",
-                gpu_, slot, kQuiesceWaitMs, kv_slot_internal_pages_[slot].size(),
-                ledger[0], ledger[1], rgen, h_kv_cache_staging_->slot_id[slot].gen,
-                qnow, q_baseline, en,
-                sweep_iters, sweep_iters - sweep0, dbg_inuse, dbg_igen, dev_inuse, dev_gen,
-                (int)(cfg_st == cudaSuccess),
-                (cfg_st == cudaSuccess && cfg_view.decode_ctl == d_decode_ctl_)
-                    ? "match" : "MISMATCH",
-                (cfg_st == cudaSuccess && cfg_view.kv_cache == d_kv_cache_)
-                    ? "match" : "MISMATCH",
-                dbg_phase_job, dbg_phase_clean, dbg_got_source, stop_word);
+                "%d ms — %zu page(s) stay held (see kv_audit)\n",
+                gpu_, slot, kQuiesceWaitMs, kv_slot_internal_pages_[slot].size());
     }
     return true;
 }
@@ -799,7 +721,7 @@ bool DeviceAgent::KvDumpAudit(std::string& out)
         // Review 1.4: the slot's sequence identity — audit shows the 64-bit
         // id and whether the identity gen still matches the regions' gens
         // (a mismatch means a binding raced the release/realloc).
-        // Review 1.5 probe: the turn ledger. outstanding = feeds - turn_wm
+        // Review 1.5: the turn ledger. outstanding = feeds - turn_wm
         // > 0 means a step is admitted or in flight — a slot holding pages
         // with a DRAINED ledger and a stalled quiesced_gen points at the
         // gen-dedup gate; outstanding > 0 points at a turn that never
