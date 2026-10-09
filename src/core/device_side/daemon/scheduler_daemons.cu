@@ -2310,6 +2310,10 @@ __device__ void JobIssuer()
                              ? this_buffer_in->pc
                              : frontier.step.next_pc;
             }
+            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) {
+                d_config.decode_ctl->dbg_phase = 20u;
+                d_config.decode_ctl->dbg_got_source = got_source ? 1u : 0u;
+            }
             if (!got_source || this_buffer_in == nullptr) {
                 b_exit = true;
             } else {
@@ -3025,6 +3029,8 @@ __device__ void JobIssuer()
             continue;
         }
 
+        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 30u;
+
         // Issue #122: 6144 independent atomic stores. On thread 0 alone this was
         // >90% of PreIssue; the whole issuer CTA clears the board here. Collective —
         // b_exit is __shared__, so every thread reaches this call or none does.
@@ -3075,6 +3081,8 @@ __device__ void JobIssuer()
         if (t.linear_id == 0)
             dynamic_graph_stats = tapid::graph::GraphBatchStats{};
         __syncthreads();
+
+        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 31u;
         {
             const bool bound = graph_pc != INVALID_PC;
             const uint32_t sb_idx = ScoreBoardIndexOf(this_sb);
@@ -3104,6 +3112,7 @@ __device__ void JobIssuer()
                         ? tapid::graph::kInstanceAwaitsArrival : 0u;
             }
         }
+        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 33u;
         __syncthreads();
 
         if (t.linear_id == 0 && frontier.program_path) {
@@ -3481,6 +3490,7 @@ __device__ void JobIssuer()
                     printf("==============================\n");
                 }
             }
+            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 35u;
             if (__syncthreads_or(failed)) {
                 if (t.linear_id == 0) {
                     const uint32_t published = this_sb->n_jobs_published.load(
@@ -3516,12 +3526,15 @@ __device__ void JobIssuer()
         __syncthreads();
 
         // Release-publish the completed NodeRuntime prototypes and graph
+        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 36u;
+
         // instance together.  A worker that observes in_use == 1 can derive
         // every tile from fully formed stage state.
         if (!b_exit && t.linear_id == 0) {
             __threadfence();
             this_sb->in_use.store(1u, cuda::memory_order_release);
         }
+        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 37u;
         __syncthreads();
 
         if (b_exit) {
@@ -3796,11 +3809,13 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     ReleaseReservedSetToCleaned(sb, true);
                 }
             }
+            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 38u;
             __syncthreads();
             if (ShouldZeroCompletedInput(sb)) {
                 // Zeroing is dtype-agnostic (zero bits are zero at any width).
                 BufferCleaner(sb->input, t);
             }
+            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 39u;
             __syncthreads();
             if (t.linear_id == 0) {
                 if (!cleaning_program_path) {
@@ -4000,6 +4015,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         __threadfence();
                     }
                 }
+    if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 40u;
 #endif
             }
     __syncthreads();

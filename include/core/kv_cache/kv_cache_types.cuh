@@ -219,6 +219,11 @@ struct DecodeLoopCtl {
     uint32_t sweep_iters;
     uint32_t dbg_inuse[MAX_DECODE_SLOTS];
     uint32_t dbg_igen[MAX_DECODE_SLOTS];
+    // Probe round 4: thread-0 progress markers through the JobIssuer body.
+    // dbg_phase = last checkpoint passed (20 claim, 30..37 issue path,
+    // 38..39 cleanup, 40 loop bottom); dbg_got_source = last claim result.
+    uint32_t dbg_phase;
+    uint32_t dbg_got_source;
 };
 
 }  // namespace tapid

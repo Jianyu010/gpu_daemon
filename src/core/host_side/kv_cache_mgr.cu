@@ -585,6 +585,22 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                    sizeof(dev_inuse), cudaMemcpyDeviceToHost);
         cudaMemcpy(&dev_gen, &d_kv_cache_->slot_id[slot].gen,
                    sizeof(dev_gen), cudaMemcpyDeviceToHost);
+        // Probe round 4: where did the JobIssuer's thread 0 stop? dbg_phase is
+        // its last body checkpoint (20 claim / 30..37 issue / 38..39 cleanup /
+        // 40 loop bottom); dbg_got_source is the last claim result. stop_word
+        // != 0 means ShouldRun() went false — the loop exited legitimately and
+        // nothing device-side can ack anymore.
+        uint32_t dbg_phase = 0u;
+        uint32_t dbg_got_source = 0u;
+        uint32_t stop_word = 0u;
+        cudaMemcpy(&dbg_phase, &d_decode_ctl_->dbg_phase, sizeof(dbg_phase),
+                   cudaMemcpyDeviceToHost);
+        cudaMemcpy(&dbg_got_source, &d_decode_ctl_->dbg_got_source,
+                   sizeof(dbg_got_source), cudaMemcpyDeviceToHost);
+        if (d_stop_word_ != nullptr) {
+            cudaMemcpy(&stop_word, d_stop_word_, sizeof(stop_word),
+                       cudaMemcpyDeviceToHost);
+        }
         DeviceConfig cfg_view{};
         const cudaError_t cfg_st =
             cudaMemcpyFromSymbol(&cfg_view, d_config, sizeof(DeviceConfig));
@@ -595,7 +611,8 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                 "baseline=%u enabled=%u]\n"
                 "  [sweep_iters=%u (wait window +%u) dbg_inuse=%u dbg_igen=%u "
                 "dev_inuse=%u dev_gen=%u cfg_ok=%d "
-                "cfg_ctl=%s cfg_kv=%s]\n",
+                "cfg_ctl=%s cfg_kv=%s]\n"
+                "  [dbg_phase=%u dbg_got_source=%u stop_word=%u]\n",
                 gpu_, slot, kQuiesceWaitMs, kv_slot_internal_pages_[slot].size(),
                 ledger[0], ledger[1], rgen, h_kv_cache_staging_->slot_id[slot].gen,
                 qnow, q_baseline, en,
@@ -604,7 +621,8 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                 (cfg_st == cudaSuccess && cfg_view.decode_ctl == d_decode_ctl_)
                     ? "match" : "MISMATCH",
                 (cfg_st == cudaSuccess && cfg_view.kv_cache == d_kv_cache_)
-                    ? "match" : "MISMATCH");
+                    ? "match" : "MISMATCH",
+                dbg_phase, dbg_got_source, stop_word);
     }
     return true;
 }
