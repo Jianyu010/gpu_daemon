@@ -56,6 +56,27 @@ __device__ inline bool KvSlotInUse(uint32_t slot)
     return KvL2ReadU32(&st->regions[slot][0].in_use) != 0u;
 }
 
+// The slot's published FA token capacity (paged KV): the cap of the slot's
+// first PagedAppend region row. Volatile read on the cap — the host
+// republishes the row mid-generation (external filler appends page rows and
+// extends the cap with them), and a CTA's L1 may hold the busy-phase line
+// forever (see the KvL2Read* note above). 0 when unconfigured or when the
+// slot carries no paged row (FixedState-only slots never back-press; the
+// built-in allocator's cap covers the whole budget from alloc, so standalone
+// callers never observe the wait either).
+__device__ inline uint32_t KvSlotFaCap(uint32_t slot)
+{
+    const KvCacheState* st = d_config.kv_cache;
+    if (st == nullptr || st->configured == 0u || slot >= st->max_slots) return 0u;
+    for (uint32_t l = 0u; l < st->max_layers; l++) {
+        // kind is a configure-time word — a plain read is correct (see note
+        // above); only the host-updated cap needs the volatile path.
+        if (st->regions[slot][l].kind == (uint32_t)KvRegionKind::PagedAppend)
+            return KvL2ReadU32(&st->regions[slot][l].cap);
+    }
+    return 0u;
+}
+
 // Wide-page paged-append token-row base (paged KV, issue #190 §3.1). Maps
 // absolute token position pos_abs through the slot's page list:
 //   page = slot_pages[slot][pos_abs / page_size]

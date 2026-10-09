@@ -244,6 +244,23 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
         }
         const uint64_t seq = KvSlotSeqId(s);
         if (seq == 0u) continue;         // released between read and compose
+        // Back-pressure (paged KV): this step will write K/V at st.pos; a
+        // position past the published cap is dropped by KvFaTokenPtr
+        // (pos >= cap -> nullptr) and that position's rows stay zero for the
+        // whole generation. Wait for the external filler's set_pages to
+        // grant the position before admitting the step. Release/cancel
+        // breaks the wait — the turn was already credited above, so skipping
+        // the feed here matches the cancel contract (credited, not fed).
+        // Built-in-allocator slots never wait: their cap covers the whole
+        // budget from alloc.
+        const uint32_t need = st.pos + 1u;
+        while (KvSlotFaCap(s) < need) {
+            if (st.active.load(cuda::memory_order_acquire) == 0u ||
+                !KvSlotInUse(s))
+                break;
+            __nanosleep(256);
+        }
+        if (KvSlotFaCap(s) < need) continue;   // cancelled mid-wait: drop the feed
         b_slot[n_rows] = s;
         b_tok[n_rows]  = token;
         b_pos[n_rows]  = st.pos;
