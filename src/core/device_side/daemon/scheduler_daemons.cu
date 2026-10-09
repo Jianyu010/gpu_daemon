@@ -2149,6 +2149,7 @@ __device__ void JobIssuer()
 
     while (ShouldRun()) {
 
+            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 41u;
         if (t.linear_id == 0) {
             // ---- S3: device-local watchdog ----------------------------------
             // Role 0's source poll is idle for ~97% of a capture, so a 10 ms
@@ -3832,7 +3833,8 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         cleaning_output->status.store(B_READY, cuda::memory_order_release);
                     }
                 } else if (cleaning_terminal_output) {
-                    if (sb->input != nullptr && sb->input->pool_id == POOL_TERMINAL) {
+                            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 391u;
+                if (sb->input != nullptr && sb->input->pool_id == POOL_TERMINAL) {
                         SubstrateReleaseToCleaned(sb->input);
                     } else if (sb->input != nullptr &&
                                sb->input->recv_src_device != 0xFFFFFFFFu) {
@@ -3858,6 +3860,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                                     0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
                                     (uint8_t)d_config.self_device_id,
                                     (uint8_t)d_config.self_device_id);
+                    if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 392u;
                     }
                     ScoreBoardResetter(sb);
                     if (cleaning_output != nullptr) {
@@ -3884,7 +3887,9 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         // KvConfigure ran (decode_ctl null / enabled==0).
                         // Runs AFTER the publish — the token read needs the
                         // head payload, final once this CTA owns the cleanup.
-                        tapid::DecodeBackEdge(cleaning_output);
+                        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 394u;
+                        tapid::DecodeBackEdge(cleaning_output);                        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 395u;
+
                     }
                 } else {
                     // Local continuation exists only if a LOCAL ready block survives
@@ -3940,6 +3945,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         } else {
                             MarkReservedRole(sb, sb->output, ReservedRole::Source, 1u);
                         }
+                        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 386u;
                         ScoreBoardParkBound(sb);
                         __threadfence();
                         for (uint32_t r = 0; r < ready_n; r++) {
