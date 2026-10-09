@@ -234,8 +234,6 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
         }
     }
 
-    KvFreeListLog("configure", 0u, (long)kv_free_pages_.size());
-
     // Decode back-edge generation config. `enabled` always follows a
     // successful configure — the loop exists only when the mgr does.
     // DecodeSlotState embeds cuda::atomic (copy ctor deleted), so the struct
@@ -262,25 +260,6 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
            kv_free_pages_.size(), (double)kv_page_bytes_ / (1024.0 * 1024.0),
            (double)pool_bytes / (1024.0 * 1024.0 * 1024.0));
     return true;
-}
-
-// TEMP probe (vLLM garbage page id hunt, 2026-10-09): the first failing
-// alloc caught the free list at 1088 entries for a 1024-page pool — the
-// list GREW by 64 somewhere. Log every mutation (site, slot, delta) and
-// fully re-validate the list (every id in range) at each one, so the
-// sequence pinpoints the offender.
-void DeviceAgent::KvFreeListLog(const char* site, uint32_t slot,
-                                long delta)
-{
-    uint32_t bad = 0u, sample[4] = {0u, 0u, 0u, 0u};
-    for (uint32_t v : kv_free_pages_)
-        if (v >= kv_total_pages_ && bad < 4u) sample[bad++] = v;
-    fprintf(stderr,
-            "[gpu%u] TEMP PROBE: free list %s slot=%u delta=%+ld "
-            "size=%zu (total=%u) bad=%u %u,%u,%u,%u\n",
-            gpu_, site, slot, delta, kv_free_pages_.size(),
-            kv_total_pages_, bad, sample[0], sample[1], sample[2],
-            sample[3]);
 }
 
 // External filler (vLLM mode) opts in right after KvConfigure, before any
@@ -326,31 +305,10 @@ void DeviceAgent::KvFillerTripwire()
     }
 }
 
-// TEMP probe: flag any entry from a thread other than the first one seen.
-// Serialized multi-thread use is legal; overlapping use corrupts the page
-// free list (UB on back/pop) and shows up as garbage page ids in kv_alloc.
-void DeviceAgent::KvThreadProbeCheck(const char* site)
-{
-    const std::thread::id cur = std::this_thread::get_id();
-    if (!kv_owner_thread_set_) {
-        kv_owner_thread_ = cur;
-        kv_owner_thread_set_ = true;
-        return;
-    }
-    if (kv_owner_thread_ != cur) {
-        fprintf(stderr,
-                "[gpu%u] TEMP PROBE: %s entered from a DIFFERENT thread "
-                "than earlier kv calls - concurrent DeviceAgent access "
-                "would corrupt kv_free_pages_ (garbage page ids)\n",
-                gpu_, site);
-    }
-}
-
 bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
                                   uint32_t max_new_tokens, uint64_t seq,
                                   std::string& error)
 {
-    KvThreadProbeCheck("kv_alloc");
     if (h_kv_cache_staging_ == nullptr || d_kv_cache_ == nullptr ||
         h_decode_ctl_staging_ == nullptr || d_decode_ctl_ == nullptr) {
         error = "kv cache not configured";
@@ -420,39 +378,6 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
             kv_free_pages_.pop_back();
         }
         kv_slot_internal_pages_[slot].assign(pages, pages + n_pages);
-        KvFreeListLog("alloc-pop", slot, -(long)from_free);
-
-        // TEMP probe (vLLM kv_alloc garbage page id, 2026-10-09): the memset
-        // blamed page_id=3982927944 — far beyond total_pages. Every in-code
-        // writer of the two source vectors uses validated values, so a bad id
-        // means one of them was corrupted from outside this file. Validate
-        // BEFORE the memset and report provenance (which vector, how many bad
-        // entries, sample values) instead of a bare cudaMemset error.
-        for (uint32_t i = 0; i < pages_needed; i++) {
-            if (pages[i] < kv_total_pages_) continue;
-            uint32_t bad_held = 0u, bad_free = 0u;
-            uint32_t sample_held[4] = {0u, 0u, 0u, 0u};
-            uint32_t sample_free[4] = {0u, 0u, 0u, 0u};
-            for (uint32_t v : kv_slot_internal_pages_[slot])
-                if (v >= kv_total_pages_ && bad_held < 4u)
-                    sample_held[bad_held++] = v;
-            for (uint32_t v : kv_free_pages_)
-                if (v >= kv_total_pages_ && bad_free < 4u)
-                    sample_free[bad_free++] = v;
-            char ctx_[512];
-            snprintf(ctx_, sizeof(ctx_),
-                     "kv alloc: page id %u out of range (total_pages=%u) at "
-                     "pages[%u] — slot=%u pages_needed=%u held=%u from_free=%u "
-                     "free_size=%zu | bad_in_held=%u sample=%u,%u,%u,%u "
-                     "bad_in_free=%u sample=%u,%u,%u,%u (i%sheld-split)",
-                     pages[i], kv_total_pages_, i, slot, pages_needed, held,
-                     from_free, kv_free_pages_.size(),
-                     bad_held, sample_held[0], sample_held[1], sample_held[2],
-                     sample_held[3], bad_free, sample_free[0], sample_free[1],
-                     sample_free[2], sample_free[3], i < held ? "<" : ">=");
-            error = ctx_;
-            return false;
-        }
     }
 
     // Zero ONLY what this generation will touch (design §1.3 item 5: fixed
@@ -570,7 +495,6 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
 
 bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
 {
-    KvThreadProbeCheck("kv_release");
     if (h_kv_cache_staging_ == nullptr || d_kv_cache_ == nullptr ||
         h_decode_ctl_staging_ == nullptr || d_decode_ctl_ == nullptr) {
         error = "kv cache not configured";
@@ -676,7 +600,6 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                               kv_slot_internal_pages_[slot].begin(),
                               kv_slot_internal_pages_[slot].end());
         kv_slot_internal_pages_[slot].clear();
-        KvFreeListLog("release-return", slot, (long)returned);
         fprintf(stderr,
                 "[gpu%u] kv release: slot %u quiesced by device, %zu page(s) "
                 "returned\n",
@@ -697,7 +620,6 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
 bool DeviceAgent::KvSetPages(uint32_t slot, const uint32_t* page_ids,
                              uint32_t n_pages, std::string& error)
 {
-    KvThreadProbeCheck("kv_set_pages");
     if (h_kv_cache_staging_ == nullptr || d_kv_cache_ == nullptr) {
         error = "kv cache tables not allocated (DeviceMemAlloc missing?)";
         return false;
@@ -749,12 +671,10 @@ bool DeviceAgent::KvSetPages(uint32_t slot, const uint32_t* page_ids,
 
     // An external filler takes the slot over: give the internal allocator's
     // pages back so the free list never leaks them.
-    const size_t held_sp = kv_slot_internal_pages_[slot].size();
     kv_free_pages_.insert(kv_free_pages_.end(),
                           kv_slot_internal_pages_[slot].begin(),
                           kv_slot_internal_pages_[slot].end());
     kv_slot_internal_pages_[slot].clear();
-    KvFreeListLog("set_pages-return", slot, (long)held_sp);
 
     // Publish ORDER: page row BEFORE region row (cap grows only after the
     // pages it covers are visible).
