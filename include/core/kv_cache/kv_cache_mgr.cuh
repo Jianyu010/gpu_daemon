@@ -31,28 +31,31 @@ __device__ inline const KvRegionDesc* KvLookup(uint32_t slot, uint32_t layer)
 // working set is a handful of lines — exactly the pinned-L1 case) would read
 // a STALE value forever: the host write lands in L2 and invalidates nothing
 // device-side. Cloud evidence (dbg_inuse=1 vs dev_inuse=0, same pointer):
-// the release quiesce handshake never fired because the sweep's plain load
-// of regions[slot][0].in_use hit a pinned L1 line from the busy phase. Every
-// read of a host-updated identity word therefore goes to L2 explicitly
-// (__ldcg — L1 bypass). Plain reads stay correct only for device-private or
-// configure-time-constant words.
-__device__ inline uint32_t KvLdcgU32(const uint32_t* p)
+// the release quiesce handshake never fired because the sweep's cached load
+// of regions[slot][0].in_use hit a stale line from the busy phase. Every
+// read of a host-updated identity word is therefore a VOLATILE load —
+// ld.volatile is system-scope relaxed under the PTX memory model: it never
+// hits L1 and always observes the coherence point (L2). (__ldcg was tried
+// first and did NOT change behavior — .cg bypasses L1 allocation but its
+// hit semantics on an already-resident line are not the guarantee we need.)
+// Plain reads stay correct only for device-private or configure-time words.
+__device__ inline uint32_t KvL2ReadU32(const uint32_t* p)
 {
-    return __ldcg(p);
+    return *(const volatile uint32_t*)p;
 }
-__device__ inline uint64_t KvLdcgU64(const uint64_t* p)
+__device__ inline uint64_t KvL2ReadU64(const uint64_t* p)
 {
-    return __ldcg((const unsigned long long*)p);
+    return *(const volatile unsigned long long*)p;
 }
 
 // Liveness probe for the daemon's cancel path: is this slot still allocated?
-// L2 read (see the KvLdcg* note above): the quiesce sweep polls this from a
-// CTA whose L1 may hold the busy-phase line forever.
+// Volatile read (see the KvL2Read* note above): the quiesce sweep polls this
+// from a CTA whose L1 may hold the busy-phase line forever.
 __device__ inline bool KvSlotInUse(uint32_t slot)
 {
     const KvCacheState* st = d_config.kv_cache;
     if (st == nullptr || st->configured == 0u || slot >= st->max_slots) return false;
-    return KvLdcgU32(&st->regions[slot][0].in_use) != 0u;
+    return KvL2ReadU32(&st->regions[slot][0].in_use) != 0u;
 }
 
 // Wide-page paged-append token-row base (paged KV, issue #190 §3.1). Maps
@@ -174,7 +177,7 @@ __device__ inline int KvResolveSlotLoose(uint64_t seq_id)
     const KvCacheState* st = d_config.kv_cache;
     if (st == nullptr || st->configured == 0u) return -1;
     for (uint32_t s = 0; s < st->max_slots; s++) {
-        if (KvLdcgU64(&st->slot_id[s].seq_id) == seq_id) return (int)s;
+        if (KvL2ReadU64(&st->slot_id[s].seq_id) == seq_id) return (int)s;
     }
     return -1;
 }
@@ -186,8 +189,8 @@ __device__ inline uint64_t KvSlotSeqId(uint32_t slot)
     const KvCacheState* st = d_config.kv_cache;
     if (st == nullptr || st->configured == 0u || slot >= st->max_slots)
         return 0u;
-    if (KvLdcgU32(&st->slot_id[slot].in_use) == 0u) return 0u;
-    return KvLdcgU64(&st->slot_id[slot].seq_id);
+    if (KvL2ReadU32(&st->slot_id[slot].in_use) == 0u) return 0u;
+    return KvL2ReadU64(&st->slot_id[slot].seq_id);
 }
 
 // Bind by sequence identity: resolve seq → slot, then take the region only

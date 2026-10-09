@@ -388,7 +388,7 @@ __device__ void DecodeQuiesceSweep()
         // kv_cache_mgr.cuh) and this sweep is exactly the pinned-L1 poller
         // that motivated it.
         const uint32_t igen =
-            KvLdcgU32(&d_config.kv_cache->slot_id[s].gen);
+            KvL2ReadU32(&d_config.kv_cache->slot_id[s].gen);
         ctl->dbg_igen[s] = igen;         // probe: gen the sweep compared
         if (igen != ctl->reported_gen[s]) {
             ctl->slot_quiesced_gen[s].fetch_add(1u,

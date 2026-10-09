@@ -522,6 +522,13 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
     // kv_audit shows them.
     static constexpr int kQuiesceWaitMs = 2000;
     bool quiesced = false;
+    // Probe: sweep pass counter at wait-entry vs timeout. A growing count
+    // means the JobIssuer loop IS iterating during the wait (→ a stale-gate
+    // problem); a frozen count means the loop stopped (→ the sweep is dead,
+    // nothing can ack).
+    uint32_t sweep0 = 0u;
+    cudaMemcpy(&sweep0, &d_decode_ctl_->sweep_iters, sizeof(sweep0),
+               cudaMemcpyDeviceToHost);
     for (int i = 0; i < kQuiesceWaitMs; i++) {
         uint32_t q_now = 0u;
         KV_CUDA_CHECK(cudaMemcpy(&q_now, &d_decode_ctl_->slot_quiesced_gen[slot],
@@ -586,13 +593,13 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                 "%d ms — %zu page(s) stay held (see kv_audit)\n"
                 "  [feeds=%u turn_wm=%u rgen=%u id_gen=%u mailbox=%u "
                 "baseline=%u enabled=%u]\n"
-                "  [sweep_iters=%u dbg_inuse=%u dbg_igen=%u "
+                "  [sweep_iters=%u (wait window +%u) dbg_inuse=%u dbg_igen=%u "
                 "dev_inuse=%u dev_gen=%u cfg_ok=%d "
                 "cfg_ctl=%s cfg_kv=%s]\n",
                 gpu_, slot, kQuiesceWaitMs, kv_slot_internal_pages_[slot].size(),
                 ledger[0], ledger[1], rgen, h_kv_cache_staging_->slot_id[slot].gen,
                 qnow, q_baseline, en,
-                sweep_iters, dbg_inuse, dbg_igen, dev_inuse, dev_gen,
+                sweep_iters, sweep_iters - sweep0, dbg_inuse, dbg_igen, dev_inuse, dev_gen,
                 (int)(cfg_st == cudaSuccess),
                 (cfg_st == cudaSuccess && cfg_view.decode_ctl == d_decode_ctl_)
                     ? "match" : "MISMATCH",
