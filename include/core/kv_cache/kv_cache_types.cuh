@@ -209,6 +209,16 @@ struct DecodeLoopCtl {
     // because the sweep is stateless across callers (JobIssuer poll loop AND
     // the back edge itself), unlike the retired daemon CTA's locals.
     uint32_t reported_gen[MAX_DECODE_SLOTS];
+    // Review 1.5 quiesce-hunt probes (device-owned diagnostics; the host
+    // reads them only in the release-timeout dump / audit). sweep_iters
+    // counts DecodeQuiesceSweep passes (any caller) — a frozen counter while
+    // the host waits means the sweep is not running; dbg_inuse/dbg_igen are
+    // what the sweep LAST saw per slot, i.e. the device's own view of the
+    // gates, independent of what the host staging believes. Zeroed once by
+    // the configure whole-struct DMA.
+    uint32_t sweep_iters;
+    uint32_t dbg_inuse[MAX_DECODE_SLOTS];
+    uint32_t dbg_igen[MAX_DECODE_SLOTS];
 };
 
 }  // namespace tapid

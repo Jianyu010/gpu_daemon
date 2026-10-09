@@ -375,13 +375,17 @@ __device__ void DecodeQuiesceSweep()
     DecodeLoopCtl* ctl = d_config.decode_ctl;
     if (ctl == nullptr || ctl->enabled == 0u || d_config.kv_cache == nullptr)
         return;
+    ctl->sweep_iters += 1u;   // quiesce-hunt probe: liveness of this sweep
     for (uint32_t s = 0u; s < MAX_DECODE_SLOTS; s++) {
-        if (KvSlotInUse(s)) continue;
+        const bool in_use = KvSlotInUse(s);
+        ctl->dbg_inuse[s] = in_use ? 1u : 0u;   // probe: the device's own view
+        if (in_use) continue;
         const int64_t outstanding =
             (int64_t)ctl->slot[s].feeds.load(cuda::memory_order_acquire) -
             (int64_t)ctl->slot[s].turn_wm.load(cuda::memory_order_acquire);
         if (outstanding > 0) continue;   // a step is admitted or in flight
         const uint32_t igen = d_config.kv_cache->slot_id[s].gen;
+        ctl->dbg_igen[s] = igen;         // probe: gen the sweep compared
         if (igen != ctl->reported_gen[s]) {
             ctl->slot_quiesced_gen[s].fetch_add(1u,
                                                 cuda::memory_order_release);

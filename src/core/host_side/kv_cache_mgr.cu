@@ -547,24 +547,57 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
         // Review 1.5 probe: dump the sweep's gates at timeout — which one
         // blocked? outstanding = feeds - turn_wm > 0 → a turn never landed;
         // rgen == id_gen → the gen-dedup already consumed this generation's
-        // ack (mailbox bumped before the baseline read would be a host-side
-        // ordering bug); otherwise the sweep itself is not running.
+        // ack; sweep_iters frozen → the sweep is not running at all;
+        // dbg_inuse/dbg_igen are the DEVICE's own view of the gates (vs the
+        // host staging's), and the d_config pointers reconcile which struct
+        // the device actually reads.
         uint32_t ledger[2] = {0u, 0u};
         uint32_t rgen = 0u;
         uint32_t qnow = q_baseline;
+        uint32_t en = 0u;
+        uint32_t sweep_iters = 0u;
+        uint32_t dbg_inuse = 0u;
+        uint32_t dbg_igen = 0u;
+        uint32_t dev_inuse = 0u;
+        uint32_t dev_gen = 0u;
         cudaMemcpy(&ledger, &d_decode_ctl_->slot[slot].feeds, sizeof(ledger),
                    cudaMemcpyDeviceToHost);
         cudaMemcpy(&rgen, &d_decode_ctl_->reported_gen[slot], sizeof(rgen),
                    cudaMemcpyDeviceToHost);
         cudaMemcpy(&qnow, &d_decode_ctl_->slot_quiesced_gen[slot],
                    sizeof(qnow), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&en, &d_decode_ctl_->enabled, sizeof(en),
+                   cudaMemcpyDeviceToHost);
+        cudaMemcpy(&sweep_iters, &d_decode_ctl_->sweep_iters,
+                   sizeof(sweep_iters), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&dbg_inuse, &d_decode_ctl_->dbg_inuse[slot],
+                   sizeof(dbg_inuse), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&dbg_igen, &d_decode_ctl_->dbg_igen[slot],
+                   sizeof(dbg_igen), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&dev_inuse, &d_kv_cache_->regions[slot][0].in_use,
+                   sizeof(dev_inuse), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&dev_gen, &d_kv_cache_->slot_id[slot].gen,
+                   sizeof(dev_gen), cudaMemcpyDeviceToHost);
+        DeviceConfig cfg_view{};
+        const cudaError_t cfg_st =
+            cudaMemcpyFromSymbol(&cfg_view, d_config, sizeof(DeviceConfig));
         fprintf(stderr,
                 "[gpu%u] kv release: slot %u quiesce ack NOT received within "
-                "%d ms — %zu page(s) stay held (see kv_audit) "
-                "[feeds=%u turn_wm=%u rgen=%u id_gen=%u mailbox=%u baseline=%u]\n",
+                "%d ms — %zu page(s) stay held (see kv_audit)\n"
+                "  [feeds=%u turn_wm=%u rgen=%u id_gen=%u mailbox=%u "
+                "baseline=%u enabled=%u]\n"
+                "  [sweep_iters=%u dbg_inuse=%u dbg_igen=%u "
+                "dev_inuse=%u dev_gen=%u cfg_ok=%d "
+                "cfg_ctl=%s cfg_kv=%s]\n",
                 gpu_, slot, kQuiesceWaitMs, kv_slot_internal_pages_[slot].size(),
                 ledger[0], ledger[1], rgen, h_kv_cache_staging_->slot_id[slot].gen,
-                qnow, q_baseline);
+                qnow, q_baseline, en,
+                sweep_iters, dbg_inuse, dbg_igen, dev_inuse, dev_gen,
+                (int)(cfg_st == cudaSuccess),
+                (cfg_st == cudaSuccess && cfg_view.decode_ctl == d_decode_ctl_)
+                    ? "match" : "MISMATCH",
+                (cfg_st == cudaSuccess && cfg_view.kv_cache == d_kv_cache_)
+                    ? "match" : "MISMATCH");
     }
     return true;
 }
