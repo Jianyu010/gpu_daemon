@@ -3817,12 +3817,6 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         cleaning_output->status.store(B_READY, cuda::memory_order_release);
                     }
                 } else if (cleaning_terminal_output) {
-                    // Review 1.5: snapshot the producing SOP key BEFORE the
-                    // input release below — SubstrateReleaseToCleaned clears
-                    // the source's pc, and the back edge at the bottom of
-                    // this branch resolves the SOP from exactly this pc.
-                    const uint32_t back_edge_pc =
-                        (sb->input != nullptr) ? sb->input->pc : INVALID_PC;
                     if (sb->input != nullptr && sb->input->pool_id == POOL_TERMINAL) {
                         SubstrateReleaseToCleaned(sb->input);
                     } else if (sb->input != nullptr &&
@@ -3864,14 +3858,18 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         // mailbox write (NotifyDecodeLoopTerminal) is GONE —
                         // the seam itself now closes the loop. DecodeBackEdge
                         // credits the slot's turn ledger, marks EOS/budget
-                        // slots done and, when the producing SOP declared
-                        // OutputPcPolicy::DecodeBackEdge, claims and publishes
-                        // the next [M,1] token-id block in the same breath —
+                        // slots done and, when the producing SOP (the
+                        // program's terminal step — it resolves it from the
+                        // program itself, since this cleanup's setup section
+                        // already released the head's source with the
+                        // reserved set) declared OutputPcPolicy::
+                        // DecodeBackEdge, claims and publishes the next
+                        // [M,1] token-id block in the same breath —
                         // no daemon CTA, no poll latency. Inert unless
                         // KvConfigure ran (decode_ctl null / enabled==0).
                         // Runs AFTER the publish — the token read needs the
                         // head payload, final once this CTA owns the cleanup.
-                        tapid::DecodeBackEdge(cleaning_output, back_edge_pc);
+                        tapid::DecodeBackEdge(cleaning_output);
                     }
                 } else {
                     // Local continuation exists only if a LOCAL ready block survives

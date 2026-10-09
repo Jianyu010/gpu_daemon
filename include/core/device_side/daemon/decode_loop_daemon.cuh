@@ -10,9 +10,12 @@
 //                            program-path terminal output. Credits the
 //                            slot's turn ledger (turn_wm), marks EOS /
 //                            budget-exhausted / released slots done, and —
-//                            when the producing SOP (resolved from the
-//                            terminal step's source pc, snapshotted by the
-//                            caller before the input release) declared
+//                            when the producing SOP (the program's single
+//                            STEP_FLAG_TERMINAL step: a static property of
+//                            the loaded program, NOT of any block — the
+//                            head's source is released with the reserved
+//                            set, pc cleared, before the terminal branch
+//                            runs) declared
 //                            OutputPcPolicy::DecodeBackEdge — claims one
 //                            clean terminal-input block, stamps the next
 //                            [M,1] token-id block and publishes it B_READY,
@@ -33,8 +36,7 @@ struct DataBlock;
 namespace tapid {
 
 #ifdef __CUDACC__
-__device__ bool DecodeBackEdge(DataBlock* cleaning_output,
-                               uint32_t producing_pc);
+__device__ bool DecodeBackEdge(DataBlock* cleaning_output);
 __device__ void DecodeQuiesceSweep();
 #endif
 

@@ -4,7 +4,7 @@
 // terminal (CleanupTail) closes the decode loop at that same seam —
 //
 //   head kernel completes -> CleanupTail (terminal branch, thread 0)
-//     -> DecodeBackEdge(terminal_output, producing_source):
+//     -> DecodeBackEdge(terminal_output):
 //          per resolved slot: credit the turn ledger (turn_wm); mark EOS /
 //          budget-exhausted slots done; when the producing SOP declared
 //          OutputPcPolicy::DecodeBackEdge, claim ONE clean terminal-input
@@ -73,30 +73,29 @@
 #include "core/kv_cache/kv_cache_mgr.cuh"
 #include "core/device_side/daemon/decode_loop_daemon.cuh"
 
-// Pipeline program reader (seqlock single-step), defined in
-// scheduler_daemons.cu — the back edge resolves the PRODUCING SOP of a
-// terminal from the terminal step's source pc.
-__device__ bool ReadProgramStep(uint32_t pc, Step& out);
-
 namespace tapid {
 
 // ---------------------------------------------------------------------------
 // The back edge itself. Called from CleanupTail's terminal branch (thread 0)
 // for every program-path terminal output, at the exact site where the retired
-// mailbox write (NotifyDecodeLoopTerminal) used to run. `producing_pc` is the
-// terminal step's source pc — snapshotted by the caller BEFORE the input
-// release (SubstrateReleaseToCleaned clears the source's pc) — and is ONLY
-// used to resolve the producing SOP: pc is the ADVANCEMENT authority of the
-// block it lives on, so the source's pc is the pc of the step that consumed
-// it. No block is touched through it.
+// mailbox write (NotifyDecodeLoopTerminal) used to run.
+//
+// The producing SOP is resolved from the PROGRAM, not from any block: it is
+// the program's single STEP_FLAG_TERMINAL step (the head), read under the
+// program seqlock. No block-carried pc can reach this point — by the time the
+// terminal cleanup runs, the head's source has already been released with the
+// reserved set (ReleaseReservedSetToCleaned → SubstrateReleaseToCleaned clears
+// pc), and an earlier snapshot cannot help because the release happens in the
+// SAME cleanup's setup section, before the terminal branch. (Cloud-observed as
+// "producing SOP unresolved (pc=4294967295)".) The SOP is a static property of
+// the loaded program; nothing about the produced block changes it.
 //
 // Does the whole step feed (accounting + compose + claim + publish) and
 // returns true when a next step was admitted; false when the terminal was
 // not a decode turn (generic terminals: zero ledger traffic) or every chain
 // retired (EOS / budget / cancel / refusal).
 // ---------------------------------------------------------------------------
-__device__ bool DecodeBackEdge(DataBlock* cleaning_output,
-                               uint32_t producing_pc)
+__device__ bool DecodeBackEdge(DataBlock* cleaning_output)
 {
     DecodeLoopCtl* ctl = d_config.decode_ctl;
     if (ctl == nullptr || ctl->enabled == 0u || d_config.program == nullptr)
@@ -106,16 +105,43 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output,
     const uint32_t rows = cleaning_output->token_row_n;
     if (rows == 0u) return false;
 
-    // Declaration gate (#175: the model declares, the core consumes). A SOP
-    // that did not declare DecodeBackEdge keeps the plain release path with
-    // zero ledger traffic.
+    // Declaration gate (#175: the model declares, the core consumes). The
+    // producing SOP is the program's single terminal step (see function
+    // comment), read under the program seqlock. A SOP that did not declare
+    // DecodeBackEdge keeps the plain release path with zero ledger traffic.
     Step producing{};
-    if (producing_pc == INVALID_PC ||
-        !ReadProgramStep(producing_pc, producing)) {
-        printf("[gpu%u] decode back edge: producing SOP unresolved (pc=%u) — "
-               "turn not credited, chain stalled\n",
-               d_config.self_device_id, producing_pc);
-        return false;
+    {
+        PipelineProgram* prog = d_config.program;
+        bool resolved = false;
+        for (;;) {
+            const uint32_t v1 = prog->version.load(cuda::memory_order_acquire);
+            if (v1 & 1u) {   // writer in flight: spin until the write settles
+                __nanosleep(64);
+                continue;
+            }
+            uint32_t term_pc = INVALID_PC;
+            const uint32_t n = prog->n_steps;
+            for (uint32_t pc = 0u; pc < n; pc++) {
+                if (prog->steps[pc].flags & STEP_FLAG_TERMINAL) {
+                    term_pc = pc;
+                    break;
+                }
+            }
+            __threadfence_system();
+            const uint32_t v2 = prog->version.load(cuda::memory_order_acquire);
+            if (v1 == v2) {
+                if (term_pc != INVALID_PC) producing = prog->steps[term_pc];
+                resolved = (term_pc != INVALID_PC);
+                break;
+            }
+            __nanosleep(64);   // torn snapshot: retry
+        }
+        if (!resolved) {
+            printf("[gpu%u] decode back edge: program has no terminal step — "
+                   "turn not credited, chain stalled\n",
+                   d_config.self_device_id);
+            return false;
+        }
     }
     const SopLookup lk = SopFor(producing.node_kind);
     if (!lk.available || lk.sop == nullptr ||
