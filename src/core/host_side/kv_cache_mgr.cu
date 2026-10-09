@@ -247,8 +247,7 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
            sizeof(h_decode_ctl_staging_->slot_quiesced_gen));
     // Review 1.5: batch-namespace correlation counter and the quiesce-report
     // dedup generations are DEVICE-owned from here on — zeroed once now.
-    h_decode_ctl_staging_->batch_seq.store(0u,
-                                           std::memory_order_relaxed);
+    h_decode_ctl_staging_->batch_seq.store(0ull);
     memset(h_decode_ctl_staging_->reported_gen, 0,
            sizeof(h_decode_ctl_staging_->reported_gen));
     KV_CUDA_CHECK(cudaMemcpy(d_decode_ctl_, h_decode_ctl_staging_,
