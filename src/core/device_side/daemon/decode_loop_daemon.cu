@@ -254,13 +254,27 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
         // Built-in-allocator slots never wait: their cap covers the whole
         // budget from alloc.
         const uint32_t need = st.pos + 1u;
-        while (KvSlotFaCap(s) < need) {
-            if (st.active.load(cuda::memory_order_acquire) == 0u ||
-                !KvSlotInUse(s))
-                break;
-            __nanosleep(256);
+        const uint32_t cap0 = KvSlotFaCap(s);
+        if (cap0 < need) {
+            printf("[gpu%u] decode back edge: slot %u back-pressure wait: "
+                   "need=%u cap=%u (waiting for the filler's set_pages)\n",
+                   d_config.self_device_id, s, need, cap0);
+            while (KvSlotFaCap(s) < need) {
+                if (st.active.load(cuda::memory_order_acquire) == 0u ||
+                    !KvSlotInUse(s))
+                    break;
+                __nanosleep(256);
+            }
+            if (KvSlotFaCap(s) < need) {
+                printf("[gpu%u] decode back edge: slot %u wait aborted by "
+                       "release — feed dropped\n",
+                       d_config.self_device_id, s);
+                continue;   // cancelled mid-wait: drop the feed
+            }
+            printf("[gpu%u] decode back edge: slot %u back-pressure "
+                   "resolved: cap=%u\n",
+                   d_config.self_device_id, s, KvSlotFaCap(s));
         }
-        if (KvSlotFaCap(s) < need) continue;   // cancelled mid-wait: drop the feed
         b_slot[n_rows] = s;
         b_tok[n_rows]  = token;
         b_pos[n_rows]  = st.pos;
