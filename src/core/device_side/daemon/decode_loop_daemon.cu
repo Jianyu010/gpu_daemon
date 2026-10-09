@@ -103,7 +103,16 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
     if (cleaning_output == nullptr || cleaning_output->token_id == nullptr)
         return false;
     const uint32_t rows = cleaning_output->token_row_n;
-    if (rows == 0u) return false;
+    if (rows == 0u) {
+        // Diagnostic (review 1.5 quiesce hunt): a 0-row terminal in a
+        // decode-configured session would silently eat this turn — the
+        // ledger would never drain and the release handshake would time
+        // out. Say so loudly instead.
+        printf("[gpu%u] decode back edge: terminal has 0 rows — turn not "
+               "credited, chain stalled\n",
+               d_config.self_device_id);
+        return false;
+    }
 
     // Declaration gate (#175: the model declares, the core consumes). The
     // producing SOP is the program's single terminal step (see function
@@ -145,8 +154,19 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
     }
     const SopLookup lk = SopFor(producing.node_kind);
     if (!lk.available || lk.sop == nullptr ||
-        lk.sop->out_pc != OutputPcPolicy::DecodeBackEdge)
+        lk.sop->out_pc != OutputPcPolicy::DecodeBackEdge) {
+        // Diagnostic (review 1.5 quiesce hunt): a program-path terminal
+        // whose SOP did not declare DecodeBackEdge keeps the plain release
+        // path — silent for generic programs, but in a decode-configured
+        // session a terminal of the DECODE program landing here means its
+        // turn was never credited (stuck ledger, release handshake times
+        // out). Name the kind so the SOP mismatch is visible.
+        printf("[gpu%u] decode back edge: terminal SOP kind=%u did not "
+               "declare DecodeBackEdge — turn not credited\n",
+               d_config.self_device_id,
+               (unsigned)producing.node_kind);
         return false;
+    }
 
     const float* out_base =
         (d_config.term_out_arena != nullptr)
@@ -175,6 +195,19 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
         const int slot = KvResolveSlotLoose(cleaning_output->token_id[r].seq_id);
         if (slot >= 0 && (uint32_t)slot < MAX_DECODE_SLOTS)
             last_row[slot] = (int)r;
+    }
+    {
+        // Diagnostic (review 1.5 quiesce hunt): rows that resolve to NO
+        // slot credit no turn. Benign for foreign request ids, but a
+        // decode terminal landing here stalls its chain's ledger.
+        bool any_resolved = false;
+        for (uint32_t s = 0u; s < MAX_DECODE_SLOTS; s++)
+            if (last_row[s] >= 0) { any_resolved = true; break; }
+        if (!any_resolved) {
+            printf("[gpu%u] decode back edge: %u terminal rows resolved to "
+                   "no slot (seq_id demux empty) — turn not credited\n",
+                   d_config.self_device_id, rows);
+        }
     }
 
     // ---- 1. Credit the turns (ALL resolved slots, even cancelled ones —

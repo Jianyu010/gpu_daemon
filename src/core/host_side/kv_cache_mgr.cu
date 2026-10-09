@@ -544,10 +544,27 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                 "returned\n",
                 gpu_, slot, returned);
     } else {
+        // Review 1.5 probe: dump the sweep's gates at timeout — which one
+        // blocked? outstanding = feeds - turn_wm > 0 → a turn never landed;
+        // rgen == id_gen → the gen-dedup already consumed this generation's
+        // ack (mailbox bumped before the baseline read would be a host-side
+        // ordering bug); otherwise the sweep itself is not running.
+        uint32_t ledger[2] = {0u, 0u};
+        uint32_t rgen = 0u;
+        uint32_t qnow = q_baseline;
+        cudaMemcpy(&ledger, &d_decode_ctl_->slot[slot].feeds, sizeof(ledger),
+                   cudaMemcpyDeviceToHost);
+        cudaMemcpy(&rgen, &d_decode_ctl_->reported_gen[slot], sizeof(rgen),
+                   cudaMemcpyDeviceToHost);
+        cudaMemcpy(&qnow, &d_decode_ctl_->slot_quiesced_gen[slot],
+                   sizeof(qnow), cudaMemcpyDeviceToHost);
         fprintf(stderr,
                 "[gpu%u] kv release: slot %u quiesce ack NOT received within "
-                "%d ms — %zu page(s) stay held (see kv_audit)\n",
-                gpu_, slot, kQuiesceWaitMs, kv_slot_internal_pages_[slot].size());
+                "%d ms — %zu page(s) stay held (see kv_audit) "
+                "[feeds=%u turn_wm=%u rgen=%u id_gen=%u mailbox=%u baseline=%u]\n",
+                gpu_, slot, kQuiesceWaitMs, kv_slot_internal_pages_[slot].size(),
+                ledger[0], ledger[1], rgen, h_kv_cache_staging_->slot_id[slot].gen,
+                qnow, q_baseline);
     }
     return true;
 }
@@ -706,8 +723,13 @@ bool DeviceAgent::KvDumpAudit(std::string& out)
     // A slot holding pages with a stalled counter is a release whose
     // handshake has not (yet) completed — exactly what an audit should show.
     uint32_t q_gen[tapid::MAX_DECODE_SLOTS];
+    uint32_t r_gen[tapid::MAX_DECODE_SLOTS];
     KV_CUDA_CHECK(cudaMemcpy(q_gen, d_decode_ctl_->slot_quiesced_gen,
                              sizeof(q_gen), cudaMemcpyDeviceToHost), err);
+    if (err.empty()) {
+        KV_CUDA_CHECK(cudaMemcpy(r_gen, d_decode_ctl_->reported_gen,
+                                 sizeof(r_gen), cudaMemcpyDeviceToHost), err);
+    }
     if (!err.empty()) {
         out = "kv audit: " + err + "\n";
         return false;
@@ -716,11 +738,24 @@ bool DeviceAgent::KvDumpAudit(std::string& out)
         // Review 1.4: the slot's sequence identity — audit shows the 64-bit
         // id and whether the identity gen still matches the regions' gens
         // (a mismatch means a binding raced the release/realloc).
+        // Review 1.5 probe: the turn ledger. outstanding = feeds - turn_wm
+        // > 0 means a step is admitted or in flight — a slot holding pages
+        // with a DRAINED ledger and a stalled quiesced_gen points at the
+        // gen-dedup gate; outstanding > 0 points at a turn that never
+        // landed.
+        uint32_t ledger[2] = {0u, 0u};
+        KV_CUDA_CHECK(cudaMemcpy(ledger, &d_decode_ctl_->slot[s].feeds,
+                                 sizeof(ledger), cudaMemcpyDeviceToHost), err);
+        if (!err.empty()) {
+            out = "kv audit: " + err + "\n";
+            return false;
+        }
         snprintf(line, sizeof(line),
-                 "  slot=%u seq=%llu id_gen=%u held_pages=%zu quiesced_gen=%u\n",
+                 "  slot=%u seq=%llu id_gen=%u held_pages=%zu quiesced_gen=%u "
+                 "feeds=%u turn_wm=%u rgen=%u\n",
                  s, (unsigned long long)st.slot_id[s].seq_id,
                  st.slot_id[s].gen, kv_slot_internal_pages_[s].size(),
-                 q_gen[s]);
+                 q_gen[s], ledger[0], ledger[1], r_gen[s]);
         out += line;
         for (uint32_t l = 0; l < st.max_layers; l++) {
             const tapid::KvRegionDesc& d = st.regions[s][l];
