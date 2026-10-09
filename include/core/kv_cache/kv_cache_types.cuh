@@ -219,10 +219,13 @@ struct DecodeLoopCtl {
     uint32_t sweep_iters;
     uint32_t dbg_inuse[MAX_DECODE_SLOTS];
     uint32_t dbg_igen[MAX_DECODE_SLOTS];
-    // Probe round 4: thread-0 progress markers through the JobIssuer body.
-    // dbg_phase = last checkpoint passed (20 claim, 30..37 issue path,
-    // 38..39 cleanup, 40 loop bottom); dbg_got_source = last claim result.
-    uint32_t dbg_phase;
+    // Probe round 6: per-function thread-0 progress markers. dbg_phase_job
+    // is the JobIssuer loop (41 loop top, 20 claim, 30..37 issue path);
+    // dbg_phase_clean is CleanupTail (38/39 cleanup entry, 391..395
+    // terminal tail incl. DecodeBackEdge, 396/397 window+fence, 40 tail
+    // done, 43 exit barrier passed). dbg_got_source = last claim result.
+    uint32_t dbg_phase_job;
+    uint32_t dbg_phase_clean;
     uint32_t dbg_got_source;
 };
 

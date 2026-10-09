@@ -590,11 +590,14 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
         // 40 loop bottom); dbg_got_source is the last claim result. stop_word
         // != 0 means ShouldRun() went false — the loop exited legitimately and
         // nothing device-side can ack anymore.
-        uint32_t dbg_phase = 0u;
+        uint32_t dbg_phase_job = 0u;
+        uint32_t dbg_phase_clean = 0u;
         uint32_t dbg_got_source = 0u;
         uint32_t stop_word = 0u;
-        cudaMemcpy(&dbg_phase, &d_decode_ctl_->dbg_phase, sizeof(dbg_phase),
-                   cudaMemcpyDeviceToHost);
+        cudaMemcpy(&dbg_phase_job, &d_decode_ctl_->dbg_phase_job,
+                   sizeof(dbg_phase_job), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&dbg_phase_clean, &d_decode_ctl_->dbg_phase_clean,
+                   sizeof(dbg_phase_clean), cudaMemcpyDeviceToHost);
         cudaMemcpy(&dbg_got_source, &d_decode_ctl_->dbg_got_source,
                    sizeof(dbg_got_source), cudaMemcpyDeviceToHost);
         if (d_stop_word_ != nullptr) {
@@ -612,7 +615,7 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                 "  [sweep_iters=%u (wait window +%u) dbg_inuse=%u dbg_igen=%u "
                 "dev_inuse=%u dev_gen=%u cfg_ok=%d "
                 "cfg_ctl=%s cfg_kv=%s]\n"
-                "  [dbg_phase=%u dbg_got_source=%u stop_word=%u]\n",
+                "  [dbg_phase_job=%u dbg_phase_clean=%u dbg_got_source=%u stop_word=%u]\n",
                 gpu_, slot, kQuiesceWaitMs, kv_slot_internal_pages_[slot].size(),
                 ledger[0], ledger[1], rgen, h_kv_cache_staging_->slot_id[slot].gen,
                 qnow, q_baseline, en,
@@ -622,7 +625,7 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                     ? "match" : "MISMATCH",
                 (cfg_st == cudaSuccess && cfg_view.kv_cache == d_kv_cache_)
                     ? "match" : "MISMATCH",
-                dbg_phase, dbg_got_source, stop_word);
+                dbg_phase_job, dbg_phase_clean, dbg_got_source, stop_word);
     }
     return true;
 }

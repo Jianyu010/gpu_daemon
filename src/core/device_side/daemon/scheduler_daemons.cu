@@ -2149,7 +2149,7 @@ __device__ void JobIssuer()
 
     while (ShouldRun()) {
 
-            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 41u;
+            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_job = 41u;
         if (t.linear_id == 0) {
             // ---- S3: device-local watchdog ----------------------------------
             // Role 0's source poll is idle for ~97% of a capture, so a 10 ms
@@ -2312,7 +2312,7 @@ __device__ void JobIssuer()
                              : frontier.step.next_pc;
             }
             if (t.linear_id == 0u && d_config.decode_ctl != nullptr) {
-                d_config.decode_ctl->dbg_phase = 20u;
+                d_config.decode_ctl->dbg_phase_job = 20u;
                 d_config.decode_ctl->dbg_got_source = got_source ? 1u : 0u;
             }
             if (!got_source || this_buffer_in == nullptr) {
@@ -3030,7 +3030,7 @@ __device__ void JobIssuer()
             continue;
         }
 
-        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 30u;
+        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_job = 30u;
 
         // Issue #122: 6144 independent atomic stores. On thread 0 alone this was
         // >90% of PreIssue; the whole issuer CTA clears the board here. Collective —
@@ -3083,7 +3083,7 @@ __device__ void JobIssuer()
             dynamic_graph_stats = tapid::graph::GraphBatchStats{};
         __syncthreads();
 
-        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 31u;
+        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_job = 31u;
         {
             const bool bound = graph_pc != INVALID_PC;
             const uint32_t sb_idx = ScoreBoardIndexOf(this_sb);
@@ -3113,7 +3113,7 @@ __device__ void JobIssuer()
                         ? tapid::graph::kInstanceAwaitsArrival : 0u;
             }
         }
-        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 33u;
+        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_job = 33u;
         __syncthreads();
 
         if (t.linear_id == 0 && frontier.program_path) {
@@ -3491,7 +3491,7 @@ __device__ void JobIssuer()
                     printf("==============================\n");
                 }
             }
-            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 35u;
+            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_job = 35u;
             if (__syncthreads_or(failed)) {
                 if (t.linear_id == 0) {
                     const uint32_t published = this_sb->n_jobs_published.load(
@@ -3527,7 +3527,7 @@ __device__ void JobIssuer()
         __syncthreads();
 
         // Release-publish the completed NodeRuntime prototypes and graph
-        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 36u;
+        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_job = 36u;
 
         // instance together.  A worker that observes in_use == 1 can derive
         // every tile from fully formed stage state.
@@ -3535,7 +3535,7 @@ __device__ void JobIssuer()
             __threadfence();
             this_sb->in_use.store(1u, cuda::memory_order_release);
         }
-        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 37u;
+        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_job = 37u;
         __syncthreads();
 
         if (b_exit) {
@@ -3810,13 +3810,13 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     ReleaseReservedSetToCleaned(sb, true);
                 }
             }
-            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 38u;
+            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_clean = 38u;
             __syncthreads();
             if (ShouldZeroCompletedInput(sb)) {
                 // Zeroing is dtype-agnostic (zero bits are zero at any width).
                 BufferCleaner(sb->input, t);
             }
-            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 39u;
+            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_clean = 39u;
             __syncthreads();
             if (t.linear_id == 0) {
                 if (!cleaning_program_path) {
@@ -3833,7 +3833,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         cleaning_output->status.store(B_READY, cuda::memory_order_release);
                     }
                 } else if (cleaning_terminal_output) {
-                            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 391u;
+                            if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_clean = 391u;
                 if (sb->input != nullptr && sb->input->pool_id == POOL_TERMINAL) {
                         SubstrateReleaseToCleaned(sb->input);
                     } else if (sb->input != nullptr &&
@@ -3860,7 +3860,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                                     0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFu, 0xFFFFu,
                                     (uint8_t)d_config.self_device_id,
                                     (uint8_t)d_config.self_device_id);
-                    if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 392u;
+                    if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_clean = 392u;
                     }
                     ScoreBoardResetter(sb);
                     if (cleaning_output != nullptr) {
@@ -3887,8 +3887,9 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         // KvConfigure ran (decode_ctl null / enabled==0).
                         // Runs AFTER the publish — the token read needs the
                         // head payload, final once this CTA owns the cleanup.
-                        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 394u;
-                        tapid::DecodeBackEdge(cleaning_output);                        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 395u;
+                        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_clean = 394u;
+                        tapid::DecodeBackEdge(cleaning_output);
+                        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_clean = 395u;
 
                     }
                 } else {
@@ -3945,7 +3946,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         } else {
                             MarkReservedRole(sb, sb->output, ReservedRole::Source, 1u);
                         }
-                        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 386u;
+                        if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_clean = 386u;
                         ScoreBoardParkBound(sb);
                         __threadfence();
                         for (uint32_t r = 0; r < ready_n; r++) {
@@ -3994,6 +3995,7 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         }
                     }
                 }
+                if (t.linear_id == 0u && d_config.decode_ctl != nullptr)  d_config.decode_ctl->dbg_phase_clean = 396u;
                 __threadfence();
 #ifdef TAPID_TEST_CORE_PROFILE
                 if (profile_cleanup_start_ns != 0u) {
@@ -4021,8 +4023,10 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         __threadfence();
                     }
                 }
-    if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase = 40u;
 #endif
             }
+    if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_clean = 40u;
     __syncthreads();
+    if (t.linear_id == 0u && d_config.decode_ctl != nullptr) d_config.decode_ctl->dbg_phase_clean = 43u;
 }
+
