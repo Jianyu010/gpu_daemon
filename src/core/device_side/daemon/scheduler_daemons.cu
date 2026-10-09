@@ -1048,6 +1048,7 @@ __device__ DataBlock* FetchHighestPcReady(
     // self-healing never repairs — a lost mirror is a permanent issuer hang.
     DataBlock* failed_slots[64];
     uint32_t n_failed = 0u;
+    uint32_t wait_polls = 0u;
     const auto try_mark_failed = [&](DataBlock* blk) {
         if (n_failed < 64u) failed_slots[n_failed++] = blk;
     };
@@ -1144,6 +1145,14 @@ __device__ DataBlock* FetchHighestPcReady(
         if (CombineWindowHasWork()) {
             return nullptr;
         }
+        // 1.5 quiesce fix (#190): a budget-done turn publishes no feed, so this
+        // wait would otherwise spin forever and starve DecodeQuiesceSweep (which
+        // lives on the JobIssuer loop top since the daemon CTA retired). Hand
+        // control back periodically; the next claim call resumes waiting.
+        if (++wait_polls >= 512u) {
+            return nullptr;
+        }
+        __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
     }
     return nullptr;
 }
