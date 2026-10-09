@@ -373,6 +373,9 @@ def _declare(lib: ctypes.CDLL) -> None:
             ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
         ]
         lib.tapid_kv_set_pages.restype = ctypes.c_int
+    if hasattr(lib, "tapid_kv_set_filler"):
+        lib.tapid_kv_set_filler.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        lib.tapid_kv_set_filler.restype = ctypes.c_int
     if hasattr(lib, "tapid_kv_audit"):
         lib.tapid_kv_audit.argtypes = [
             ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t,

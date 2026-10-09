@@ -206,6 +206,15 @@ public:
     bool KvSetPages(uint32_t slot, const uint32_t* page_ids, uint32_t n_pages,
                     std::string& error);
     bool KvDumpAudit(std::string& out);
+    // Filler mode (external page table, e.g. the vLLM runner): the built-in
+    // allocator stands down. kv_alloc skips the free-list pop, the internal
+    // page tracking and the FA page memset — kv_set_pages owns the page row
+    // end to end (with zero-on-first-sight, which also covers a fresh
+    // generation since the region cap starts at 0). The free list exists for
+    // standalone callers (decode_smoke) only; a filler-mode run should never
+    // mutate it, so alloc keeps a non-fatal invariant tripwire on it.
+    void KvSetFiller(bool filler);
+    void KvFillerTripwire();
     // Review 1.4: the seq_id a request_id stamps into TokenId. A request_id
     // that names an armed slot maps to that slot's 64-bit sequence identity;
     // anything else passes through unchanged (non-decode submissions keep
@@ -479,6 +488,9 @@ private:
     // (KvSetPages) takes the slot over — the filler's ids are the caller's
     // accounting, never re-mixed into the list.
     std::vector<uint32_t> kv_slot_internal_pages_[tapid::MAX_DECODE_SLOTS];
+    // See KvSetFiller. Set once by the external filler's session right after
+    // KvConfigure, read on every alloc.
+    bool kv_filler_mode_{false};
     // TEMP probe (vLLM garbage page id, 2026-10-09): no in-code path hands
     // kv_free_pages_ a bad value, but concurrent entry from two python
     // threads (alloc racing release/finish callbacks) is UB on back/pop and

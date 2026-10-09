@@ -569,6 +569,12 @@ bool HostScheduler::KvSetPages(uint32_t slot, const uint32_t* page_ids,
     return ok;
 }
 
+void HostScheduler::KvSetFiller(bool filler)
+{
+    for (uint32_t i = 0; i < active_device_count_; i++)
+        agents_[i]->KvSetFiller(filler);
+}
+
 bool HostScheduler::KvDumpAudit(std::string& out)
 {
     bool ok = true;

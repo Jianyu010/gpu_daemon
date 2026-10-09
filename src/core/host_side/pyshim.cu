@@ -791,6 +791,27 @@ int tapid_kv_set_pages(TapidSession* s, uint32_t slot, const uint32_t* page_ids,
     }
 }
 
+// External filler mode (vLLM): the built-in page allocator stands down —
+// kv_alloc stops popping/zeroing/tracking internal pages and kv_set_pages
+// owns each slot's page row end to end. decode_smoke never calls this and
+// keeps the built-in allocator.
+int tapid_kv_set_filler(TapidSession* s, uint32_t filler)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_kv_set_filler: null session"); return TAPID_ERR_ARG; }
+        if (!s->launched) {
+            SetError("tapid_kv_set_filler: call tapid_launch() first");
+            return TAPID_ERR_STATE;
+        }
+        s->sched.KvSetFiller(filler != 0u);
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
 // Returns the bytes the full audit listing needs (excluding the terminator), so
 // an under-sized caller can size exactly and retry. Meta-only: descriptor
 // table state (len/cap/in_use/gen per (slot, layer)), no content checksum.

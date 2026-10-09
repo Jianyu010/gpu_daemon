@@ -442,7 +442,8 @@ def load_decode_tail_weights(checkpoint: str | Path) -> list[DenseWeight]:
 
 
 def configure_decode(session, *, max_slots: int, max_len: int, eos_id: int,
-                     timeout_ms: int = 10000) -> None:
+                     timeout_ms: int = 10000,
+                     filler: bool = False) -> None:
     """Arm the kv_cache_mgr + decode-loop daemon for this model.
 
     Builds the per-layer kind vector from the model's 3+1 layer pattern and
@@ -450,6 +451,10 @@ def configure_decode(session, *, max_slots: int, max_len: int, eos_id: int,
     elems). Call AFTER bind_weights_from_host (the entry Embed SOP resolves
     the vocabulary from the bound table at run time) and BEFORE arming any
     slot.
+
+    filler=True (vLLM runner): the built-in page allocator stands down — page
+    tables come entirely from session.kv_set_pages with the engine's block
+    ids, and kv_alloc skips its internal pop/zero/tracking work.
     """
     kinds = [
         KV_KIND_PAGED_APPEND if is_full_attention_layer(layer) else KV_KIND_FIXED_STATE
@@ -462,6 +467,8 @@ def configure_decode(session, *, max_slots: int, max_len: int, eos_id: int,
         eos_id=eos_id,
         timeout_ms=timeout_ms,
     )
+    if filler:
+        session.kv_set_filler(True)
 
 
 def arena_nbytes(weights: list[DenseWeight]) -> int:

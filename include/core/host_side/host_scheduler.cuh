@@ -107,6 +107,10 @@ public:
     // mid-generation race.
     bool KvSetPages(uint32_t slot, const uint32_t* page_ids, uint32_t n_pages,
                     std::string* error = nullptr);
+    // External filler mode (vLLM): the built-in page allocator stands down on
+    // every active device; page tables come entirely from KvSetPages. Call
+    // once after KvConfigure, before the first alloc.
+    void KvSetFiller(bool filler);
     // Per-device audit dump, appended in logical-device order.
     bool KvDumpAudit(std::string& out);
 

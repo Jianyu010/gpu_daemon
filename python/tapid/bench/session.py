@@ -506,6 +506,22 @@ class Session:
         self._check(self._lib.tapid_kv_set_pages(
             self._handle, int(slot), ids, len(ids)))
 
+    def kv_set_filler(self, filler: bool) -> None:
+        """External page-table filler mode (vLLM runner): the built-in page
+        allocator stands down — kv_alloc stops popping/zeroing/tracking
+        internal pages and kv_set_pages owns each slot's page row end to end.
+        Call once after kv_configure, before the first kv_alloc. Standalone
+        callers never call this and keep the built-in allocator.
+        """
+        self._require_open()
+        if not hasattr(self._lib, "tapid_kv_set_filler"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_kv_set_filler; "
+                "rebuild the shim"
+            )
+        self._check(self._lib.tapid_kv_set_filler(
+            self._handle, 1 if filler else 0))
+
     def kv_audit(self) -> str:
         """Per-device descriptor-table listing (meta only, no content)."""
         self._require_open()
