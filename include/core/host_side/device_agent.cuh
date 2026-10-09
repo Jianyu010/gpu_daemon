@@ -11,6 +11,7 @@
 #include <queue>
 #include <string>
 #include <thread>
+#include <thread>
 #include <vector>
 
 #include "core/shared/buffer_types.cuh"
@@ -478,6 +479,15 @@ private:
     // (KvSetPages) takes the slot over — the filler's ids are the caller's
     // accounting, never re-mixed into the list.
     std::vector<uint32_t> kv_slot_internal_pages_[tapid::MAX_DECODE_SLOTS];
+    // TEMP probe (vLLM garbage page id, 2026-10-09): no in-code path hands
+    // kv_free_pages_ a bad value, but concurrent entry from two python
+    // threads (alloc racing release/finish callbacks) is UB on back/pop and
+    // produces exactly that. Record the first-entering thread; later entries
+    // from another thread print a loud warning (non-fatal — serialized
+    // multi-thread use is legal).
+    std::thread::id kv_owner_thread_{};
+    bool kv_owner_thread_set_{false};
+    void KvThreadProbeCheck(const char* site);
     // Sequence identity (review 1.4): the 64-bit id of each slot's live
     // generation. Assigned by HostScheduler (ONE counter for all devices —
     // a TP group must bind the same id everywhere) and mirrored into the
