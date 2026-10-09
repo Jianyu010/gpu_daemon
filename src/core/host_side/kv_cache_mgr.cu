@@ -234,6 +234,8 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
         }
     }
 
+    KvFreeListLog("configure", 0u, (long)kv_free_pages_.size());
+
     // Decode back-edge generation config. `enabled` always follows a
     // successful configure — the loop exists only when the mgr does.
     // DecodeSlotState embeds cuda::atomic (copy ctor deleted), so the struct
@@ -260,6 +262,25 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
            kv_free_pages_.size(), (double)kv_page_bytes_ / (1024.0 * 1024.0),
            (double)pool_bytes / (1024.0 * 1024.0 * 1024.0));
     return true;
+}
+
+// TEMP probe (vLLM garbage page id hunt, 2026-10-09): the first failing
+// alloc caught the free list at 1088 entries for a 1024-page pool — the
+// list GREW by 64 somewhere. Log every mutation (site, slot, delta) and
+// fully re-validate the list (every id in range) at each one, so the
+// sequence pinpoints the offender.
+void DeviceAgent::KvFreeListLog(const char* site, uint32_t slot,
+                                long delta)
+{
+    uint32_t bad = 0u, sample[4] = {0u, 0u, 0u, 0u};
+    for (uint32_t v : kv_free_pages_)
+        if (v >= kv_total_pages_ && bad < 4u) sample[bad++] = v;
+    fprintf(stderr,
+            "[gpu%u] TEMP PROBE: free list %s slot=%u delta=%+ld "
+            "size=%zu (total=%u) bad=%u %u,%u,%u,%u\n",
+            gpu_, site, slot, delta, kv_free_pages_.size(),
+            kv_total_pages_, bad, sample[0], sample[1], sample[2],
+            sample[3]);
 }
 
 // TEMP probe: flag any entry from a thread other than the first one seen.
@@ -348,6 +369,7 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
         kv_free_pages_.pop_back();
     }
     kv_slot_internal_pages_[slot].assign(pages, pages + n_pages);
+    KvFreeListLog("alloc-pop", slot, -(long)from_free);
 
     // TEMP probe (vLLM kv_alloc garbage page id, 2026-10-09): the memset
     // blamed page_id=3982927944 — far beyond total_pages. Every in-code
@@ -593,6 +615,7 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                               kv_slot_internal_pages_[slot].begin(),
                               kv_slot_internal_pages_[slot].end());
         kv_slot_internal_pages_[slot].clear();
+        KvFreeListLog("release-return", slot, (long)returned);
         fprintf(stderr,
                 "[gpu%u] kv release: slot %u quiesced by device, %zu page(s) "
                 "returned\n",
@@ -665,10 +688,12 @@ bool DeviceAgent::KvSetPages(uint32_t slot, const uint32_t* page_ids,
 
     // An external filler takes the slot over: give the internal allocator's
     // pages back so the free list never leaks them.
+    const size_t held_sp = kv_slot_internal_pages_[slot].size();
     kv_free_pages_.insert(kv_free_pages_.end(),
                           kv_slot_internal_pages_[slot].begin(),
                           kv_slot_internal_pages_[slot].end());
     kv_slot_internal_pages_[slot].clear();
+    KvFreeListLog("set_pages-return", slot, (long)held_sp);
 
     // Publish ORDER: page row BEFORE region row (cap grows only after the
     // pages it covers are visible).

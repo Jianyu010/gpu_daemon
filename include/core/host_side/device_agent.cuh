@@ -488,6 +488,7 @@ private:
     std::thread::id kv_owner_thread_{};
     bool kv_owner_thread_set_{false};
     void KvThreadProbeCheck(const char* site);
+    void KvFreeListLog(const char* site, uint32_t slot, long delta);
     // Sequence identity (review 1.4): the 64-bit id of each slot's live
     // generation. Assigned by HostScheduler (ONE counter for all devices —
     // a TP group must bind the same id everywhere) and mirrored into the
