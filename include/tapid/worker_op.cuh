@@ -479,15 +479,12 @@ __device__ inline tapid::TileCtx BuildTileCtx(
 {
     (void)desc;
     tapid::TileCtx ctx;
-    // Backing store for TileCtx's per-row binding tables (review 1.6).
-    // The tables are block-uniform — every thread of the tile derives the
-    // same rows→sequences mapping from the same job — so ONE CTA-shared
-    // copy serves them all. Every thread still runs the scan below and
-    // stores the same values (benign duplicate stores; each thread reads
-    // back at least its own writes, and no barrier is needed before the
-    // body's state_for_row lookups). Storing the tables inside TileCtx
-    // instead grew every thread's local frame by ~570B on every job of
-    // every kernel, prefill included.
+    // Backing store for TileCtx's per-row binding tables (review 1.6):
+    // the tables are block-uniform, so ONE CTA-shared copy serves the
+    // whole tile instead of a copy in every thread's TileCtx frame.
+    // Every thread runs the scan below and stores the same values; each
+    // thread reads back at least its own writes, so no barrier is needed
+    // before the body's state_for_row lookups.
     __shared__ uint64_t           s_row_seq[tapid::TileCtx::MAX_ROW_SEQS];
     __shared__ tapid::KvStateView s_row_state[tapid::TileCtx::MAX_ROW_SEQS + 1u];
     ctx.row_seq_   = s_row_seq;
@@ -579,8 +576,6 @@ __device__ inline tapid::TileCtx BuildTileCtx(
         ctx.n_row_seqs_ = 0u;
         // Write side of the CTA-shared tables (TileCtx exposes them
         // read-only; the body has no business mutating a binding).
-        // Note: BuildTileCtx lives in the global namespace, so core kv
-        // types need the tapid:: qualification here.
         uint64_t*            seq_tbl   = s_row_seq;
         tapid::KvStateView*  state_tbl = s_row_state;
         const DataBlock* blk = (j.sb != nullptr && j.sb->n_input_blocks > 0u)
