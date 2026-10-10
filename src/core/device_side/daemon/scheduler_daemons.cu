@@ -3868,14 +3868,6 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     }
                     ScoreBoardResetter(sb);
                     if (cleaning_output != nullptr) {
-                        // #164: mirror FIRST (release), authoritative LAST. The
-                        // mirror store as a device-scope release orders ahead of
-                        // the authoritative release store, so a concurrent host
-                        // MoveOut DMA on this slot is never overwritten by a stale
-                        // device mirror write when B_READY becomes host-visible.
-                        SubstrateTerminalHintStore(cleaning_output, B_READY);
-                        __threadfence();
-                        cleaning_output->status.store(B_READY, cuda::memory_order_release);
                         // Issue #190 §3.2 decode back edge (review 1.5): the
                         // mailbox write (NotifyDecodeLoopTerminal) is GONE —
                         // the seam itself now closes the loop. DecodeBackEdge
@@ -3889,9 +3881,33 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         // [M,1] token-id block in the same breath —
                         // no daemon CTA, no poll latency. Inert unless
                         // KvConfigure ran (decode_ctl null / enabled==0).
-                        // Runs AFTER the publish — the token read needs the
-                        // head payload, final once this CTA owns the cleanup.
+                        // Runs BEFORE the publish flip: the back edge still
+                        // READS this block (sidecar seq/pos for the demux,
+                        // head payload for the token), and B_READY is exactly
+                        // when the host drain stops being a pure reader — its
+                        // token-id clear (io_interface) and payload clear
+                        // (MoveDataToHost) are async memsets that raced the
+                        // post-publish read (cloud repro 2026-10-10: the
+                        // sidecar arrived zeroed at the demux, the row
+                        // ghost-bound to an unbound slot, chain starved; the
+                        // seq!=0 resolve guard only made it visible). Reads
+                        // before the flip are exclusive to this CTA under the
+                        // same #164 discipline that orders the status word.
+                        // Residual: the next feed publishes before this
+                        // terminal becomes host-visible, so a CTA preempted
+                        // between the two for a whole step could deliver step
+                        // k+1 to the client before step k — never observed;
+                        // the back-pressure wait (filler mode only) only ever
+                        // delays the publish, it cannot reorder the pool.
                         tapid::DecodeBackEdge(cleaning_output);
+                        // #164: mirror FIRST (release), authoritative LAST. The
+                        // mirror store as a device-scope release orders ahead of
+                        // the authoritative release store, so a concurrent host
+                        // MoveOut DMA on this slot is never overwritten by a stale
+                        // device mirror write when B_READY becomes host-visible.
+                        SubstrateTerminalHintStore(cleaning_output, B_READY);
+                        __threadfence();
+                        cleaning_output->status.store(B_READY, cuda::memory_order_release);
                     }
                 } else {
                     // Local continuation exists only if a LOCAL ready block survives

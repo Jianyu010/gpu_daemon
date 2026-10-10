@@ -78,7 +78,11 @@ namespace tapid {
 // ---------------------------------------------------------------------------
 // The back edge itself. Called from CleanupTail's terminal branch (thread 0)
 // for every program-path terminal output, at the exact site where the retired
-// mailbox write (NotifyDecodeLoopTerminal) used to run.
+// mailbox write (NotifyDecodeLoopTerminal) used to run — BEFORE the terminal's
+// own B_READY publish flip: everything this function reads from the block
+// (sidecar, payload) must be read while the device still has exclusive access
+// (the host drain's async sidecar/payload clears start at B_READY; see the
+// seam comment in scheduler_daemons.cu for the race this closed).
 //
 // The producing SOP is resolved from the PROGRAM, not from any block: it is
 // the program's single STEP_FLAG_TERMINAL step (the head), read under the
