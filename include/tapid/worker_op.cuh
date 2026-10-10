@@ -579,8 +579,10 @@ __device__ inline tapid::TileCtx BuildTileCtx(
         ctx.n_row_seqs_ = 0u;
         // Write side of the CTA-shared tables (TileCtx exposes them
         // read-only; the body has no business mutating a binding).
-        uint64_t*    seq_tbl   = s_row_seq;
-        KvStateView* state_tbl = s_row_state;
+        // Note: BuildTileCtx lives in the global namespace, so core kv
+        // types need the tapid:: qualification here.
+        uint64_t*            seq_tbl   = s_row_seq;
+        tapid::KvStateView*  state_tbl = s_row_state;
         const DataBlock* blk = (j.sb != nullptr && j.sb->n_input_blocks > 0u)
                                    ? j.sb->input_blocks[0] : nullptr;
         if (blk != nullptr && blk->token_id != nullptr) {
