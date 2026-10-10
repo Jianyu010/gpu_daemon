@@ -89,6 +89,10 @@ def main() -> int:
     parser.add_argument("--timeout-s", type=float, default=60.0,
                         help="Stall guard: no token from any slot for this "
                              "long -> debug dump and exit 1")
+    parser.add_argument("--stagger-sec", type=float, default=0.0,
+                        help="Sleep this long before each prompt's "
+                             "alloc+submit (except the first), emulating "
+                             "real-world arrival gaps; 0 = back-to-back")
     parser.add_argument("--audit", action="store_true",
                         help="Print the kv_cache descriptor audit at the end")
     args = parser.parse_args()
@@ -138,6 +142,8 @@ def main() -> int:
     t_arm_done = time.perf_counter()
     slot_state: dict[int, dict] = {}
     for slot, text in enumerate(prompts):
+        if args.stagger_sec > 0 and slot > 0:
+            time.sleep(args.stagger_sec)
         ids = tokenizer(text).input_ids
         prompt_len = len(ids)
         if prompt_len + args.max_tokens > args.max_len:
@@ -224,6 +230,15 @@ def main() -> int:
             print(f"STALL: no token for {args.timeout_s:.0f}s; pending slots "
                   f"(generated so far): {waiting}; dumping device state",
                   file=sys.stderr)
+            # Probe aid: the per-slot turn ledger (feeds/turn_wm) is the
+            # fingerprint that separates a back-edge compose drop (ledger
+            # drained) from an upstream chain/kernel stall (feeds-turn_wm
+            # stuck at 1 — terminal never returned).
+            try:
+                print("\nkv_audit at stall:\n" + session.kv_audit(),
+                      file=sys.stderr)
+            except Exception as exc:
+                print(f"kv_audit at stall failed: {exc}", file=sys.stderr)
             session.debug_dump()
             time.sleep(3.0)
             session.debug_dump()
