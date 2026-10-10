@@ -157,7 +157,12 @@ static const size_t N_TERMINAL            = N_TOKEN_BUFFER;                 // t
 #ifdef TAPID_TEST_WORK_SLABS
 static const size_t N_WORK_SLABS          = TAPID_TEST_WORK_SLABS;
 #else
-static const size_t N_WORK_SLABS          = 16;    // 4 concurrent pipelines x per-batch demand
+// Deployment profiles override via -DTAPID_N_WORK_SLABS (Makefile PROFILE),
+// never by editing this default (issue #190 review §1.7).
+#ifndef TAPID_N_WORK_SLABS
+#define TAPID_N_WORK_SLABS (MAX_BARRIER_FREE_DEPTH + 1)
+#endif
+static const size_t N_WORK_SLABS          = TAPID_N_WORK_SLABS;    // >= K_max*per_batch_demand floor; K_max>=1 satisfiable
 #endif
 // Compile-time capacity for the work-slab descriptor table (issue #187). Realized
 // work_slabs <= this; the tail of the table stays null and is never scanned.

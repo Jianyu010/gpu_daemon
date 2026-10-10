@@ -36,9 +36,9 @@ PROFILE ?=
 N_WORKERS ?=
 ifeq ($(PROFILE),a100)
   ifeq ($(N_WORKERS),)
-    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=99 -DTAPID_MAX_TOKENS=2560 -DTAPID_N_TOKEN_BUFFER=8
+    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=99 -DTAPID_MAX_TOKENS=2560 -DTAPID_N_TOKEN_BUFFER=8 -DTAPID_N_WORK_SLABS=16
   else
-    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=$(N_WORKERS) -DTAPID_MAX_TOKENS=2560 -DTAPID_N_TOKEN_BUFFER=8
+    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=$(N_WORKERS) -DTAPID_MAX_TOKENS=2560 -DTAPID_N_TOKEN_BUFFER=8 -DTAPID_N_WORK_SLABS=16
   endif
 endif
 
@@ -140,10 +140,12 @@ SETFLAGS_sopdev := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4
 # struct) plus -fPIC, which a shared library needs on every object AND on the
 # device-link object. It rides in SETFLAGS rather than in a new rule because
 # OBJSET_RULES already threads SETFLAGS through both compile patterns.
-# WORK_SLABS=16 (2026-09-23, vLLM concurrency bench): the -D would otherwise
-# override config.cuh's N_WORK_SLABS=16 back down to 4, so only ONE prefill
-# pipeline ever fits in the work-pool budget (budget starve at the 2nd
-# concurrent submit). TAPID_TEST_TOKEN_BUFFERS is unreferenced by the current
+# WORK_SLABS=16 (2026-09-23, vLLM concurrency bench): the dev default
+# (config.cuh: MAX_BARRIER_FREE_DEPTH + 1) fits only ONE prefill pipeline in
+# the work-pool budget (budget starve at the 2nd concurrent submit); the A100
+# concurrency value is pinned here per flag set, not in core. This -D wins
+# over PROFILE_FLAGS' TAPID_N_WORK_SLABS (the TAPID_TEST_ branch is first in
+# config.cuh). TAPID_TEST_TOKEN_BUFFERS is unreferenced by the current
 # config.cuh — kept for ABI-comment history only.
 SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=16 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC
 SETFLAGS_profilepy := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_CORE_PROFILE -DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC

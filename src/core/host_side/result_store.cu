@@ -94,7 +94,7 @@ bool ResultStore::TakeLocked(uint64_t request_id, const Policy& policy, Entry& o
                              (unsigned long long)request_id, e.device, ref.device,
                              e.rows, e.cols, ref.rows, ref.cols, first,
                              first < e.payload.size() ? e.payload[first] : 0.0f,
-                             first < ref.payload.size() ? e.payload[first] : 0.0f);
+                             first < ref.payload.size() ? ref.payload[first] : 0.0f);
                 return false;
             }
         }
