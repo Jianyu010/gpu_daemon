@@ -280,7 +280,20 @@ __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to)
     // SingleSink advance; route/regroup permutations go through emit_row / MoveRow instead.
     if (ti->token_id != nullptr && to->token_id != nullptr) {
         const uint32_t n = min(min(ti->token_row_n, ti->n_rows_meta), to->n_rows_meta);
+        // PROBE (removable): a sidecar row that silently fails to travel
+        // orphans its sequence — the terminal row then demuxes to nothing
+        // and its chain starves at the back edge. Never skip quietly.
+        if (n < ti->token_row_n) {
+            printf("[gpu%u] advance probe: token-id sidecar truncated: "
+                   "rows=%u copied=%u (ti_meta=%u to_meta=%u)\n",
+                   d_config.self_device_id, ti->token_row_n, n,
+                   ti->n_rows_meta, to->n_rows_meta);
+        }
         for (uint32_t r = 0; r < n; r++) to->token_id[r] = ti->token_id[r];
+    } else if (ti->token_id != nullptr && ti->token_row_n != 0u) {
+        printf("[gpu%u] advance probe: output block carries no token-id "
+               "sidecar — identity dropped (rows=%u)\n",
+               d_config.self_device_id, ti->token_row_n);
     }
     __threadfence();
 

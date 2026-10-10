@@ -113,6 +113,13 @@ __device__ inline int KvResolveSlotLoose(uint64_t seq_id)
 {
     const KvCacheState* st = d_config.kv_cache;
     if (st == nullptr || st->configured == 0u) return -1;
+    // 0 is the unbound sentinel (SlotIdentity::seq_id) — the host-side demux
+    // (DeviceAgent::SlotForSeqId) already rejects it. Matching it here would
+    // bind a corrupt/foreign row to the FIRST unbound slot: a ghost turn
+    // credit on a slot nobody armed while the row's real chain starves
+    // (cloud repro 2026-10-10: one sidecar row lost mid-pipeline killed a
+    // slot's chain permanently through exactly this hole).
+    if (seq_id == 0u) return -1;
     for (uint32_t s = 0; s < st->max_slots; s++) {
         if (KvL2ReadU64(&st->slot_id[s].seq_id) == seq_id) return (int)s;
     }

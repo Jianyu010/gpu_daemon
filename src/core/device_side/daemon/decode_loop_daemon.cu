@@ -235,6 +235,22 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
                    (unsigned long long)probe_unresolved_seq,
                    probe_unresolved_pos);
         }
+        // PROBE (removable): a single-slot chain routes by request_id == slot
+        // id AND by the row's sidecar seq — the two identities must agree. A
+        // terminal whose only row demuxed away from its own routing key means
+        // one of them is corrupt (cloud repro 2026-10-10: the sidecar seq
+        // arrived as 0, the row ghost-bound to an unbound slot, and the real
+        // chain starved forever).
+        if (rows == 1u &&
+            cleaning_output->request_id < (uint64_t)MAX_DECODE_SLOTS &&
+            last_row[(uint32_t)cleaning_output->request_id] < 0) {
+            printf("[gpu%u] backedge probe: terminal routed to slot %llu but "
+                   "its row demuxed elsewhere (seq=%llu pos=%u)\n",
+                   d_config.self_device_id,
+                   (unsigned long long)cleaning_output->request_id,
+                   (unsigned long long)cleaning_output->token_id[0].seq_id,
+                   cleaning_output->token_id[0].pos);
+        }
     }
 
     // ---- 1. Credit the turns (ALL resolved slots, even cancelled ones —
