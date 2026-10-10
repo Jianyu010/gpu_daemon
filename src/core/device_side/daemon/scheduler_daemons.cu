@@ -280,20 +280,7 @@ __device__ uint32_t InitOutBuffer(DataBlock* ti, DataBlock* to)
     // SingleSink advance; route/regroup permutations go through emit_row / MoveRow instead.
     if (ti->token_id != nullptr && to->token_id != nullptr) {
         const uint32_t n = min(min(ti->token_row_n, ti->n_rows_meta), to->n_rows_meta);
-        // PROBE (removable): a sidecar row that silently fails to travel
-        // orphans its sequence — the terminal row then demuxes to nothing
-        // and its chain starves at the back edge. Never skip quietly.
-        if (n < ti->token_row_n) {
-            printf("[gpu%u] advance probe: token-id sidecar truncated: "
-                   "rows=%u copied=%u (ti_meta=%u to_meta=%u)\n",
-                   d_config.self_device_id, ti->token_row_n, n,
-                   ti->n_rows_meta, to->n_rows_meta);
-        }
         for (uint32_t r = 0; r < n; r++) to->token_id[r] = ti->token_id[r];
-    } else if (ti->token_id != nullptr && ti->token_row_n != 0u) {
-        printf("[gpu%u] advance probe: output block carries no token-id "
-               "sidecar — identity dropped (rows=%u)\n",
-               d_config.self_device_id, ti->token_row_n);
     }
     __threadfence();
 
@@ -3893,12 +3880,13 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                         // seq!=0 resolve guard only made it visible). Reads
                         // before the flip are exclusive to this CTA under the
                         // same #164 discipline that orders the status word.
-                        // Residual: the next feed publishes before this
+                        // Residual: the next feed is admitted before this
                         // terminal becomes host-visible, so a CTA preempted
-                        // between the two for a whole step could deliver step
-                        // k+1 to the client before step k — never observed;
-                        // the back-pressure wait (filler mode only) only ever
-                        // delays the publish, it cannot reorder the pool.
+                        // between the two for longer than a full step could
+                        // deliver step k+1 to the client before step k (never
+                        // observed). The back-pressure wait cannot cause
+                        // this: it sits before the next feed's admission, so
+                        // it only pushes both events apart, in order.
                         tapid::DecodeBackEdge(cleaning_output);
                         // #164: mirror FIRST (release), authoritative LAST. The
                         // mirror store as a device-scope release orders ahead of

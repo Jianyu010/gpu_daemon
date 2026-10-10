@@ -230,10 +230,13 @@ def main() -> int:
             print(f"STALL: no token for {args.timeout_s:.0f}s; pending slots "
                   f"(generated so far): {waiting}; dumping device state",
                   file=sys.stderr)
-            # Probe aid: the per-slot turn ledger (feeds/turn_wm) is the
-            # fingerprint that separates a back-edge compose drop (ledger
-            # drained) from an upstream chain/kernel stall (feeds-turn_wm
-            # stuck at 1 — terminal never returned).
+            # Stall diagnosis: the per-slot turn ledger (feeds/turn_wm) says
+            # WHERE a chain died. feeds - turn_wm == 0 with no new turns: the
+            # back edge stopped feeding (starved). Stuck at 1: a step is owed
+            # a turn that never settled — either the terminal never returned
+            # (upstream stall) or its row resolved to no slot (identity lost,
+            # turn not credited). The device dump that follows gives the
+            # kernel-side view.
             try:
                 print("\nkv_audit at stall:\n" + session.kv_audit(),
                       file=sys.stderr)

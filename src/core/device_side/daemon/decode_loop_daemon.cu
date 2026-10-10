@@ -182,15 +182,6 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
                                    ? cleaning_output->token_col_cap
                                    : 2u;
 
-    // PROBE (regime evidence, removable): merged [M,2] terminals vs per-slot
-    // [1,2] chains. Noisy by design if the merged regime is the steady state
-    // (~1 line per decode step); quiet under the two-chains model.
-    if (rows > 1u)
-        printf("[gpu%u] backedge probe: multi-row terminal rows=%u "
-               "request_id=%llu\n",
-               d_config.self_device_id, rows,
-               (unsigned long long)cleaning_output->request_id);
-
     // Review 1.6: EVERY row of a terminal block is one sequence's head
     // result. A prefill terminal is [T,2] with all rows on one slot (only
     // the last row carries the sampled token — pos == prompt_len-1); a
@@ -198,9 +189,6 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
     // slot's LAST row is its sample.
     int last_row[MAX_DECODE_SLOTS];
     for (uint32_t s = 0u; s < MAX_DECODE_SLOTS; s++) last_row[s] = -1;
-    bool probe_have_unresolved = false;   // PROBE
-    uint64_t probe_unresolved_seq = 0u;   // PROBE
-    uint32_t probe_unresolved_pos = 0u;   // PROBE
     for (uint32_t r = 0u; r < rows; r++) {
         // Route by sequence RESOLUTION, not by id value (review 1.4): the
         // row's 64-bit seq_id maps through the identity table; anything else
@@ -211,16 +199,14 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
         const int slot = KvResolveSlotLoose(cleaning_output->token_id[r].seq_id);
         if (slot >= 0 && (uint32_t)slot < MAX_DECODE_SLOTS) {
             last_row[slot] = (int)r;
-        } else if (!probe_have_unresolved) {   // PROBE: capture the first
-            probe_have_unresolved = true;
-            probe_unresolved_seq = cleaning_output->token_id[r].seq_id;
-            probe_unresolved_pos = cleaning_output->token_id[r].pos;
         }
     }
     {
         // Diagnostic (review 1.5 quiesce hunt): rows that resolve to NO
         // slot credit no turn. Benign for foreign request ids, but a
-        // decode terminal landing here stalls its chain's ledger.
+        // decode terminal landing here stalls its chain's ledger — the
+        // in-flight count never drains (feeds - turn_wm stuck at 1) and
+        // the chain is never fed again.
         bool any_resolved = false;
         for (uint32_t s = 0u; s < MAX_DECODE_SLOTS; s++)
             if (last_row[s] >= 0) { any_resolved = true; break; }
@@ -228,32 +214,6 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
             printf("[gpu%u] decode back edge: %u terminal rows resolved to "
                    "no slot (seq_id demux empty) — turn not credited\n",
                    d_config.self_device_id, rows);
-        }
-        // PROBE (removable): a PARTIALLY unresolved terminal silently
-        // starves those slots' chains (no turn credit -> no feed -> the
-        // chain dies at this seam); only the all-empty case printed before.
-        if (probe_have_unresolved && any_resolved) {
-            printf("[gpu%u] backedge probe: %u-row terminal has unresolved "
-                   "row: seq=%llu pos=%u\n",
-                   d_config.self_device_id, rows,
-                   (unsigned long long)probe_unresolved_seq,
-                   probe_unresolved_pos);
-        }
-        // PROBE (removable): a single-slot chain routes by request_id == slot
-        // id AND by the row's sidecar seq — the two identities must agree. A
-        // terminal whose only row demuxed away from its own routing key means
-        // one of them is corrupt (cloud repro 2026-10-10: the sidecar seq
-        // arrived as 0, the row ghost-bound to an unbound slot, and the real
-        // chain starved forever).
-        if (rows == 1u &&
-            cleaning_output->request_id < (uint64_t)MAX_DECODE_SLOTS &&
-            last_row[(uint32_t)cleaning_output->request_id] < 0) {
-            printf("[gpu%u] backedge probe: terminal routed to slot %llu but "
-                   "its row demuxed elsewhere (seq=%llu pos=%u)\n",
-                   d_config.self_device_id,
-                   (unsigned long long)cleaning_output->request_id,
-                   (unsigned long long)cleaning_output->token_id[0].seq_id,
-                   cleaning_output->token_id[0].pos);
         }
     }
 
@@ -280,39 +240,17 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
     for (uint32_t s = 0u; s < MAX_DECODE_SLOTS; s++) {
         if (last_row[s] < 0) continue;
         DecodeSlotState& st = ctl->slot[s];
-        if (st.active.load(cuda::memory_order_acquire) == 0u) {
-            // PROBE (removable): one dropped compose row kills the slot's
-            // chain permanently (no feed -> no row next turn), so every
-            // silent gate must be observable.
-            printf("[gpu%u] backedge probe: slot %u drop: active=0 pos=%u\n",
-                   d_config.self_device_id, s, st.pos);
-            continue;
-        }
-        if (!KvSlotInUse(s)) {
-            printf("[gpu%u] backedge probe: slot %u drop: in_use=0 pos=%u\n",
-                   d_config.self_device_id, s, st.pos);
-            continue;   // host released mid-flight: cancel
-        }
+        if (st.active.load(cuda::memory_order_acquire) == 0u) continue;
+        if (!KvSlotInUse(s)) continue;   // host released mid-flight: cancel
         const uint32_t token =
             (uint32_t)out_base[(uint64_t)last_row[s] * out_pitch + 1u];
         if (token == ctl->eos_id ||
             st.remaining.load(cuda::memory_order_acquire) == 0u) {
-            // PROBE (removable): legitimate for a real EOS, a silent chain
-            // death if the token read is garbage — print both sides.
-            printf("[gpu%u] backedge probe: slot %u drop: token=%u eos=%u "
-                   "remaining=%u pos=%u row=%d rows=%u\n",
-                   d_config.self_device_id, s, token, ctl->eos_id,
-                   st.remaining.load(cuda::memory_order_acquire), st.pos,
-                   last_row[s], rows);
             st.done.store(1u, cuda::memory_order_release);
             continue;
         }
         const uint64_t seq = KvSlotSeqId(s);
-        if (seq == 0u) {
-            printf("[gpu%u] backedge probe: slot %u drop: seq=0 pos=%u\n",
-                   d_config.self_device_id, s, st.pos);
-            continue;         // released between read and compose
-        }
+        if (seq == 0u) continue;         // released between read and compose
         // Back-pressure (paged KV): this step will write K/V at st.pos; a
         // position past the published cap is dropped by the row binding
         // (KvStateView::token_row: pos >= cap -> nullptr) and that
