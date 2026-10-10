@@ -191,10 +191,23 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
             // launch's read buffers — see the race-freedom note above).
             // Race gate: a single-row segment is always safe (same thread);
             // a multi-row segment may commit only when its rows read no
-            // window cells (first prefill, q < 0 everywhere).
-            if (win != nullptr && trailing && (solo_row || !reads_window)) {
-                win[(uint64_t)(cur_pos % 3u) * QKV_DIM + c] =
-                    input[(uint64_t)r * ctx.in_stride + c];
+            // window cells (first prefill, q < 0 everywhere). The skip arm
+            // is the chunked-prefill shape — unreachable through today's
+            // host paths (submit stamps pos = r, the decode feed is one
+            // row per sequence) but it must never pass silently if a
+            // future path creates it (#190 review §2).
+            if (win != nullptr && trailing) {
+                if (solo_row || !reads_window) {
+                    win[(uint64_t)(cur_pos % 3u) * QKV_DIM + c] =
+                        input[(uint64_t)r * ctx.in_stride + c];
+                } else if (c == ctx.col_beg) {
+                    printf(
+                        "tapid gdn_conv_silu: multi-row segment reading its "
+                        "parity window (chunked prefill shape, seq pos=%u) — "
+                        "window commit skipped; prefill must stay "
+                        "single-block\n",
+                        cur_pos);
+                }
             }
         } else {
             // Pass through: z, ba
