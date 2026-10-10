@@ -93,7 +93,7 @@ struct TileCtx {
     // probe behavior unchanged.
     KvStateView state_;
     // Issue #190 §3.3: cache of the source block's token_row_n — the number of
-    // REAL rows the producing stage submitted. The conv-window store (gdn_conv_silu)
+    // REAL rows the producing stage submitted. The conv-window store
     // uses it to elect the single CTA that refreshes the persistent window
     // (the CTA owning the last real row), and the M==1 attention path uses
     // rows==1 && src_row_n==1 to recognise a decode row. Zero-init keeps

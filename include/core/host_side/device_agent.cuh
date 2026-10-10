@@ -198,7 +198,7 @@ public:
                          uint32_t max_new_tokens, uint64_t seq,
                          std::string& error);
     bool KvReleaseSequence(uint32_t slot, std::string& error);
-    // External page-table filler (vLLM mode): replace the slot's FA page row
+    // External page-table filler (vLLM mode): replace the slot's page row
     // with caller-supplied page ids. Zeroes only pages new to the slot; hands
     // back any pages the internal allocator gave this slot (the filler takes
     // over ownership). Publishes page row before region row.
@@ -207,7 +207,7 @@ public:
     bool KvDumpAudit(std::string& out);
     // Filler mode (external page table, e.g. the vLLM runner): the built-in
     // allocator stands down. kv_alloc skips the free-list pop, the internal
-    // page tracking and the FA page memset — kv_set_pages owns the page row
+    // page tracking and the page memset — kv_set_pages owns the page row
     // end to end (with zero-on-first-sight, which also covers a fresh
     // generation since the region cap starts at 0). The free list exists for
     // standalone callers (decode_smoke) only; a filler-mode run should never
@@ -470,7 +470,7 @@ private:
     tapid::KvCacheState*  h_kv_cache_staging_{nullptr};   // pinned, host mirror
     void*                 d_kv_pool_{nullptr};
     uint64_t              d_kv_pool_bytes_{0};
-    // FA page free list (paged KV). Built once at KvConfigure — identity
+    // Page free list (paged KV). Built once at KvConfigure — identity
     // order, or a fixed-seed Fisher-Yates permutation when
     // TAPID_KV_SCRAMBLE=1 (deterministic scatter so the device's paged gather
     // is exercised end-to-end). Alloc pops, Release pushes back.

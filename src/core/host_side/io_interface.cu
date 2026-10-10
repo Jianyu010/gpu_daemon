@@ -224,9 +224,9 @@ void DeviceAgent::DrainTokenQueue()
                     // installed PipelineDescriptor; SubmitTokenTyped refused it if there was none).
                     ti->pc          = ActiveProgramEntryPc();
                     // Issue #190 §3.3: the entry stage is layer 0's first op —
-                    // make its layer_idx cache deterministic (the daemon feeder
-                    // stamps the same value; downstream stages get program-
-                    // stamped layer_idx via the Step-2 sink stamp).
+                    // make its layer_idx cache deterministic (the decode back
+                    // edge stamps the same value; downstream stages get
+                    // program-stamped layer_idx via the Step-2 sink stamp).
                     ti->layer_idx   = 0;
                     // R7: stamp per-row token identity at model ingest (D1.8). seq_id from the request id
                     //   (one sequence per terminal block today); pos = row index. The token_id arena is
@@ -235,7 +235,7 @@ void DeviceAgent::DrainTokenQueue()
                         std::vector<TokenId> stage(ti->token_row_n);
                         // Review 1.4: a request_id naming an armed slot
                         // stamps that slot's 64-bit sequence identity, so
-                        // the prefill rows and the daemon's fed rows bind
+                        // the prefill rows and the back edge's fed rows bind
                         // as ONE sequence through the identity table.
                         const uint64_t seq = ResolveSeqId(req.request_id);
                         for (uint32_t r = 0; r < ti->token_row_n; ++r) {
@@ -411,7 +411,7 @@ bool DeviceAgent::MoveDataToHost(void* src, DType dtype, uint64_t request_id,
     }
 
     if (result_store_) {
-        // Review 1.6-b: a daemon-fed BATCH decode block arrives under the
+        // Review 1.6-b: a back-edge-fed batch decode block arrives under the
         // batch-namespace request_id and its rows belong to DIFFERENT armed
         // slots. Demux per row through the sequence identity table and
         // re-key each row's result under its slot id — clients keep fetching
@@ -610,7 +610,7 @@ TensorShapeStatus HostScheduler::SubmitTokenTyped(
     // ExpertPool-specific warning.
     // the only signal is the device-side "expert %u not found" printf, which
     // JobDecoder emits per job — a firehose that buries the actual cause.
-    // Deliberately not a rejection: an unfed daemon stays runnable.
+    // Deliberately not a rejection: an unfed device stays runnable.
     // The relaxed load short-circuits before walking the active agent array, so
     // the steady-state cost is one atomic read.
     static std::atomic<bool> unbound_warned{false};

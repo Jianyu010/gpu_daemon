@@ -58,8 +58,8 @@ inline constexpr WeightRole AttnKNorm = static_cast<WeightRole>(21);
 inline constexpr WeightRole LmHead = static_cast<WeightRole>(22);
 // Issue #190 §3.2: the model vocabulary embedding table, bound like any dense
 // weight. Review 1.3 moved the gather into the model's entry SOP (node::Embed /
-// op::EmbedLookup) — the daemon feeds token ids only, and this binding is what
-// the Embed WorkerOP resolves.
+// op::EmbedLookup) — the decode feed supplies token ids only, and this binding
+// is what the Embed WorkerOP resolves.
 inline constexpr WeightRole EmbedTable = static_cast<WeightRole>(26);
 
 static_assert(static_cast<uint16_t>(EmbedTable) < MAX_DENSE_WEIGHT_ROLES,

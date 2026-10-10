@@ -765,7 +765,7 @@ int tapid_kv_release(TapidSession* s, uint32_t slot)
     }
 }
 
-// External page-table filler (paged KV): replace a slot's FA page row with
+// External page-table filler (paged KV): replace a slot's page row with
 // caller-supplied page ids. This is the seam that lets vLLM's KVCacheManager
 // own the page-allocation decisions while the device contract stays TAPID's
 // own table — decode_smoke never calls this and keeps the built-in allocator.

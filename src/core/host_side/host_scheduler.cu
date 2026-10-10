@@ -478,7 +478,7 @@ bool HostScheduler::IsWeightBound(int logical_id) const
 // ---------------------------------------------------------------------------
 // kv_cache_mgr control doors (issue #190 decode design §3.1). Fan-out to every
 // active device — each device owns its own descriptor table, decode-ctl table
-// and KV pool, and the daemon CTA on that device reads only its local copy.
+// and KV pool, and that device's persistent kernel reads only its local copy.
 // ---------------------------------------------------------------------------
 
 bool HostScheduler::KvConfigure(uint32_t max_slots, uint32_t max_len,

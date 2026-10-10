@@ -64,7 +64,9 @@ struct KvRegionDesc {
                             //   paged rows); FixedState: region base (HBM)
     uint32_t len;           // PagedAppend: committed tokens (bookkeeping);
                             //   FixedState: 1
-    uint32_t cap;           // PagedAppend: max_len in tokens (device reads
+    uint32_t cap;           // PagedAppend: published token capacity (built-in
+                            //   allocator: the whole budget from alloc; filler:
+                            //   grows with each set_pages; device reads
                             //   only pages < ceil(pos/page_size) published in
                             //   slot_pages); FixedState: 1
     uint32_t in_use;        // AllocSequence sets, ReleaseSequence clears
@@ -79,7 +81,7 @@ struct KvRegionDesc {
 };
 
 // Device-visible descriptor table. The pointer lives in DeviceConfig (uploaded
-// at launch, stable for the daemon lifetime); the CONTENTS are republished by
+// at launch, stable for the kernel's lifetime); the CONTENTS are republished by
 // the host on Configure/Alloc/Release — readers always go through the pointer,
 // never a constant-memory snapshot.
 // ---------------------------------------------------------------------------
@@ -146,8 +148,9 @@ struct KvCacheState {
 //                 feeds, turn_wm (back-edge ledger)
 // ---------------------------------------------------------------------------
 
-// Review 1.6-b: request_id namespace of daemon-fed BATCH decode blocks. The
-// daemon composes one [M,1] token-id block per decode step (one row per fed
+// Review 1.6-b: request_id namespace of back-edge-fed batch decode blocks.
+// The decode back edge composes one [M,1] token-id block per decode step (one
+// row per fed
 // slot) and stamps request_id = kDecodeBatchReqIdBase + step counter — a key
 // space far above any client handle, so the host drain can recognize a batch
 // block on sight, demux its terminal [M,2] per row through the sequence
@@ -174,13 +177,13 @@ struct DecodeSlotState {
 };
 
 struct DecodeLoopCtl {
-    uint32_t enabled;        // 0 = daemon exits immediately (bench/N=0 unchanged)
+    uint32_t enabled;        // 0 = the decode loop stays dormant (bench/N=0 unchanged)
     uint32_t eos_id;         // early-stop token id
     // Review 1.3 removed embed_layer/embed_role/hidden (DenseWeight layer_idx
-    // + role of the EmbedTable binding and its row width): the daemon feeds
-    // token ids only, and the model's entry Embed SOP resolves the vocabulary
-    // itself. The pads keep the struct layout stable for in-flight arm/cancel
-    // DMAs across a rebuild.
+    // + role of the entry embedding binding and its row width): the back edge
+    // feeds token ids only, and the model's entry Embed SOP resolves the
+    // vocabulary itself. The pads keep the struct layout stable for in-flight
+    // arm/cancel DMAs across a rebuild.
     uint32_t pad0;
     uint32_t pad1;
     uint32_t pad2;

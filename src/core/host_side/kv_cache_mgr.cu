@@ -105,7 +105,8 @@ bool BuildKvCacheState(KvCacheState* staging, uint32_t max_slots,
             KvRegionDesc& d = staging->regions[s][l];
             if (layer_kinds[l] == KV_KIND_PAGED_APPEND) {
                 // All paged rows share the page-pool base; the per-layer offset
-                // inside a wide page comes from page_row (see KvFaTokenPtr).
+                // inside a wide page comes from page_row (the formula lives in
+                // tapid::KvStateView::token_row, include/tapid/kv_state.cuh).
                 d.base         = paged_cursor;
                 d.len          = 0u;
                 d.cap          = pages_per_slot * KV_PAGE_SIZE;  // narrowed at Alloc
@@ -364,7 +365,7 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     uint32_t n_pages = 0u;
     if (kv_filler_mode_) {
         // External filler: the page table belongs to the caller. No internal
-        // pop, no slot tracking, no FA memset here — KvSetPages publishes the
+        // pop, no slot tracking, no page memset here — KvSetPages publishes the
         // page row and the cap it covers (zero-on-first-sight zeroes pages
         // new to the slot). The region rows below publish cap=0, so the
         // device maps no token rows until the filler's row lands.
@@ -389,7 +390,8 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     // Zero ONLY what this generation will touch (design §1.3 item 5: fixed
     // state has
     // no pos mask to hide stale elements). Regions/pages are idle here: the
-    // slot is not in use and the daemon has not fed this generation. The
+    // slot is not in use and the decode back edge has not fed this generation.
+    // The
     // pre-paging code zeroed every slot's full max_len span (~hundreds of MiB
     // per admission); pages bring this down to the allocated span. Filler mode
     // skips this entirely: its pages arrive (zeroed) through KvSetPages.
@@ -541,7 +543,7 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
     // (idempotent).
     for (uint32_t l = 0; l < h_kv_cache_staging_->max_layers; l++) {
         tapid::KvRegionDesc& d = h_kv_cache_staging_->regions[slot][l];
-        d.in_use = 0u;   // daemon's cancel probe sees this at the step boundary
+        d.in_use = 0u;   // the back edge's cancel probe sees this at the step boundary
         d.gen    = h_kv_cache_staging_->slot_id[slot].gen;
         if (d.kind == (uint32_t)tapid::KvRegionKind::PagedAppend) {
             d.cap = 0u;
@@ -549,7 +551,7 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
     }
     // Row-copy (not whole-table): concurrent readers of other slots must not
     // observe a torn table. The in_use=0 word within the row is 4-byte aligned
-    // — the store the daemon polls is atomic in practice even mid-copy.
+    // — the store the back edge polls is atomic in practice even mid-copy.
     KV_CUDA_CHECK(cudaMemcpy(d_kv_cache_->regions[slot],
                              h_kv_cache_staging_->regions[slot],
                              sizeof(tapid::KvRegionDesc) *
@@ -562,11 +564,11 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
     // if its pages went back and another sequence allocated them, that step
     // would write cross-sequence KV pollution. Holding keeps reuse within the
     // same slot, where a stale write can only touch the dead generation's own
-    // state — and the handshake's return happens only after the daemon proves
+    // state — and the handshake's return happens only after the device proves
     // no such step can still be in flight.
     // (External filler pages were never ours; nothing to hold or return.)
 
-    // Cancel the daemon feed: host-owned words only — the DMA must not touch
+    // Cancel the decode feed: host-owned words only — the DMA must not touch
     // the device-owned mailbox counter (see the DecodeSlotState ownership
     // note in kv_cache_types.cuh).
     h_decode_ctl_staging_->slot[slot].active = 0u;
@@ -655,13 +657,13 @@ bool DeviceAgent::KvSetPages(uint32_t slot, const uint32_t* page_ids,
     // A page already in the slot's previous row keeps its bytes; every other
     // page in the new list is zeroed. Linear scan — rows are ≤ MAX_SLOT_PAGES
     // and the call happens only on admission/append, never per token.
-    const tapid::KvRegionDesc* fa0 = nullptr;
+    const tapid::KvRegionDesc* paged0 = nullptr;
     for (uint32_t l = 0; l < h_kv_cache_staging_->max_layers; l++) {
         const tapid::KvRegionDesc& d = h_kv_cache_staging_->regions[slot][l];
-        if (d.kind == (uint32_t)tapid::KvRegionKind::PagedAppend) { fa0 = &d; break; }
+        if (d.kind == (uint32_t)tapid::KvRegionKind::PagedAppend) { paged0 = &d; break; }
     }
     const uint32_t prev_pages =
-        (fa0 != nullptr) ? fa0->cap / tapid::KV_PAGE_SIZE : 0u;
+        (paged0 != nullptr) ? paged0->cap / tapid::KV_PAGE_SIZE : 0u;
     for (uint32_t i = 0; i < n_pages; i++) {
         const uint32_t id = page_ids[i];
         bool known = false;
@@ -692,7 +694,7 @@ bool DeviceAgent::KvSetPages(uint32_t slot, const uint32_t* page_ids,
                              h_kv_cache_staging_->slot_pages[slot],
                              sizeof(h_kv_cache_staging_->slot_pages[slot]),
                              cudaMemcpyHostToDevice), error);
-    if (fa0 != nullptr) {
+    if (paged0 != nullptr) {
         const uint32_t paged_cap = n_pages * tapid::KV_PAGE_SIZE;
         for (uint32_t l = 0; l < h_kv_cache_staging_->max_layers; l++) {
             tapid::KvRegionDesc& d = h_kv_cache_staging_->regions[slot][l];
@@ -709,8 +711,8 @@ bool DeviceAgent::KvSetPages(uint32_t slot, const uint32_t* page_ids,
 
 // Review 1.4: TokenId.seq_id source for host-fed terminal rows. A request_id
 // that names an ARMED slot maps to that slot's 64-bit sequence identity —
-// the prefill rows of a decode sequence carry the same id the daemon's fed
-// rows carry, so the whole generation binds as one sequence. Anything else
+// the prefill rows of a decode sequence carry the same id the decode back
+// edge's fed rows carry, so the whole generation binds as one sequence. Anything else
 // (unarmed slot ids, arbitrary client keys) passes through unchanged.
 // Keying on the core-owned arm state, not on caller discipline: an unarmed
 // id never maps, and a foreign request_id colliding with an armed slot gets
@@ -726,8 +728,8 @@ uint64_t DeviceAgent::ResolveSeqId(uint64_t request_id) const
     return (seq != 0u) ? seq : request_id;
 }
 
-// Review 1.6-b: reverse of ResolveSeqId for the drain demux — a daemon-fed
-// BATCH block's rows arrive under the batch-namespace request_id, so the
+// Review 1.6-b: reverse of ResolveSeqId for the drain demux — a back-edge-fed
+// batch block's rows arrive under the batch-namespace request_id, so the
 // host re-keys each row's result under the slot its sequence identity is
 // bound to. Linear scan over the (tiny) arm table; a released or foreign
 // identity resolves to nothing and the row is dropped by the caller.
@@ -764,7 +766,7 @@ bool DeviceAgent::KvDumpAudit(std::string& out)
     char line[192];
     snprintf(line, sizeof(line),
              "[gpu%u] kv audit: configured=%u slots=%u layers=%u max_len=%u "
-             "page=%u n_fa=%u\n",
+             "page=%u n_paged=%u\n",
              gpu_, st.configured, st.max_slots, st.max_layers, st.max_len,
              st.page_size, st.n_paged_layers);
     out += line;

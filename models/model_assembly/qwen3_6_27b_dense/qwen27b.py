@@ -83,7 +83,7 @@ QWEN27B_WEIGHT_ROLES = {
     "AttnKNorm": 21,
     "LmHead": 22,
     # Issue #190 decode: the token-embedding table, bound so the device-side
-    # decode daemon can gather the fed token's row itself (the host prefill
+    # entry Embed SOP can gather the fed token's row itself (the host prefill
     # path embeds torch-side and submits hidden states; only the decode loop
     # needs the table inside TAPID). Mirrors qwen27b::role::EmbedTable in
     # model_spec.cuh.

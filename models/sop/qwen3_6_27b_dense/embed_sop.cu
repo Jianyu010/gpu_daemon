@@ -2,9 +2,9 @@
 //
 // Qwen3.6-27B ENTRY SOP (issue #190 review 1.3): Embed(token ids) as the
 // program's first node, symmetric with the head SOP (final norm -> lm_head ->
-// argmax tail). The daemon and the host feeder submit [T, 1] F32 token ids
-// only; the vocabulary gather is model code, so prefill and the daemon feed
-// enter the program through the same door.
+// argmax tail). The decode back edge and the host feeder submit [T, 1] F32
+// token ids only; the vocabulary gather is model code, so prefill and the
+// decode feed enter the program through the same door.
 
 #include "tapid/sop.cuh"
 #include "tapid/weights.cuh"

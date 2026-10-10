@@ -30,7 +30,7 @@ inline constexpr uint32_t kThreadsPerWorker = 256u;
 // Carrier envelope row capacity (multiple of the private 128-row micro-tile
 // used by the body implementations). Deployment profiles override via -D:
 // PROFILE=a100 sets 2560 — every DataBlock scales with this row count
-// (680 -> 170 MiB each; the 24-block pool drops ~12.3 GiB), which matters on
+// (680 -> 170 MiB each; the 24-block pool drops ~12 GiB), which matters on
 // the nearly-full 80 GB A100 where the vLLM weight arena is co-resident.
 #ifndef TAPID_MAX_TOKENS
 #define TAPID_MAX_TOKENS 10240u

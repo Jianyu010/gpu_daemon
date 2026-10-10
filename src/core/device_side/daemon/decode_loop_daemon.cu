@@ -245,27 +245,28 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
         const uint64_t seq = KvSlotSeqId(s);
         if (seq == 0u) continue;         // released between read and compose
         // Back-pressure (paged KV): this step will write K/V at st.pos; a
-        // position past the published cap is dropped by KvFaTokenPtr
-        // (pos >= cap -> nullptr) and that position's rows stay zero for the
-        // whole generation. Wait for the external filler's set_pages to
-        // grant the position before admitting the step. Release/cancel
-        // breaks the wait — the turn was already credited above, so skipping
-        // the feed here matches the cancel contract (credited, not fed).
+        // position past the published cap is dropped by the row binding
+        // (KvStateView::token_row: pos >= cap -> nullptr) and that
+        // position's rows stay zero for the whole generation. Wait for the
+        // external filler's set_pages to grant the position before admitting
+        // the step. Release/cancel breaks the wait — the turn was already
+        // credited above, so skipping the feed here matches the cancel
+        // contract (credited, not fed).
         // Built-in-allocator slots never wait: their cap covers the whole
         // budget from alloc.
         const uint32_t need = st.pos + 1u;
-        const uint32_t cap0 = KvSlotFaCap(s);
+        const uint32_t cap0 = KvSlotPagedCap(s);
         if (cap0 < need) {
             printf("[gpu%u] decode back edge: slot %u back-pressure wait: "
                    "need=%u cap=%u (waiting for the filler's set_pages)\n",
                    d_config.self_device_id, s, need, cap0);
-            while (KvSlotFaCap(s) < need) {
+            while (KvSlotPagedCap(s) < need) {
                 if (st.active.load(cuda::memory_order_acquire) == 0u ||
                     !KvSlotInUse(s))
                     break;
                 __nanosleep(256);
             }
-            if (KvSlotFaCap(s) < need) {
+            if (KvSlotPagedCap(s) < need) {
                 printf("[gpu%u] decode back edge: slot %u wait aborted by "
                        "release — feed dropped\n",
                        d_config.self_device_id, s);
@@ -273,7 +274,7 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
             }
             printf("[gpu%u] decode back edge: slot %u back-pressure "
                    "resolved: cap=%u\n",
-                   d_config.self_device_id, s, KvSlotFaCap(s));
+                   d_config.self_device_id, s, KvSlotPagedCap(s));
         }
         b_slot[n_rows] = s;
         b_tok[n_rows]  = token;

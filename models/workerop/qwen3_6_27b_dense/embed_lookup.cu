@@ -1,9 +1,10 @@
 // models/workerop/qwen3_6_27b_dense/embed_lookup.cu
 //
-// Embed WorkerOP (issue #190 review 1.3): the model's ENTRY op. The daemon and
+// Embed WorkerOP (issue #190 review 1.3): the model's ENTRY op. The decode
+// back edge and
 // the host feeder submit [T, 1] F32 token ids; this body gathers each row's
 // vocabulary-table row and widens it to F32, symmetric with the head SOP's
-// lm_head/argmax tail. Core stays model-agnostic: the daemon never touches the
+// lm_head/argmax tail. Core stays model-agnostic: no core code ever touches the
 // table again.
 //
 // Kernel-developer surface: public `tapid/*.cuh` headers + the frozen contract
@@ -15,7 +16,7 @@
 
 namespace {
 
-// Bit-exactness note: the pre-1.3 daemon feed gathered
+// Bit-exactness note: the pre-1.3 host-side gather fed
 //   dst[i] = __bfloat162float(row[i])   (BF16 table row -> F32 feed)
 // BF16 -> F32 widening is exact, so this body reproduces the old feed
 // bit-for-bit and the decode_smoke baseline must not move.

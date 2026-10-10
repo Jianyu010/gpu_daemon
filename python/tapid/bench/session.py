@@ -439,10 +439,10 @@ class Session:
                      layer_kinds: Sequence[int], *,
                      paged_stride_elems: int, fixed_state_elems: int,
                      eos_id: int, timeout_ms: int = 10000) -> None:
-        """Arm the kv_cache_mgr + decode-loop daemon on every active device.
+        """Arm the kv_cache_mgr + device-side decode loop on every active device.
 
         layer_kinds[i] is KV_KIND_PAGED_APPEND (0) or KV_KIND_FIXED_STATE (1) for
-        model layer i. (Review 1.3: the daemon feeds token ids only — the
+        model layer i. (Review 1.3: the decode feed supplies token ids only — the
         model's entry Embed SOP resolves the vocabulary binding itself, so the
         old embed_layer/embed_role/hidden keys are gone.)
         """

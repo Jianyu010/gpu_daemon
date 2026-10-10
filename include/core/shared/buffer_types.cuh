@@ -287,8 +287,8 @@ enum class OutputPcPolicy : uint8_t {
     // EOS/budget-exhausted slots done, and restamps the consumed terminal-input
     // block in place into the next [M,1] token-id block (entry_pc) so the next
     // decode step self-schedules with no daemon CTA and no host round trip.
-    // Declared by the model's head SOP (e.g. qwen3_6_27b_dense head_sop);
-    // consumed by tapid::DecodeBackEdge (decode_loop_daemon.cu), which resolves
+    // Declared by the model's head SOP; consumed by tapid::DecodeBackEdge,
+    // which resolves
     // the producing SOP from the terminal input's pc via SopFor — zero struct
     // changes on the block/SB path.
     DecodeBackEdge = 2,

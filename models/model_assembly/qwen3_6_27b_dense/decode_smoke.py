@@ -4,7 +4,8 @@ Drives the WHOLE decode path (issue #190) the way the vLLM runner does, minus
 the engine: tokenize the prompt(s) host-side, kv_alloc + submit the prefill as
 [T, 1] F32 token ids (review 1.3 — the program's entry Embed SOP gathers the
 vocabulary rows on-device; no host-side gather, no [T, hidden] upload), then
-drain the head SOP's [T,2] terminals and let the device daemon feed itself
+drain the head SOP's [T,2] terminals and let the device-side decode back edge
+feed step after step
 until EOS or the token budget. Prints per-token timings the vLLM path does not
 surface.
 

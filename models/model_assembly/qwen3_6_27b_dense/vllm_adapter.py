@@ -343,11 +343,11 @@ def decoder_program_payload(abi, *, output_head: bool = False,
     output_head=True (decode path, issue #190): program ends on the 3-stage
     head SOP (final RMSNorm -> sub-blocked lm_head -> argmax) — the terminal
     output is [T, 2] (token id at col 1), which is exactly the contract the
-    decode daemon's mailbox reads. The decode tail weights must be bound
+    decode back edge reads. The decode tail weights must be bound
     (load_decode_tail_weights) for the head stages to resolve their weights.
     embed_entry=True (review 1.3): prepend the model's Embed SOP as the entry
     node — the program takes [T, 1] F32 token ids and gathers the vocabulary
-    rows itself (the host/daemon no longer uploads gathered hidden states).
+    rows itself (the host no longer uploads gathered hidden states).
     """
     return production_pipeline(
         abi, include_final_norm=output_head, output_head=output_head,
@@ -395,12 +395,14 @@ def load_decode_tail_weights(checkpoint: str | Path) -> list[DenseWeight]:
 
     output_head=True programs execute the final norm + lm_head + argmax on
     device, so their weights must live in the arena (the engine no longer
-    applies them torch-side); and the decode daemon gathers the fed token's
+    applies them torch-side); and the device-side decode feed gathers the fed
+    token's
     embedding row itself, which needs the embedding table under the
     EmbedTable role. Layouts mirror the existing conversions: the final norm
     rides layer 63's GdnNormScale slot (same alias as the head SOP binds),
     lm_head is K-major [hidden, vocab], the embed table stays in its native
-    [vocab, hidden] row-major layout (the daemon indexes rows directly).
+    [vocab, hidden] row-major layout (the entry Embed SOP indexes rows
+    directly).
     """
     checkpoint = Path(checkpoint)
     weight_map = _checkpoint_index(checkpoint)
@@ -444,7 +446,7 @@ def load_decode_tail_weights(checkpoint: str | Path) -> list[DenseWeight]:
 def configure_decode(session, *, max_slots: int, max_len: int, eos_id: int,
                      timeout_ms: int = 10000,
                      filler: bool = False) -> None:
-    """Arm the kv_cache_mgr + decode-loop daemon for this model.
+    """Arm the kv_cache_mgr + device-side decode loop for this model.
 
     Builds the per-layer kind vector from the model's 3+1 layer pattern and
     pushes the region geometry (FA stride 2048 elems, GDN region 817152

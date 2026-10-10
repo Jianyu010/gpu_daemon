@@ -114,7 +114,7 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
 
         // Issue #190 §3.3 decode kv: this row's position and slot come from
         // the TokenId sidecar (host feeder stamps pos=row-index; the decode
-        // daemon stamps pos=absolute sequence position). The region exists
+        // back edge stamps pos=absolute sequence position). The region exists
         // only when KvConfigure armed the slot AND this layer is an FA layer —
         // golden/probe runs see an invalid view (!reg.valid()) and keep the
         // exact pre-decode behavior (RoPE pos = row index, no region writes).
