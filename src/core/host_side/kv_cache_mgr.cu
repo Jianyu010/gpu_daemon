@@ -373,7 +373,13 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
         for (uint32_t i = 0; i < held && n_pages < pages_needed; i++) {
             pages[n_pages++] = kv_slot_internal_pages_[slot][i];
         }
-        for (uint32_t i = 0; i < pages_needed - n_pages; i++) {
+        // Fill the shortfall from the free list. This must be a while on
+        // n_pages: a `for (i = 0; i < pages_needed - n_pages; i++)` bound
+        // shrinks by one every iteration (both counters step together), so
+        // only ceil(half the shortfall) was filled and the rest of pages[]
+        // stayed uninitialized stack — garbage page ids at the memset
+        // below, machine-dependent (whatever the dead frame left behind).
+        while (n_pages < pages_needed) {
             pages[n_pages++] = kv_free_pages_.back();
             kv_free_pages_.pop_back();
         }
