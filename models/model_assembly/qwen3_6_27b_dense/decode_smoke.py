@@ -167,8 +167,13 @@ def main() -> int:
             st = slot_state[slot]
             prompt_len = st["prompt_len"]
             try:
+                # The prefill terminal is [prompt_len, 2] (review 1.3: the
+                # head SOP's per-position argmax rows) — the buffer must
+                # cover it, not just the decode tail (long-prompt crash,
+                # review #190 §3 T5).
                 payload, rows, cols, mirrors = session.fetch_with_token_ids(
-                    slot, 2 * (args.max_tokens + 8), timeout_ms=200,
+                    slot, 2 * (prompt_len + args.max_tokens + 8),
+                    timeout_ms=200,
                 )
             except TapidError as exc:
                 if "timed out" not in str(exc):
