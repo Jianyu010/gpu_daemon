@@ -411,6 +411,8 @@ def test_prefix_pipeline_marks_all_compute_nodes_as_tp_partial():
     common = _common()
     pipeline = common.production_prefix_pipeline(_FakeAbi(), steps=8)
     assert [step[2] for step in pipeline._sections[-1][1]] == [0x08] * 8
+
+
 def test_output_head_pipeline_swaps_tail_node_to_the_head_sop():
     common = _common()
     pipeline = common.production_pipeline(

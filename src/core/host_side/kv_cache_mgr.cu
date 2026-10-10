@@ -352,7 +352,9 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
         (tokens_needed + tapid::KV_PAGE_SIZE - 1u) / tapid::KV_PAGE_SIZE;
     // Review 1.4 lifecycle: the slot's HELD pages (its previous generation,
     // never returned at release — see KvReleaseSequence) are reused first;
-    // only the shortfall comes off the free list. A surplus stays held.
+    // only the shortfall comes off the free list. A surplus stays held and
+    // stays tracked, so the next release returns it (see the capture before
+    // the tracking-vector assign below).
     const uint32_t held = (uint32_t)kv_slot_internal_pages_[slot].size();
     const uint32_t from_free =
         (pages_needed > held) ? pages_needed - held : 0u;
@@ -384,7 +386,20 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
             pages[n_pages++] = kv_free_pages_.back();
             kv_free_pages_.pop_back();
         }
+        // Surplus held pages stay held (this generation needed fewer pages
+        // than the slot was keeping, e.g. a smaller budget reusing a slot
+        // whose pages outlived a quiesce timeout). Capture them BEFORE the
+        // assign below replaces the tracking vector: dropped here, they sit
+        // on neither the free list nor any slot's tracking and leak from the
+        // pool one shrunken generation at a time.
+        std::vector<uint32_t> surplus;
+        if (n_pages < held) {
+            surplus.assign(kv_slot_internal_pages_[slot].begin() + n_pages,
+                           kv_slot_internal_pages_[slot].end());
+        }
         kv_slot_internal_pages_[slot].assign(pages, pages + n_pages);
+        kv_slot_internal_pages_[slot].insert(
+            kv_slot_internal_pages_[slot].end(), surplus.begin(), surplus.end());
     }
 
     // Zero ONLY what this generation will touch (design §1.3 item 5: fixed
