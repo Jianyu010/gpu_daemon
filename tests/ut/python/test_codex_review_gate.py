@@ -53,6 +53,13 @@ def test_p2_and_p3_findings_do_not_block_the_review_gate():
     assert result["state"] == "passed"
 
 
+@pytest.mark.parametrize("priority, expected", [("P0", "blocked"), ("P1", "blocked"), ("P2", "passed"), ("P3", "passed")])
+def test_github_codex_severity_badges_are_classified(priority, expected):
+    body = f'**<sub><sub>![{priority} Badge](https://img.shields.io/badge/{priority}-orange?style=flat)</sub></sub> Finding**'
+    result = evaluate_review([review()], {7: [{"body": body}]}, HEAD, {BOT})
+    assert result["state"] == expected
+
+
 def test_unmarked_inline_finding_fails_closed():
     comments = {7: [{"path": "include/core/runtime.cuh", "body": "This can race."}]}
 
@@ -139,14 +146,19 @@ def test_severe_review_takes_precedence_over_clean_signal():
     assert result["state"] == "blocked"
 
 
-def test_request_script_accepts_clean_summary_without_review_api_result(tmp_path):
+@pytest.mark.parametrize("reaction_location", ["pr", "manual_request"])
+def test_request_script_accepts_clean_summary_without_review_api_result(tmp_path, reaction_location):
     summary, reaction = clean_signal()
     fixture = tmp_path / "responses.json"
     fixture.write_text(json.dumps({
         "repos/test/repo/pulls/1/reviews?per_page=100": [],
-        "repos/test/repo/issues/1/comments?per_page=100": [summary],
-        "repos/test/repo/issues/1/reactions?per_page=100": [reaction],
+        "repos/test/repo/issues/1/comments?per_page=100": [summary, {
+            "id": 12, "user": {"login": "maintainer", "type": "User"},
+            "body": "@codex review", "created_at": "2026-10-11T00:59:59Z",
+        }],
+        "repos/test/repo/issues/1/reactions?per_page=100": [reaction] if reaction_location == "pr" else [],
         "repos/test/repo/issues/comments/10/reactions?per_page=100": [],
+        "repos/test/repo/issues/comments/12/reactions?per_page=100": [reaction] if reaction_location == "manual_request" else [],
         f"repos/test/repo/commits/{HEAD[:7]}": HEAD,
     }))
     log = tmp_path / "writes.jsonl"
@@ -172,6 +184,7 @@ else:
            "GH_TOKEN": "fixture", "GITHUB_REPOSITORY": "test/repo",
            "PR_NUMBER": "1", "HEAD_SHA": HEAD, "CODEX_REVIEW_BOT": BOT,
            "GITHUB_RUN_URL": "https://example.com/run/1", "CODEX_REVIEW_TIMEOUT_SECONDS": "5",
+           "CODEX_REVIEW_POLL_SECONDS": "0",
            "FIXTURE_RESPONSES": str(fixture), "FIXTURE_WRITES": str(log)}
     script = Path(__file__).resolve().parents[3] / "scripts/ci/request_and_wait_for_codex_review.sh"
     result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=10)

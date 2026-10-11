@@ -11,7 +11,7 @@ import sys
 from typing import Any
 
 
-SEVERITY_RE = re.compile(r"\[(P[0-3])\]", re.IGNORECASE)
+SEVERITY_RE = re.compile(r"\[(P[0-3])(?:\]| Badge\]\()", re.IGNORECASE)
 FINDING_TERMS_RE = re.compile(r"\b(findings?|issues?|bugs?|problems?|concerns?|risks?)\b", re.I)
 CLEAR_RE = re.compile(
     r"\b(?:no\s+(?:actionable\s+)?(?:findings?|issues?|bugs?|problems?|concerns?)|"

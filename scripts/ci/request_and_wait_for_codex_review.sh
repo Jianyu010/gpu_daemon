@@ -59,7 +59,20 @@ while (( SECONDS < deadline )); do
     --jq '.[]' | jq -s '.' >"$TMP_DIR/reactions.json"
   gh api --paginate "repos/$GITHUB_REPOSITORY/issues/comments/$request_id/reactions?per_page=100" \
     --jq '.[]' | jq -s '.' >"$TMP_DIR/request-reactions.json"
-  jq -s 'add' "$TMP_DIR/reactions.json" "$TMP_DIR/request-reactions.json" >"$TMP_DIR/all-reactions.json"
+  # A clean manually requested review can react on the maintainer's command,
+  # not the PR or this workflow's waiting comment. Include those reactions;
+  # the helper still requires the configured bot, completion time, and SHA.
+  jq -r '.[] | select(.user.type == "User" and ((.body // "") | test("^@codex review([[:space:]]|$)"))) | .id' \
+    "$TMP_DIR/issue-comments.json" >"$TMP_DIR/manual-request-ids.txt"
+  : >"$TMP_DIR/manual-reactions.jsonl"
+  while IFS= read -r manual_id; do
+    [[ "$manual_id" =~ ^[0-9]+$ ]] || continue
+    gh api --paginate "repos/$GITHUB_REPOSITORY/issues/comments/$manual_id/reactions?per_page=100" \
+      --jq '.[]' >>"$TMP_DIR/manual-reactions.jsonl"
+  done <"$TMP_DIR/manual-request-ids.txt"
+  jq -s '.' "$TMP_DIR/manual-reactions.jsonl" >"$TMP_DIR/manual-reactions.json"
+  jq -s 'add' "$TMP_DIR/reactions.json" "$TMP_DIR/request-reactions.json" \
+    "$TMP_DIR/manual-reactions.json" >"$TMP_DIR/all-reactions.json"
   set +e
   python3 "$HELPER_DIR/codex_review_gate.py" \
     --head-sha "$HEAD_SHA" \
