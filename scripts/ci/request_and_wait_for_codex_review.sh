@@ -68,7 +68,7 @@ while (( SECONDS < deadline )); do
   # A clean manually requested review can react on the maintainer's command,
   # not the PR or this workflow's waiting comment. Include those reactions;
   # the helper still requires the configured bot, completion time, and SHA.
-  jq -r '.[] | select(.user.type == "User" and ((.body // "") | test("^@codex review([[:space:]]|$)"))) | .id' \
+  jq -r '[.[] | select(.user.type == "User" and ((.body // "") | test("^@codex review([[:space:]]|$)")))] | sort_by(.created_at, .id) | last | .id // empty' \
     "$TMP_DIR/issue-comments.json" >"$TMP_DIR/manual-request-ids.txt"
   : >"$TMP_DIR/manual-reactions.jsonl"
   while IFS= read -r manual_id; do

@@ -154,6 +154,9 @@ def test_script_gates_real_completion_signals_and_preserves_classified_failures(
         "repos/test/repo/pulls/1/reviews?per_page=100": [review()] if expected_state == "blocked" else [],
         "repos/test/repo/pulls/1/reviews/7/comments?per_page=100": [{"body": "![P1 Badge](https://img.shields.io/badge/P1-orange) Finding"}],
         "repos/test/repo/issues/1/comments?per_page=100": [summary, {
+            "id": 9, "user": {"login": "maintainer", "type": "User"},
+            "body": "@codex review", "created_at": "2026-10-10T00:00:00Z",
+        }, {
             "id": 12, "user": {"login": "maintainer", "type": "User"},
             "body": "@codex review", "created_at": "2026-10-11T00:59:59Z",
         }],
