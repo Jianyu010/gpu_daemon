@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import re
 import sys
@@ -21,11 +22,51 @@ CLEAR_RE = re.compile(
 FINDINGS_HEADING_RE = re.compile(r"^\s*(?:#{1,6}\s*)?(?:findings?|issues?)\s*:?[ \t]*$", re.I)
 
 
+def clean_completion(comments, reactions, head_sha, reviewer_logins):
+    """Recognize Codex's no-findings response when it submits no PR review."""
+    summaries = [
+        comment for comment in comments
+        if (comment.get("user") or {}).get("login") in reviewer_logins
+        and "<!-- codex-pull-request-review-summary -->" in (comment.get("body") or "")
+    ]
+    if not summaries:
+        return False
+    latest = max(summaries, key=lambda item: (item.get("updated_at") or "", int(item.get("id") or 0)))
+    for row in latest["body"].splitlines():
+        columns = row.split("|")
+        if len(columns) < 5 or columns[1].strip() != "📝 **Code Review**":
+            continue
+        status, sha = columns[2], columns[3].strip().strip("`")
+        if "✅ **Completed**" not in status or not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+            return False
+        if not head_sha.startswith(sha):
+            return False
+        completion = re.search(r'<relative-time datetime="([^"]+)"', status)
+        if not completion:
+            return False
+        try:
+            completed_at = datetime.fromisoformat(completion.group(1).replace("Z", "+00:00"))
+            if completed_at.tzinfo is None:
+                return False
+            for reaction in reactions:
+                if (reaction.get("user") or {}).get("login") not in reviewer_logins or reaction.get("content") != "+1":
+                    continue
+                reacted_at = datetime.fromisoformat((reaction.get("created_at") or "").replace("Z", "+00:00"))
+                if reacted_at.tzinfo is not None and reacted_at >= completed_at:
+                    return True
+        except ValueError:
+            return False
+    return False
+
+
 def evaluate_review(
     reviews: list[dict[str, Any]],
     comments_by_review: dict[int | str, list[dict[str, Any]]],
     head_sha: str,
     reviewer_logins: set[str],
+    *,
+    issue_comments: list[dict[str, Any]] | None = None,
+    reactions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Return pending/passed/blocked/unclassified for the latest current-head review."""
     current = [
@@ -36,6 +77,13 @@ def evaluate_review(
         and (review.get("user") or {}).get("login") in reviewer_logins
     ]
     if not current:
+        if not any(
+            review.get("commit_id") == head_sha
+            and (review.get("user") or {}).get("login") in reviewer_logins
+            and review.get("state") == "PENDING"
+            for review in reviews
+        ) and clean_completion(issue_comments or [], reactions or [], head_sha, reviewer_logins):
+            return {"state": "passed", "reason": "Codex completed current-head review with a no-findings reaction", "findings": []}
         return {"state": "pending", "reason": "no Codex review for the current commit"}
 
     latest = max(
@@ -97,13 +145,22 @@ def main() -> int:
     parser.add_argument(
         "--comments", required=True, help="JSON object mapping review ID to inline comments"
     )
+    parser.add_argument("--issue-comments", help="JSON array of PR conversation comments")
+    parser.add_argument("--reactions", help="JSON array of PR reactions")
     args = parser.parse_args()
     try:
         with open(args.reviews, encoding="utf-8") as stream:
             reviews = json.load(stream)
         with open(args.comments, encoding="utf-8") as stream:
             comments = json.load(stream)
-        result = evaluate_review(reviews, comments, args.head_sha, set(args.reviewer))
+        issue_comments, reactions = [], []
+        if args.issue_comments:
+            with open(args.issue_comments, encoding="utf-8") as stream:
+                issue_comments = json.load(stream)
+        if args.reactions:
+            with open(args.reactions, encoding="utf-8") as stream:
+                reactions = json.load(stream)
+        result = evaluate_review(reviews, comments, args.head_sha, set(args.reviewer), issue_comments=issue_comments, reactions=reactions)
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
         print(json.dumps({"state": "error", "reason": str(exc)}))
         return 2
