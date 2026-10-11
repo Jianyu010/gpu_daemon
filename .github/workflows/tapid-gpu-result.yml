@@ -1,0 +1,66 @@
+name: TAPID Maintainer GPU Result
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+  statuses: write
+
+jobs:
+  report-local-result:
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, 'TAPID_GPU_RESULT ')
+    name: Record maintainer local GPU result
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPOSITORY: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.issue.number }}
+      ACTOR: ${{ github.actor }}
+      COMMENT_BODY: ${{ github.event.comment.body }}
+      COMMENT_URL: ${{ github.event.comment.html_url }}
+      GPU_CONTEXT: TAPID GPU smoke
+    steps:
+      - name: Checkout trusted result validator
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Validate and publish current-head maintainer result
+        id: result
+        run: |
+          permission=$(gh api "repos/$REPOSITORY/collaborators/$ACTOR/permission" --jq '.permission' 2>/dev/null || echo none)
+          head_sha=$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha')
+          gh api "repos/$REPOSITORY/pulls/$PR_NUMBER/labels?per_page=100" > labels.json
+          gh api "repos/$REPOSITORY/commits/$head_sha/statuses?per_page=100" > statuses.json
+          if jq -e 'any(.[]; .name == "ready")' labels.json >/dev/null; then
+            label_ready=(--label-ready)
+          else
+            label_ready=()
+          fi
+          set +e
+          result=$(python3 scripts/ci/gpu_ready_gate.py \
+            --permission "$permission" \
+            --head-sha "$head_sha" \
+            --statuses statuses.json \
+            --command "$COMMENT_BODY" \
+            "${label_ready[@]}")
+          rc=$?
+          set -e
+          echo "$result"
+          if [[ $rc -ne 0 ]]; then
+            exit "$rc"
+          fi
+          state=$(jq -r '.state' <<<"$result")
+          description="Maintainer local GPU smoke result: $state"
+          gh api --method POST "repos/$REPOSITORY/statuses/$head_sha" \
+            -f state="$state" \
+            -f context="$GPU_CONTEXT" \
+            -f description="$description" \
+            -f target_url="$COMMENT_URL" >/dev/null
+          body=$(printf '<!-- tapid-gpu-result-recorded:%s -->\nRecorded maintainer local GPU smoke result `%s` for commit `%s`.' "$head_sha" "$state" "$head_sha")
+          gh api --method POST "repos/$REPOSITORY/issues/$PR_NUMBER/comments" -f body="$body" >/dev/null
