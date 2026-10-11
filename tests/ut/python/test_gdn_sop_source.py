@@ -43,8 +43,10 @@ def test_fused_gdn_weight_extents_are_explicitly_op_defined():
     )
 
     # GDN owns three specialized extents; Full Attention owns two more for its
-    # heterogeneous Q/K/V and Q/K norm role sets.
-    assert contract.count("tapid::WeightExtentRule::OpDefined") == 5
+    # heterogeneous Q/K/V and Q/K norm role sets; the LM head owns one — its
+    # weight-column range is the body's sub-block mapping, not a DimRule
+    # output width.
+    assert contract.count("tapid::WeightExtentRule::OpDefined") == 6
 
 
 def test_gdn_sop_has_two_scratch_slabs_real_dependencies_and_test_fixture():
