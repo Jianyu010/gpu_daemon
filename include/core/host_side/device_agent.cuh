@@ -496,6 +496,13 @@ private:
     // device SlotIdentity table at alloc/release. Also the TokenId.seq_id
     // stamp source for host-fed terminal rows (io_interface).
     uint64_t kv_slot_seq_[tapid::MAX_DECODE_SLOTS] = {};
+    // Quiesce-pending gate: 0 = clear; non-zero = the slot_quiesced_gen
+    // baseline a timed-out release is still waiting on. A release whose
+    // handshake never completed must not hand its slot (or, in filler mode,
+    // its externally-owned pages) back into circulation — the dead
+    // generation's kernels may still hold their region/page pointers.
+    // KvAllocSequence re-checks the mailbox and refuses while it is stalled.
+    uint32_t kv_slot_quiesce_pending_[tapid::MAX_DECODE_SLOTS] = {};
     tapid::DecodeLoopCtl* d_decode_ctl_{nullptr};
     tapid::DecodeLoopCtl* h_decode_ctl_staging_{nullptr}; // pinned, host mirror
     uint32_t*    h_term_hint_stage_{nullptr};   // [2][N_TERMINAL], pinned

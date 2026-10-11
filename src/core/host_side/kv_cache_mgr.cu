@@ -221,8 +221,14 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
             max_slots * ((max_len + tapid::KV_PAGE_SIZE - 1u) /
                          tapid::KV_PAGE_SIZE);
         kv_total_pages_ = total_pages;
-        for (uint32_t s = 0; s < tapid::MAX_DECODE_SLOTS; s++)
+        for (uint32_t s = 0; s < tapid::MAX_DECODE_SLOTS; s++) {
             kv_slot_internal_pages_[s].clear();
+            // A reconfigure re-zeroes the device mailbox (below), so any
+            // stale quiesce-pending baseline from the previous table can
+            // never be acked — clear the gate with the rest of the
+            // per-slot state.
+            kv_slot_quiesce_pending_[s] = 0u;
+        }
         kv_free_pages_.resize(total_pages);
         std::iota(kv_free_pages_.begin(), kv_free_pages_.end(), 0u);
         const char* scramble = std::getenv("TAPID_KV_SCRAMBLE");
@@ -322,6 +328,33 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     if (slot >= h_kv_cache_staging_->max_slots) {
         error = "kv alloc: slot out of range";
         return false;
+    }
+    // A previous release on this slot timed out waiting for the quiesce
+    // handshake: the dead generation's kernels may still hold region/page
+    // pointers, so the slot must not re-arm until the device acknowledges.
+    // Give the ack the same grace the release did — a healthy drain lands
+    // in milliseconds — then refuse rather than reuse.
+    if (kv_slot_quiesce_pending_[slot] != 0u) {
+        cudaSetDevice(gpu_);
+        const uint32_t baseline = kv_slot_quiesce_pending_[slot];
+        static constexpr int kQuiesceRecheckMs = 2000;
+        bool acked = false;
+        for (int i = 0; i < kQuiesceRecheckMs; i++) {
+            uint32_t q_now = 0u;
+            KV_CUDA_CHECK(cudaMemcpy(&q_now,
+                                     &d_decode_ctl_->slot_quiesced_gen[slot],
+                                     sizeof(uint32_t),
+                                     cudaMemcpyDeviceToHost), error);
+            if (q_now != baseline) { acked = true; break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!acked) {
+            error = "kv alloc: slot " + std::to_string(slot) +
+                    " quiesce ack still outstanding from a timed-out "
+                    "release — refusing to re-arm";
+            return false;
+        }
+        kv_slot_quiesce_pending_[slot] = 0u;
     }
     cudaSetDevice(gpu_);
 
@@ -503,15 +536,22 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     KV_CUDA_CHECK(cudaMemcpy(&d_decode_ctl_->slot[slot], &st,
                              offsetof(tapid::DecodeSlotState, done_gen),
                              cudaMemcpyHostToDevice), error);
-    // Review 1.5: zero the DEVICE-owned turn ledger (feeds/turn_wm, the two
-    // words past done_gen) with a separate DMA. Safe only because arming
-    // happens after the previous release's quiesce handshake completed — no
-    // sweep or back edge can be writing those words then. (done_token is
-    // gone with the daemon CTA: the back edge reads the sample straight off
-    // the terminal block it is cleaning.)
-    const uint32_t ledger_zero[2] = {0u, 0u};
-    KV_CUDA_CHECK(cudaMemcpy(&d_decode_ctl_->slot[slot].feeds, ledger_zero,
-                             sizeof(ledger_zero), cudaMemcpyHostToDevice),
+    // Review 1.5: initialize the DEVICE-owned turn ledger (feeds/turn_wm,
+    // the two words past done_gen) with a separate DMA. Safe only because
+    // arming happens after the previous release's quiesce handshake
+    // completed — no sweep or back edge can be writing those words then.
+    // (done_token is gone with the daemon CTA: the back edge reads the
+    // sample straight off the terminal block it is cleaning.)
+    // feeds starts at ONE, not zero: this arming is itself an admission —
+    // the prefill's own terminal ([T,2]) resolves and credits turn_wm
+    // exactly like a decode step's. With feeds=0 the ledger reads drained
+    // while the prefill or the first fed step is still in flight (turn_wm
+    // runs one ahead: feeds=15/turn_wm=16 after a normal EOS run), and a
+    // release racing that step's sweep would see a quiescence that has not
+    // happened. The back edge's own per-feed increments stack on top.
+    const uint32_t ledger_init[2] = {1u, 0u};
+    KV_CUDA_CHECK(cudaMemcpy(&d_decode_ctl_->slot[slot].feeds, ledger_init,
+                             sizeof(ledger_init), cudaMemcpyHostToDevice),
                   error);
     return true;
 }
@@ -618,6 +658,7 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     if (quiesced) {
+        kv_slot_quiesce_pending_[slot] = 0u;
         const size_t returned = kv_slot_internal_pages_[slot].size();
         kv_free_pages_.insert(kv_free_pages_.end(),
                               kv_slot_internal_pages_[slot].begin(),
@@ -628,10 +669,27 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
                 "returned\n",
                 gpu_, slot, returned);
     } else {
+        // Not done: the device has not proven the dead generation quiesced,
+        // so this release FAILED, not succeeded. Pages stay held (the safe
+        // direction — a ghost step can only pollute its own dead
+        // generation) and the slot is gated against re-arm:
+        // kv_slot_quiesce_pending_[slot] carries the pre-release mailbox
+        // baseline; KvAllocSequence waits out the same handshake and
+        // refuses while it is stalled. Callers must treat the release as
+        // pending and keep their external pages out of circulation (a
+        // filler-mode ghost step would otherwise write into pages the
+        // external allocator has already reused elsewhere).
+        kv_slot_quiesce_pending_[slot] = q_baseline;
         fprintf(stderr,
                 "[gpu%u] kv release: slot %u quiesce ack NOT received within "
-                "%d ms — %zu page(s) stay held (see kv_audit)\n",
+                "%d ms — %zu page(s) stay held (see kv_audit), slot gated "
+                "against re-arm\n",
                 gpu_, slot, kQuiesceWaitMs, kv_slot_internal_pages_[slot].size());
+        error = "kv release: slot " + std::to_string(slot) +
+                " quiesce ack not received within " +
+                std::to_string(kQuiesceWaitMs) + " ms — release pending, "
+                "pages held, re-arm refused until the device acknowledges";
+        return false;
     }
     return true;
 }
@@ -817,12 +875,16 @@ bool DeviceAgent::KvDumpAudit(std::string& out)
             out = "kv audit: " + err + "\n";
             return false;
         }
+        // A non-zero pending gate marks a slot whose last release timed out:
+        // pages stay held and re-arm is refused until quiesced_gen moves
+        // past the recorded baseline (the audit is where a stuck gate shows).
         snprintf(line, sizeof(line),
                  "  slot=%u seq=%llu id_gen=%u held_pages=%zu quiesced_gen=%u "
-                 "feeds=%u turn_wm=%u rgen=%u\n",
+                 "feeds=%u turn_wm=%u rgen=%u quiesce_pending=%u\n",
                  s, (unsigned long long)st.slot_id[s].seq_id,
                  st.slot_id[s].gen, kv_slot_internal_pages_[s].size(),
-                 q_gen[s], ledger[0], ledger[1], r_gen[s]);
+                 q_gen[s], ledger[0], ledger[1], r_gen[s],
+                 kv_slot_quiesce_pending_[s]);
         out += line;
         for (uint32_t l = 0; l < st.max_layers; l++) {
             const tapid::KvRegionDesc& d = st.regions[s][l];
