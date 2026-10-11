@@ -43,7 +43,10 @@ __device__ bool ArgmaxReduceBody(tapid::TileCtx& ctx)
 {
     if (ctx.in_[0] == nullptr || ctx.out_ == nullptr || ctx.n_wt != 0u ||
         !tapid::RuntimeTileStorageSupported(ctx, 0u) ||
-        ctx.K < 2u || ctx.K % 2u != 0u ||
+        // The op reduces LmHead sub-block partials and nothing else: pin the
+        // read width to the declared contract rather than accepting any even
+        // width (kLmHeadPartialCols = 2 x sub-block count, always even).
+        ctx.K != qwen27b::kLmHeadPartialCols ||
         ctx.col_beg != 0u || ctx.col_end - ctx.col_beg != 2u ||
         ctx.tl.stride == 0u || ctx.tl.stride % warpSize != 0u) {
         return false;

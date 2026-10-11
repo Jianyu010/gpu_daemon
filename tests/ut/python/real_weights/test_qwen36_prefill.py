@@ -568,6 +568,11 @@ def test_argmax_reduce_body_reads_sub_block_partials():
     assert "qwen27b::op::Argmax" in source
     assert "qwen27b::desc::Argmax" in source
     assert "qwen27b::kLmHeadPartialCols" in source
+    # Cross-lane combines must tie-break toward the lowest vocab position:
+    # a descending-offset shuffle tree folds lanes in a non-ascending order,
+    # so a plain strict > hands an exact float tie to whichever index the
+    # tree reaches first, not torch.argmax's first occurrence.
+    assert "ov > v || (ov == v && oi < idx)" in source
 
 
 def test_full_attention_uses_transformers_sigmoid_output_gate():
