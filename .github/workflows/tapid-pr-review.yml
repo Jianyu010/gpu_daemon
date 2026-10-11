@@ -101,7 +101,7 @@ jobs:
           path: trusted
           persist-credentials: false
 
-      - name: Request and gate Codex code review
+      - name: Wait for and gate Codex integration review
         id: codex_review
         if: success()
         env:
@@ -112,7 +112,7 @@ jobs:
         run: bash trusted/scripts/ci/request_and_wait_for_codex_review.sh
 
       - name: Fail closed if review infrastructure failed
-        if: failure() && needs.architecture.result == 'success' && needs.mark-pending.result == 'success'
+        if: failure() && steps.codex_review.outputs.classified != 'true' && needs.architecture.result == 'success' && needs.mark-pending.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

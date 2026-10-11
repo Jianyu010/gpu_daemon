@@ -28,9 +28,15 @@ post_comment() {
     -f body="$body" >/dev/null
 }
 
-# Keep the trigger exact; traceability comes from the SHA-scoped status and
-# the request ID captured below rather than extra text in the command.
-request_body='@codex review'
+mark_classified() {
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    printf 'classified=true\n' >>"$GITHUB_OUTPUT"
+  fi
+}
+
+# Subscription-backed Codex rejects requests from github-actions[bot]. Observe
+# integration-triggered reviews and explain the setup/manual fallback instead.
+printf -v request_body '<!-- tapid-codex-review-wait:%s -->\nArchitecture checks passed. Waiting for an automatic Codex review of commit `%s`. Enable automatic review for all PRs and new commits in the connected repository settings. If no review starts (including older/reopened PRs), a maintainer with a connected Codex account must request a review; see `docs/CI.md`. The Actions bot cannot request subscription-backed reviews. This gate stays closed until an exact-head review completes.' "$HEAD_SHA" "$HEAD_SHA"
 gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
   -f body="$request_body" >"$TMP_DIR/request.json"
 request_id=$(jq -r .id "$TMP_DIR/request.json")
@@ -59,7 +65,20 @@ while (( SECONDS < deadline )); do
     --jq '.[]' | jq -s '.' >"$TMP_DIR/reactions.json"
   gh api --paginate "repos/$GITHUB_REPOSITORY/issues/comments/$request_id/reactions?per_page=100" \
     --jq '.[]' | jq -s '.' >"$TMP_DIR/request-reactions.json"
-  jq -s 'add' "$TMP_DIR/reactions.json" "$TMP_DIR/request-reactions.json" >"$TMP_DIR/all-reactions.json"
+  # A clean manually requested review can react on the maintainer's command,
+  # not the PR or this workflow's waiting comment. Include those reactions;
+  # the helper still requires the configured bot, completion time, and SHA.
+  jq -r '[.[] | select(.user.type == "User" and ((.body // "") | test("^@codex review([[:space:]]|$)")))] | sort_by(.created_at, .id) | last | .id // empty' \
+    "$TMP_DIR/issue-comments.json" >"$TMP_DIR/manual-request-ids.txt"
+  : >"$TMP_DIR/manual-reactions.jsonl"
+  while IFS= read -r manual_id; do
+    [[ "$manual_id" =~ ^[0-9]+$ ]] || continue
+    gh api --paginate "repos/$GITHUB_REPOSITORY/issues/comments/$manual_id/reactions?per_page=100" \
+      --jq '.[]' >>"$TMP_DIR/manual-reactions.jsonl"
+  done <"$TMP_DIR/manual-request-ids.txt"
+  jq -s '.' "$TMP_DIR/manual-reactions.jsonl" >"$TMP_DIR/manual-reactions.json"
+  jq -s 'add' "$TMP_DIR/reactions.json" "$TMP_DIR/request-reactions.json" \
+    "$TMP_DIR/manual-reactions.json" >"$TMP_DIR/all-reactions.json"
   set +e
   python3 "$HELPER_DIR/codex_review_gate.py" \
     --head-sha "$HEAD_SHA" \
@@ -71,6 +90,9 @@ while (( SECONDS < deadline )); do
   rc=$?
   set -e
   state=$(jq -r '.state' "$TMP_DIR/result.json")
+  if [[ "$state" != pending ]]; then
+    cat "$TMP_DIR/result.json"
+  fi
   case "$state" in
     passed)
       if [[ -z "$review_id" ]]; then
@@ -85,18 +107,21 @@ while (( SECONDS < deadline )); do
       post_status success "Codex review has no P0/P1 or unclassified findings"
       printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex code review completed for this commit with no P0/P1 findings. Please message @Jianyu010 to request the maintainer GPU smoke run; the maintainer will add the `ready` label.' "$HEAD_SHA"
       post_comment "$body"
+      mark_classified
       exit 0
       ;;
     blocked)
       post_status failure "Codex review found P0/P1 issues"
       printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex found P0/P1 issues in this commit. Please address the inline review findings and push an update; the review gate will run again.' "$HEAD_SHA"
       post_comment "$body"
+      mark_classified
       exit 1
       ;;
     unclassified)
       post_status failure "Codex review contains findings without severity labels"
       printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex posted an inline finding without a recognized P0-P3 severity. This gate is held for maintainer review so unclassified findings are not silently treated as clear.' "$HEAD_SHA"
       post_comment "$body"
+      mark_classified
       exit 1
       ;;
     pending)
@@ -110,7 +135,7 @@ while (( SECONDS < deadline )); do
   sleep "$poll_seconds"
 done
 
-post_status failure "Codex did not submit a review for this commit before timeout"
-printf -v body '<!-- tapid-codex-review-timeout:%s -->\nThe Codex review was not received for this commit before the wait timed out. Please confirm the repository is connected to Codex Code Review and rerun the TAPID PR Review workflow.' "$HEAD_SHA"
+post_status failure "Codex did not complete a review for this commit before timeout"
+printf -v body '<!-- tapid-codex-review-timeout:%s -->\nNo completed Codex review was received for this commit before timeout. Enable automatic reviews in the connected repository settings, or request a review from a Codex-connected maintainer account, then rerun this workflow. See `docs/CI.md`; the Actions bot cannot start subscription-backed reviews.' "$HEAD_SHA"
 post_comment "$body"
 exit 1

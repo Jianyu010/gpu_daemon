@@ -23,7 +23,7 @@ def test_architecture_then_codex_workflow_is_sequential_and_scoped():
     source = path.read_text(encoding="utf-8")
     assert "pull_request_target:" in source
     assert "TAPID Architecture + Codex" in source
-    assert "@codex review" in (ROOT / "scripts/ci/request_and_wait_for_codex_review.sh").read_text()
+    assert "Waiting for an automatic Codex review" in (ROOT / "scripts/ci/request_and_wait_for_codex_review.sh").read_text()
     assert "persist-credentials: false" in source
     assert "contents: read" in source
     assert "statuses: write" in source
@@ -34,6 +34,7 @@ def test_architecture_then_codex_workflow_is_sequential_and_scoped():
     ).group("job")
     job_env = job_env.split("    steps:\n", maxsplit=1)[0]
     assert "GH_TOKEN:" not in job_env
+    assert "steps.codex_review.outputs.classified != 'true'" in source
 
 
 def test_ready_label_posts_a_local_codex_prompt_after_maintainer_and_review_checks():
