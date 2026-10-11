@@ -2,6 +2,11 @@
 # Run the trusted base branch's source-contract lints against a PR snapshot.
 set -euo pipefail
 
+# Never let source-tree Python modules participate in the trusted parser's
+# startup/import path, even if a caller supplied PYTHONPATH.
+unset PYTHONPATH
+export PYTHONSAFEPATH=1 PYTHONNOUSERSITE=1
+
 if [[ $# -ne 1 ]]; then
   echo "usage: $0 <checked-out-pr-root>" >&2
   exit 2
@@ -44,6 +49,7 @@ PY
 # Replace the lint implementation with the trusted version checked out from
 # the PR's base branch. The PR contributes only source to inspect; it cannot
 # change the tests used to inspect it.
+rm -rf "$SCRATCH/tests/ut/source_contracts"
 mkdir -p "$SCRATCH/tests/ut/source_contracts"
 cp -a "$TRUSTED_CONTRACTS/." "$SCRATCH/tests/ut/source_contracts/"
 

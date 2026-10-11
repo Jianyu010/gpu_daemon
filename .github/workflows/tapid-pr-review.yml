@@ -6,25 +6,24 @@ on:
 
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
-  statuses: write
 
 concurrency:
   group: tapid-pr-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+env:
+  REPOSITORY: ${{ github.repository }}
+  PR_NUMBER: ${{ github.event.pull_request.number }}
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  STATUS_CONTEXT: TAPID Architecture + Codex
+
 jobs:
-  architecture-and-codex-review:
-    name: Architecture + Codex review
+  mark-pending:
+    name: Mark review pending
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      REPOSITORY: ${{ github.repository }}
-      PR_NUMBER: ${{ github.event.pull_request.number }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      STATUS_CONTEXT: TAPID Architecture + Codex
+    permissions:
+      statuses: write
     steps:
       - name: Mark this commit pending
         env:
@@ -36,38 +35,71 @@ jobs:
             -f description='Running trusted TAPID architecture checks' \
             -f target_url="$RUN_URL" >/dev/null
 
+  architecture:
+    name: Architecture source contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
       - name: Checkout trusted base tools
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # reviewed v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: trusted
           persist-credentials: false
 
       - name: Checkout PR source for static inspection
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # reviewed v4
         with:
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          ref: ${{ github.event.pull_request.head.sha }}
+          # Private forks are accessed through the base repository's PR ref.
+          ref: refs/pull/${{ github.event.pull_request.number }}/head
           path: target
           persist-credentials: false
+          # This read-only job treats fork content solely as data. Only the
+          # base's trusted contracts execute; no credentials are persisted.
+          allow-unsafe-pr-checkout: true
+
+      - name: Verify the snapshot matches the triggering commit
+        run: test "$(git -C target rev-parse HEAD)" = "$HEAD_SHA"
 
       - name: Run trusted architectural source contracts
-        id: architecture
         run: bash trusted/scripts/ci/run_architecture_lints.sh "$GITHUB_WORKSPACE/target"
 
-      - name: Report architecture lint failure
-        if: always() && steps.architecture.outcome == 'failure'
+  architecture-and-codex-review:
+    name: Architecture + Codex review
+    needs: [mark-pending, architecture]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      statuses: write
+    steps:
+      - name: Report architecture or setup failure
+        if: needs.architecture.result != 'success' || needs.mark-pending.result != 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api --method POST "repos/$REPOSITORY/statuses/$HEAD_SHA" \
             -f state=failure \
             -f context="$STATUS_CONTEXT" \
-            -f description='TAPID architecture source contracts failed' \
+            -f description='TAPID architecture or setup checks failed; see workflow log' \
             -f target_url="$RUN_URL" >/dev/null
-          body=$(printf '<!-- tapid-architecture-failure:%s -->\nThe trusted TAPID architectural source-contract checks failed for this commit. See the workflow log, fix the reported boundary violations, and push an update.' "$HEAD_SHA")
+          body=$(printf '<!-- tapid-architecture-failure:%s -->\nThe trusted TAPID architecture job failed for this commit. See the workflow log for the failing check or infrastructure step.' "$HEAD_SHA")
           gh api --method POST "repos/$REPOSITORY/issues/$PR_NUMBER/comments" \
             -f body="$body" >/dev/null
+          exit 1
+
+      - name: Checkout trusted review tools
+        if: needs.architecture.result == 'success' && needs.mark-pending.result == 'success'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # reviewed v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
 
       - name: Request and gate Codex code review
         id: codex_review
@@ -76,18 +108,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CODEX_REVIEW_BOT: ${{ vars.TAPID_CODEX_REVIEWER || 'chatgpt-codex-connector[bot]' }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: bash trusted/scripts/ci/request_and_wait_for_codex_review.sh
 
-      - name: Fail closed if an earlier step failed
-        if: failure() && steps.architecture.outcome != 'failure'
+      - name: Fail closed if review infrastructure failed
+        if: failure() && needs.architecture.result == 'success' && needs.mark-pending.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api --method POST "repos/$REPOSITORY/statuses/$HEAD_SHA" \
             -f state=failure \
             -f context="$STATUS_CONTEXT" \
-            -f description='TAPID PR review workflow failed before completing' \
+            -f description='TAPID review workflow failed before completing' \
             -f target_url="$RUN_URL" >/dev/null

@@ -50,3 +50,19 @@ def test_gpu_result_comment_is_maintainer_reported_and_head_scoped():
     assert "pulls/$PR_NUMBER" in source
     assert "TAPID GPU smoke" in source
     assert "the current pull-request head" in helper
+
+
+def test_fork_inspection_has_read_only_token_and_uses_base_repository_pr_ref():
+    source = (WORKFLOWS / "tapid-pr-review.yml").read_text(encoding="utf-8")
+    match = re.search(r"  architecture:\n(.*?)(?=\n  [\w-]+:\n|\Z)", source, re.DOTALL)
+    assert match, "Fork inspection must have its own read-only job"
+    architecture = match.group(1)
+    assert "contents: read" in architecture
+    assert ": write" not in architecture
+    assert "GH_TOKEN:" not in architecture
+    assert "secrets." not in architecture
+    assert "allow-unsafe-pr-checkout: true" in architecture
+    assert "refs/pull/${{ github.event.pull_request.number }}/head" in architecture
+    assert "head.repo.full_name" not in architecture
+    assert "git -C target rev-parse HEAD" in architecture
+    assert "needs: [mark-pending, architecture]" in source

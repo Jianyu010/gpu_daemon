@@ -28,10 +28,12 @@ post_comment() {
     -f body="$body" >/dev/null
 }
 
-review_request="<!-- tapid-codex-review-request:${HEAD_SHA}:${GITHUB_RUN_ID:-manual} -->"
-printf -v request_body '@codex review\n\n%s' "$review_request"
+# Keep the trigger exact; traceability comes from the SHA-scoped status and
+# the request ID captured below rather than extra text in the command.
+request_body='@codex review'
 gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-  -f body="$request_body" >/dev/null
+  -f body="$request_body" >"$TMP_DIR/request.json"
+request_id=$(jq -r .id "$TMP_DIR/request.json")
 
 timeout_seconds="${CODEX_REVIEW_TIMEOUT_SECONDS:-1800}"
 poll_seconds="${CODEX_REVIEW_POLL_SECONDS:-20}"
@@ -48,43 +50,63 @@ while (( SECONDS < deadline )); do
       --jq '.[]' | jq -s '.' >"$TMP_DIR/review-comments.json"
     jq -n --arg id "$review_id" --slurpfile comments "$TMP_DIR/review-comments.json" \
       '{($id): $comments[0]}' >"$TMP_DIR/comments.json"
-    set +e
-    python3 "$HELPER_DIR/codex_review_gate.py" \
-      --head-sha "$HEAD_SHA" \
-      --reviewer "$CODEX_REVIEW_BOT" \
-      --reviews "$TMP_DIR/reviews.json" \
-      --comments "$TMP_DIR/comments.json" >"$TMP_DIR/result.json"
-    rc=$?
-    set -e
-    state=$(jq -r '.state' "$TMP_DIR/result.json")
-    case "$state" in
-      passed)
-        post_status success "Codex review has no P0/P1 or unclassified findings"
-        printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex code review completed for this commit with no P0/P1 findings. Please message @Jianyu010 to request the maintainer GPU smoke run; the maintainer will add the `ready` label.' "$HEAD_SHA"
-        post_comment "$body"
-        exit 0
-        ;;
-      blocked)
-        post_status failure "Codex review found P0/P1 issues"
-        printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex found P0/P1 issues in this commit. Please address the inline review findings and push an update; the review gate will run again.' "$HEAD_SHA"
-        post_comment "$body"
-        exit 1
-        ;;
-      unclassified)
-        post_status failure "Codex review contains findings without severity labels"
-        printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex posted an inline finding without a recognized P0-P3 severity. This gate is held for maintainer review so unclassified findings are not silently treated as clear.' "$HEAD_SHA"
-        post_comment "$body"
-        exit 1
-        ;;
-      pending)
-        ;;
-      *)
-        cat "$TMP_DIR/result.json" >&2
-        post_status failure "Could not classify Codex review"
-        exit "$rc"
-        ;;
-    esac
+  else
+    printf '{}\n' >"$TMP_DIR/comments.json"
   fi
+  gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" \
+    --jq '.[]' | jq -s '.' >"$TMP_DIR/issue-comments.json"
+  gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions?per_page=100" \
+    --jq '.[]' | jq -s '.' >"$TMP_DIR/reactions.json"
+  gh api --paginate "repos/$GITHUB_REPOSITORY/issues/comments/$request_id/reactions?per_page=100" \
+    --jq '.[]' | jq -s '.' >"$TMP_DIR/request-reactions.json"
+  jq -s 'add' "$TMP_DIR/reactions.json" "$TMP_DIR/request-reactions.json" >"$TMP_DIR/all-reactions.json"
+  set +e
+  python3 "$HELPER_DIR/codex_review_gate.py" \
+    --head-sha "$HEAD_SHA" \
+    --reviewer "$CODEX_REVIEW_BOT" \
+    --reviews "$TMP_DIR/reviews.json" \
+    --comments "$TMP_DIR/comments.json" \
+    --issue-comments "$TMP_DIR/issue-comments.json" \
+    --reactions "$TMP_DIR/all-reactions.json" >"$TMP_DIR/result.json"
+  rc=$?
+  set -e
+  state=$(jq -r '.state' "$TMP_DIR/result.json")
+  case "$state" in
+    passed)
+      if [[ -z "$review_id" ]]; then
+        # The integration's summary abbreviates the SHA. Resolve it through
+        # GitHub before accepting the clean-reaction fallback.
+        resolved_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/${HEAD_SHA:0:7}" --jq '.sha')
+        if [[ "$resolved_sha" != "$HEAD_SHA" ]]; then
+          post_status failure "Codex summary does not resolve to this exact commit"
+          exit 1
+        fi
+      fi
+      post_status success "Codex review has no P0/P1 or unclassified findings"
+      printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex code review completed for this commit with no P0/P1 findings. Please message @Jianyu010 to request the maintainer GPU smoke run; the maintainer will add the `ready` label.' "$HEAD_SHA"
+      post_comment "$body"
+      exit 0
+      ;;
+    blocked)
+      post_status failure "Codex review found P0/P1 issues"
+      printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex found P0/P1 issues in this commit. Please address the inline review findings and push an update; the review gate will run again.' "$HEAD_SHA"
+      post_comment "$body"
+      exit 1
+      ;;
+    unclassified)
+      post_status failure "Codex review contains findings without severity labels"
+      printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex posted an inline finding without a recognized P0-P3 severity. This gate is held for maintainer review so unclassified findings are not silently treated as clear.' "$HEAD_SHA"
+      post_comment "$body"
+      exit 1
+      ;;
+    pending)
+      ;;
+    *)
+      cat "$TMP_DIR/result.json" >&2
+      post_status failure "Could not classify Codex review"
+      exit "$rc"
+      ;;
+  esac
   sleep "$poll_seconds"
 done
 
