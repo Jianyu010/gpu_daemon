@@ -6,6 +6,18 @@ ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = ROOT / ".github" / "workflows"
 
 
+def test_trusted_helpers_use_the_running_workflow_revision():
+    for name, expected_checkouts in (
+        ("tapid-pr-review.yml", 2),
+        ("tapid-gpu-smoke.yml", 1),
+        ("tapid-gpu-result.yml", 1),
+    ):
+        source = (WORKFLOWS / name).read_text(encoding="utf-8")
+        assert source.count("ref: ${{ github.workflow_sha }}") == expected_checkouts
+        assert "ref: ${{ github.event.pull_request.base.sha }}" not in source
+        assert "ref: ${{ github.event.repository.default_branch }}" not in source
+
+
 def test_architecture_then_codex_workflow_is_sequential_and_scoped():
     path = WORKFLOWS / "tapid-pr-review.yml"
     source = path.read_text(encoding="utf-8")
