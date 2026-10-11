@@ -43,14 +43,14 @@ jobs:
       contents: read
     steps:
       - name: Checkout trusted base tools
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # reviewed v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: trusted
           persist-credentials: false
 
       - name: Checkout PR source for static inspection
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # reviewed v4
         with:
           # Private forks are accessed through the base repository's PR ref.
           ref: refs/pull/${{ github.event.pull_request.number }}/head
@@ -95,7 +95,7 @@ jobs:
 
       - name: Checkout trusted review tools
         if: needs.architecture.result == 'success' && needs.mark-pending.result == 'success'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # reviewed v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: trusted

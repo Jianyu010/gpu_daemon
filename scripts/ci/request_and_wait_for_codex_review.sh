@@ -28,8 +28,9 @@ post_comment() {
     -f body="$body" >/dev/null
 }
 
-review_request="<!-- tapid-codex-review-request:${HEAD_SHA}:${GITHUB_RUN_ID:-manual} -->"
-printf -v request_body '@codex review\n\n%s' "$review_request"
+# Keep the trigger exact; traceability comes from the SHA-scoped status and
+# the request ID captured below rather than extra text in the command.
+request_body='@codex review'
 gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
   -f body="$request_body" >"$TMP_DIR/request.json"
 request_id=$(jq -r .id "$TMP_DIR/request.json")
