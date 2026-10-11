@@ -1,0 +1,93 @@
+name: TAPID PR Review
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  statuses: write
+
+concurrency:
+  group: tapid-pr-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  architecture-and-codex-review:
+    name: Architecture + Codex review
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      REPOSITORY: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      STATUS_CONTEXT: TAPID Architecture + Codex
+    steps:
+      - name: Mark this commit pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST "repos/$REPOSITORY/statuses/$HEAD_SHA" \
+            -f state=pending \
+            -f context="$STATUS_CONTEXT" \
+            -f description='Running trusted TAPID architecture checks' \
+            -f target_url="$RUN_URL" >/dev/null
+
+      - name: Checkout trusted base tools
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
+
+      - name: Checkout PR source for static inspection
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: target
+          persist-credentials: false
+
+      - name: Run trusted architectural source contracts
+        id: architecture
+        run: bash trusted/scripts/ci/run_architecture_lints.sh "$GITHUB_WORKSPACE/target"
+
+      - name: Report architecture lint failure
+        if: always() && steps.architecture.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST "repos/$REPOSITORY/statuses/$HEAD_SHA" \
+            -f state=failure \
+            -f context="$STATUS_CONTEXT" \
+            -f description='TAPID architecture source contracts failed' \
+            -f target_url="$RUN_URL" >/dev/null
+          body=$(printf '<!-- tapid-architecture-failure:%s -->\nThe trusted TAPID architectural source-contract checks failed for this commit. See the workflow log, fix the reported boundary violations, and push an update.' "$HEAD_SHA")
+          gh api --method POST "repos/$REPOSITORY/issues/$PR_NUMBER/comments" \
+            -f body="$body" >/dev/null
+
+      - name: Request and gate Codex code review
+        id: codex_review
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CODEX_REVIEW_BOT: ${{ vars.TAPID_CODEX_REVIEWER || 'chatgpt-codex-connector[bot]' }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash trusted/scripts/ci/request_and_wait_for_codex_review.sh
+
+      - name: Fail closed if an earlier step failed
+        if: failure() && steps.architecture.outcome != 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST "repos/$REPOSITORY/statuses/$HEAD_SHA" \
+            -f state=failure \
+            -f context="$STATUS_CONTEXT" \
+            -f description='TAPID PR review workflow failed before completing' \
+            -f target_url="$RUN_URL" >/dev/null
