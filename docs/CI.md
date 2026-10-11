@@ -15,6 +15,8 @@ Add a repository label named `ready`. Configure branch protection or a ruleset t
 
 GitHub evaluates `pull_request_target` workflow definitions from the base branch. These gates become active for other PRs only after the workflow files have landed on the repository's base branch.
 
+Fork source inspection runs in a separate job with only `contents: read`. Checkout explicitly opts into static fork inspection and fetches the base repository's `refs/pull/<number>/head` reference, so private forks need no additional access token. The job verifies that the fetched SHA matches the triggering event. It persists no credentials and executes only the base branch's trusted contracts; the copied contract directory is replaced completely so a PR cannot inject extra executable checks. Status updates and Codex requests run in separate jobs with write permissions and no fork checkout.
+
 GitHub's Codex integration cannot start a job inside your local Codex session, so this flow deliberately hands the final stage to you: copy the prompt from the PR comment into local Codex, let it use `gpu_node`, review its evidence, then post the exact result command. No self-hosted GitHub runner or OpenAI API key is needed for this local GPU stage. The `ready` trigger itself is automatic, but Codex execution remains a local, maintainer-controlled action.
 
 The prompt asks Codex to verify the exact PR SHA, use four GPUs with `ARCH=sm_89`, and run every CUDA command through the existing `gpu run` reservation wrapper. It forbids code edits, commits, and pushes. Only report `pass` if all requested commands ran successfully; use `fail` for a test failure and `error` for infrastructure or reservation problems.
@@ -25,6 +27,7 @@ Run the pure gate and workflow contract tests with:
 
 ```sh
 python3 -m pytest -q -p no:cacheprovider \
+  tests/ut/python/test_architecture_lint_isolation.py \
   tests/ut/python/test_codex_review_gate.py \
   tests/ut/python/test_gpu_ready_gate.py \
   tests/ut/python/test_tapid_ci_workflow_contract.py
