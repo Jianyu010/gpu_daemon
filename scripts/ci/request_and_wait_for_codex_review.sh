@@ -28,11 +28,19 @@ post_comment() {
     -f body="$body" >/dev/null
 }
 
-# Keep the trigger exact; traceability comes from the SHA-scoped status and
-# the request ID captured below rather than extra text in the command.
-request_body='@codex review'
-gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-  -f body="$request_body" >"$TMP_DIR/request.json"
+# Subscription-backed Codex rejects requests from github-actions[bot]. By
+# default observe integration-triggered reviews, without impersonating a user.
+# An optional connected-account token enables strictly sequential requests;
+# it is scoped to this POST and is never used for source checkout or statuses.
+if [[ -n "${CODEX_TRIGGER_TOKEN:-}" ]]; then
+  GH_TOKEN="$CODEX_TRIGGER_TOKEN" gh api --method POST \
+    "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+    -f body='@codex review' >"$TMP_DIR/request.json"
+else
+  printf -v request_body '<!-- tapid-codex-review-wait:%s -->\nArchitecture checks passed. Waiting for an automatic Codex review of commit `%s`. Enable automatic review for all PRs and new commits in the connected repository settings. If no review starts (including older/reopened PRs), a maintainer with a connected Codex account must request a review; see `docs/CI.md`. The Actions bot cannot request subscription-backed reviews. This gate stays closed until an exact-head review completes.' "$HEAD_SHA" "$HEAD_SHA"
+  gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+    -f body="$request_body" >"$TMP_DIR/request.json"
+fi
 request_id=$(jq -r .id "$TMP_DIR/request.json")
 
 timeout_seconds="${CODEX_REVIEW_TIMEOUT_SECONDS:-1800}"
@@ -110,7 +118,7 @@ while (( SECONDS < deadline )); do
   sleep "$poll_seconds"
 done
 
-post_status failure "Codex did not submit a review for this commit before timeout"
-printf -v body '<!-- tapid-codex-review-timeout:%s -->\nThe Codex review was not received for this commit before the wait timed out. Please confirm the repository is connected to Codex Code Review and rerun the TAPID PR Review workflow.' "$HEAD_SHA"
+post_status failure "Codex did not complete a review for this commit before timeout"
+printf -v body '<!-- tapid-codex-review-timeout:%s -->\nNo completed Codex review was received for this commit before timeout. Enable automatic reviews in the connected repository settings, or request a review from a Codex-connected maintainer account, then rerun this workflow. See `docs/CI.md`; the Actions bot cannot start subscription-backed reviews.' "$HEAD_SHA"
 post_comment "$body"
 exit 1

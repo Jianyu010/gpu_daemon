@@ -139,7 +139,8 @@ def test_severe_review_takes_precedence_over_clean_signal():
     assert result["state"] == "blocked"
 
 
-def test_request_script_accepts_clean_summary_without_review_api_result(tmp_path):
+@pytest.mark.parametrize("trigger_token", ["", "connected-account-fixture"])
+def test_request_script_accepts_clean_summary_without_review_api_result(tmp_path, trigger_token):
     summary, reaction = clean_signal()
     fixture = tmp_path / "responses.json"
     fixture.write_text(json.dumps({
@@ -157,7 +158,7 @@ args = sys.argv[1:]
 endpoint = next(arg for arg in args if arg.startswith("repos/"))
 if "POST" in args:
     with open(os.environ["FIXTURE_WRITES"], "a") as stream:
-        stream.write(json.dumps(args) + "\\n")
+        stream.write(json.dumps({"args": args, "token": os.environ["GH_TOKEN"]}) + "\\n")
     print(json.dumps({"id": 10, "created_at": "2026-10-11T00:59:59Z"}))
 else:
     value = json.load(open(os.environ["FIXTURE_RESPONSES"]))[endpoint]
@@ -170,6 +171,7 @@ else:
     gh.chmod(0o755)
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}",
            "GH_TOKEN": "fixture", "GITHUB_REPOSITORY": "test/repo",
+           "CODEX_TRIGGER_TOKEN": trigger_token,
            "PR_NUMBER": "1", "HEAD_SHA": HEAD, "CODEX_REVIEW_BOT": BOT,
            "GITHUB_RUN_URL": "https://example.com/run/1", "CODEX_REVIEW_TIMEOUT_SECONDS": "5",
            "FIXTURE_RESPONSES": str(fixture), "FIXTURE_WRITES": str(log)}
@@ -177,4 +179,12 @@ else:
     result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
     writes = [json.loads(line) for line in log.read_text().splitlines()]
-    assert any("state=success" in write for write in writes)
+    assert any("state=success" in write["args"] for write in writes)
+    requests = [write for write in writes if "body=@codex review" in write["args"]]
+    if trigger_token:
+        assert len(requests) == 1
+        assert requests[0]["token"] == trigger_token
+        assert all(write["token"] == "fixture" for write in writes if write not in requests)
+    else:
+        assert requests == [], "The Actions bot cannot trigger subscription-backed Codex reviews"
+        assert any("automatic Codex review" in " ".join(write["args"]) for write in writes)
