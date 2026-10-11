@@ -28,19 +28,11 @@ post_comment() {
     -f body="$body" >/dev/null
 }
 
-# Subscription-backed Codex rejects requests from github-actions[bot]. By
-# default observe integration-triggered reviews, without impersonating a user.
-# An optional connected-account token enables strictly sequential requests;
-# it is scoped to this POST and is never used for source checkout or statuses.
-if [[ -n "${CODEX_TRIGGER_TOKEN:-}" ]]; then
-  GH_TOKEN="$CODEX_TRIGGER_TOKEN" gh api --method POST \
-    "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-    -f body='@codex review' >"$TMP_DIR/request.json"
-else
-  printf -v request_body '<!-- tapid-codex-review-wait:%s -->\nArchitecture checks passed. Waiting for an automatic Codex review of commit `%s`. Enable automatic review for all PRs and new commits in the connected repository settings. If no review starts (including older/reopened PRs), a maintainer with a connected Codex account must request a review; see `docs/CI.md`. The Actions bot cannot request subscription-backed reviews. This gate stays closed until an exact-head review completes.' "$HEAD_SHA" "$HEAD_SHA"
-  gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-    -f body="$request_body" >"$TMP_DIR/request.json"
-fi
+# Subscription-backed Codex rejects requests from github-actions[bot]. Observe
+# integration-triggered reviews and explain the setup/manual fallback instead.
+printf -v request_body '<!-- tapid-codex-review-wait:%s -->\nArchitecture checks passed. Waiting for an automatic Codex review of commit `%s`. Enable automatic review for all PRs and new commits in the connected repository settings. If no review starts (including older/reopened PRs), a maintainer with a connected Codex account must request a review; see `docs/CI.md`. The Actions bot cannot request subscription-backed reviews. This gate stays closed until an exact-head review completes.' "$HEAD_SHA" "$HEAD_SHA"
+gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+  -f body="$request_body" >"$TMP_DIR/request.json"
 request_id=$(jq -r .id "$TMP_DIR/request.json")
 
 timeout_seconds="${CODEX_REVIEW_TIMEOUT_SECONDS:-1800}"
