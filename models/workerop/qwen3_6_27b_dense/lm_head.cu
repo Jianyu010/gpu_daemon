@@ -44,12 +44,18 @@ constexpr unsigned kFull = 0xFFFFFFFFu;
 
 // (max, argmax) packed into one orderable 64-bit word so a shared-memory
 // atomicMax reduces both at once: the high half maps float order onto
-// unsigned order, the low half is the token id (kVocab < 2^32).
+// unsigned order, the low half is the BIT-INVERTED token id (kVocab < 2^32).
+// The inversion matters on an exact float tie: atomicMax keeps the larger
+// word, and a larger ~idx is a SMALLER vocab index — so the tie-break lands
+// on the lowest vocab position, matching torch.argmax's first-occurrence
+// contract and the staged path's strict-> column scan. (A plain idx would
+// hand ties to the highest index, and the winner would depend on nothing
+// but which columns tied.)
 __device__ __forceinline__ unsigned long long PackArgmax(float v, uint32_t idx)
 {
     const uint32_t u = __float_as_uint(v);
     const uint32_t key = (u & 0x80000000u) ? ~u : (u | 0x80000000u);
-    return ((unsigned long long)key << 32) | idx;
+    return ((unsigned long long)key << 32) | (uint32_t)~idx;
 }
 
 __device__ __forceinline__ float UnpackArgmaxValue(unsigned long long p)
@@ -301,7 +307,7 @@ __device__ bool LmHeadThin(tapid::TileCtx& ctx, uint32_t sub_begin)
         const unsigned long long p = s_best[t.linear_id];
         const uint64_t o = (uint64_t)(ctx.row_beg + t.linear_id) * ctx.out_stride + ctx.col_beg;
         out[o] = UnpackArgmaxValue(p);
-        out[o + 1u] = (float)(uint32_t)(p & 0xFFFFFFFFu);
+        out[o + 1u] = (float)(uint32_t)~(uint32_t)(p & 0xFFFFFFFFu);
     }
     return streamed;
 }
@@ -331,7 +337,14 @@ __device__ bool LmHeadStaged(tapid::TileCtx& ctx, uint32_t sub_begin,
             for (uint32_t off = 8u; off > 0u; off >>= 1) {
                 const float ov = __shfl_down_sync(kFull, v, off, 16u);
                 const uint32_t oi = __shfl_down_sync(kFull, idx, off, 16u);
-                if (ov > v) {
+                // Tie-break toward the LOWEST vocab position. A descending
+                // -offset shuffle tree combines lanes in a fixed non-ascending
+                // order (lane 0 folds 8,4,12,2,... before 1), so strict > on
+                // an exact float tie keeps whichever index the tree happened
+                // to reach first, not the smallest column. Compare (value,
+                // index) lexicographically, as WarpArgMax does for the same
+                // reason in the partials reducer.
+                if (ov > v || (ov == v && oi < idx)) {
                     v = ov;
                     idx = oi;
                 }

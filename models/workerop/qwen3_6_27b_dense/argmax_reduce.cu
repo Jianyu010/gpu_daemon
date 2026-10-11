@@ -24,9 +24,15 @@ __device__ __forceinline__ void WarpArgMax(float& v, uint32_t& idx)
     for (int off = warpSize / 2; off > 0; off /= 2) {
         const float ov = __shfl_down_sync(kFull, v, off);
         const uint32_t oi = __shfl_down_sync(kFull, idx, off);
-        // Strict > over an ascending partial order keeps the lowest vocab
-        // index on ties, matching torch.argmax.
-        if (ov > v) {
+        // Tie-break toward the LOWEST token id, matching torch.argmax's
+        // first-occurrence contract. Within a lane the scan walks sub-blocks
+        // in ascending vocab order, so a strict > already keeps the lowest;
+        // across lanes it does NOT — lane L owns sub-blocks L, L+32, L+64,
+        // ..., so a later round's index can be larger than a higher lane's
+        // first-round index, and a plain strict > would hand an exact float
+        // tie to the wrong (higher) vocab position. Compare (value, index)
+        // lexicographically instead.
+        if (ov > v || (ov == v && oi < idx)) {
             v = ov;
             idx = oi;
         }
