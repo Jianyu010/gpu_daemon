@@ -337,7 +337,14 @@ __device__ bool LmHeadStaged(tapid::TileCtx& ctx, uint32_t sub_begin,
             for (uint32_t off = 8u; off > 0u; off >>= 1) {
                 const float ov = __shfl_down_sync(kFull, v, off, 16u);
                 const uint32_t oi = __shfl_down_sync(kFull, idx, off, 16u);
-                if (ov > v) {
+                // Tie-break toward the LOWEST vocab position. A descending
+                // -offset shuffle tree combines lanes in a fixed non-ascending
+                // order (lane 0 folds 8,4,12,2,... before 1), so strict > on
+                // an exact float tie keeps whichever index the tree happened
+                // to reach first, not the smallest column. Compare (value,
+                // index) lexicographically, as WarpArgMax does for the same
+                // reason in the partials reducer.
+                if (ov > v || (ov == v && oi < idx)) {
                     v = ov;
                     idx = oi;
                 }
