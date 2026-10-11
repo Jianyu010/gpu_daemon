@@ -34,6 +34,7 @@ def test_architecture_then_codex_workflow_is_sequential_and_scoped():
     ).group("job")
     job_env = job_env.split("    steps:\n", maxsplit=1)[0]
     assert "GH_TOKEN:" not in job_env
+    assert "steps.codex_review.outputs.classified != 'true'" in source
 
 
 def test_ready_label_posts_a_local_codex_prompt_after_maintainer_and_review_checks():

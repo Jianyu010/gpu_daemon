@@ -146,12 +146,13 @@ def test_severe_review_takes_precedence_over_clean_signal():
     assert result["state"] == "blocked"
 
 
-@pytest.mark.parametrize("reaction_location", ["pr", "manual_request"])
-def test_request_script_accepts_clean_summary_without_review_api_result(tmp_path, reaction_location):
+@pytest.mark.parametrize("reaction_location, expected_state", [("pr", "passed"), ("manual_request", "passed"), ("pr", "blocked")])
+def test_script_gates_real_completion_signals_and_preserves_classified_failures(tmp_path, reaction_location, expected_state):
     summary, reaction = clean_signal()
     fixture = tmp_path / "responses.json"
     fixture.write_text(json.dumps({
-        "repos/test/repo/pulls/1/reviews?per_page=100": [],
+        "repos/test/repo/pulls/1/reviews?per_page=100": [review()] if expected_state == "blocked" else [],
+        "repos/test/repo/pulls/1/reviews/7/comments?per_page=100": [{"body": "![P1 Badge](https://img.shields.io/badge/P1-orange) Finding"}],
         "repos/test/repo/issues/1/comments?per_page=100": [summary, {
             "id": 12, "user": {"login": "maintainer", "type": "User"},
             "body": "@codex review", "created_at": "2026-10-11T00:59:59Z",
@@ -162,6 +163,7 @@ def test_request_script_accepts_clean_summary_without_review_api_result(tmp_path
         f"repos/test/repo/commits/{HEAD[:7]}": HEAD,
     }))
     log = tmp_path / "writes.jsonl"
+    output = tmp_path / "output"
     gh = tmp_path / "gh"
     gh.write_text('''#!/usr/bin/env python3
 import json, os, sys
@@ -184,13 +186,15 @@ else:
            "GH_TOKEN": "fixture", "GITHUB_REPOSITORY": "test/repo",
            "PR_NUMBER": "1", "HEAD_SHA": HEAD, "CODEX_REVIEW_BOT": BOT,
            "GITHUB_RUN_URL": "https://example.com/run/1", "CODEX_REVIEW_TIMEOUT_SECONDS": "5",
+           "GITHUB_OUTPUT": str(output),
            "CODEX_REVIEW_POLL_SECONDS": "0",
            "FIXTURE_RESPONSES": str(fixture), "FIXTURE_WRITES": str(log)}
     script = Path(__file__).resolve().parents[3] / "scripts/ci/request_and_wait_for_codex_review.sh"
     result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=10)
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == (1 if expected_state == "blocked" else 0), result.stderr
+    assert "classified=true" in output.read_text()
     writes = [json.loads(line) for line in log.read_text().splitlines()]
-    assert any("state=success" in write["args"] for write in writes)
+    assert any(f"state={'failure' if expected_state == 'blocked' else 'success'}" in write["args"] for write in writes)
     requests = [write for write in writes if "body=@codex review" in write["args"]]
     assert requests == [], "The Actions bot cannot trigger subscription-backed Codex reviews"
     assert any("automatic Codex review" in " ".join(write["args"]) for write in writes)

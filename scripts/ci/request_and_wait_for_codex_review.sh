@@ -28,6 +28,12 @@ post_comment() {
     -f body="$body" >/dev/null
 }
 
+mark_classified() {
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    printf 'classified=true\n' >>"$GITHUB_OUTPUT"
+  fi
+}
+
 # Subscription-backed Codex rejects requests from github-actions[bot]. Observe
 # integration-triggered reviews and explain the setup/manual fallback instead.
 printf -v request_body '<!-- tapid-codex-review-wait:%s -->\nArchitecture checks passed. Waiting for an automatic Codex review of commit `%s`. Enable automatic review for all PRs and new commits in the connected repository settings. If no review starts (including older/reopened PRs), a maintainer with a connected Codex account must request a review; see `docs/CI.md`. The Actions bot cannot request subscription-backed reviews. This gate stays closed until an exact-head review completes.' "$HEAD_SHA" "$HEAD_SHA"
@@ -84,6 +90,9 @@ while (( SECONDS < deadline )); do
   rc=$?
   set -e
   state=$(jq -r '.state' "$TMP_DIR/result.json")
+  if [[ "$state" != pending ]]; then
+    cat "$TMP_DIR/result.json"
+  fi
   case "$state" in
     passed)
       if [[ -z "$review_id" ]]; then
@@ -98,18 +107,21 @@ while (( SECONDS < deadline )); do
       post_status success "Codex review has no P0/P1 or unclassified findings"
       printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex code review completed for this commit with no P0/P1 findings. Please message @Jianyu010 to request the maintainer GPU smoke run; the maintainer will add the `ready` label.' "$HEAD_SHA"
       post_comment "$body"
+      mark_classified
       exit 0
       ;;
     blocked)
       post_status failure "Codex review found P0/P1 issues"
       printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex found P0/P1 issues in this commit. Please address the inline review findings and push an update; the review gate will run again.' "$HEAD_SHA"
       post_comment "$body"
+      mark_classified
       exit 1
       ;;
     unclassified)
       post_status failure "Codex review contains findings without severity labels"
       printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex posted an inline finding without a recognized P0-P3 severity. This gate is held for maintainer review so unclassified findings are not silently treated as clear.' "$HEAD_SHA"
       post_comment "$body"
+      mark_classified
       exit 1
       ;;
     pending)
