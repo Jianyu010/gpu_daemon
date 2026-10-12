@@ -557,7 +557,9 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     KV_CUDA_CHECK(cudaMemcpy(&d_decode_ctl_->slot[slot], &st,
                              offsetof(tapid::DecodeSlotState, done_gen),
                              cudaMemcpyHostToDevice), error);
-    // Review 1.5: initialize the DEVICE-owned turn ledger (feeds/turn_wm,
+    // Review 1.5: initialize the DEVICE-owned turn ledger (feeds/turn_wm
+    // plus the composing gate — PR#201 finding 3 — the three device-only
+    // words that follow done_gen),
     // the two words past done_gen) with a separate DMA. Safe only because
     // arming happens after the previous release's quiesce handshake
     // completed — no sweep or back edge can be writing those words then.
@@ -570,7 +572,7 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     // runs one ahead: feeds=15/turn_wm=16 after a normal EOS run), and a
     // release racing that step's sweep would see a quiescence that has not
     // happened. The back edge's own per-feed increments stack on top.
-    const uint32_t ledger_init[2] = {1u, 0u};
+    const uint32_t ledger_init[3] = {1u, 0u, 0u};
     KV_CUDA_CHECK(cudaMemcpy(&d_decode_ctl_->slot[slot].feeds, ledger_init,
                              sizeof(ledger_init), cudaMemcpyHostToDevice),
                   error);
@@ -718,8 +720,11 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
     // the DEVICE confirms the slot quiesced: the quiesce sweep (review 1.5:
     // JobIssuer poll loop + back edge, no daemon CTA) bumps
     // slot_quiesced_gen[slot] once the turn ledger (feeds - turn_wm drained)
-    // proves every issued step's terminal publish has landed, i.e. no kernel
-    // can still be reading or writing the slot's pages. KvQuiesceFinish polls
+    // proves every issued step's terminal publish has landed AND no back-edge
+    // composer still holds the slot's composing mark (PR#201 finding 3 — the
+    // mark covers the drain-to-next-feed window the ledger alone cannot), i.e.
+    // no kernel can still be reading or writing the slot's pages and none is
+    // on its way to being admitted. KvQuiesceFinish polls
     // the mailbox, returns the held pages on ack, and on timeout gates the
     // slot against re-arm with pages held (the safe direction — a ghost step
     // can only pollute its own dead generation; a filler-mode ghost step
@@ -927,7 +932,7 @@ bool DeviceAgent::KvDumpAudit(std::string& out)
         // with a DRAINED ledger and a stalled quiesced_gen points at the
         // gen-dedup gate; outstanding > 0 points at a turn that never
         // landed.
-        uint32_t ledger[2] = {0u, 0u};
+        uint32_t ledger[3] = {0u, 0u, 0u};
         KV_CUDA_CHECK(cudaMemcpy(ledger, &d_decode_ctl_->slot[s].feeds,
                                  sizeof(ledger), cudaMemcpyDeviceToHost), err);
         if (!err.empty()) {
@@ -937,12 +942,15 @@ bool DeviceAgent::KvDumpAudit(std::string& out)
         // A set pending gate marks a slot whose last release timed out:
         // pages stay held and re-arm is refused until quiesced_gen moves
         // past the recorded baseline (the audit is where a stuck gate shows).
+        // A non-zero composing count with a drained ledger is a composer
+        // still composing (PR#201 finding 3) — also where a LOST mark (a
+        // path that forgot to drop) shows.
         snprintf(line, sizeof(line),
                  "  slot=%u seq=%llu id_gen=%u held_pages=%zu quiesced_gen=%u "
-                 "feeds=%u turn_wm=%u rgen=%u quiesce_pending=%u\n",
+                 "feeds=%u turn_wm=%u composing=%u rgen=%u quiesce_pending=%u\n",
                  s, (unsigned long long)st.slot_id[s].seq_id,
                  st.slot_id[s].gen, kv_slot_internal_pages_[s].size(),
-                 q_gen[s], ledger[0], ledger[1], r_gen[s],
+                 q_gen[s], ledger[0], ledger[1], ledger[2], r_gen[s],
                  kv_slot_quiesce_awaiting_[s] ? 1u : 0u);
         out += line;
         for (uint32_t l = 0; l < st.max_layers; l++) {

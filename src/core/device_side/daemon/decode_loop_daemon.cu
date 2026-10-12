@@ -50,6 +50,15 @@
 //    construction: feeds++ happens only after the claim succeeds and BEFORE
 //    the B_READY publish that admits the next kernel, so a sweep can only
 //    see a drained ledger while genuinely nothing runs or is admitted.
+//    PR#201 review finding 3 hardened this: a composer can stall in the
+//    back-pressure wait between the credit and the feeds++, which makes the
+//    drained window unbounded — the per-slot composing mark (set before the
+//    credit, cleared on drop or after feeds++) now holds the sweep off for
+//    exactly that window, so a release can complete and the slot re-arm
+//    only once no composer is alive. Without it, a release+re-arm racing a
+//    stalled composer let the old generation publish a stale identity into
+//    the new one (polluted pos/budget/ledger; the phantom feed's turn never
+//    landed, so the new chain hung on release).
 //  * Cancel mid-compose (client releases while a head terminal is being
 //    cleaned): the row is credited but not fed (active==0 / seq==0 gate),
 //    matching the review-1.4 cancel contract.
@@ -99,6 +108,16 @@ namespace tapid {
 // not a decode turn (generic terminals: zero ledger traffic) or every chain
 // retired (EOS / budget / cancel / refusal).
 // ---------------------------------------------------------------------------
+// Compose-drop for one resolved slot (PR#201 review finding 3): the composer
+// is done with it WITHOUT feeding — release the composing mark so the slot's
+// ledger (already credited) is again the whole quiesce story and the sweep
+// can report it. Fed slots release the mark only after feeds++ takes over as
+// the outstanding evidence.
+__device__ __forceinline__ void ComposerDrop(DecodeLoopCtl* ctl, uint32_t s)
+{
+    ctl->slot[s].composing.fetch_sub(1u, cuda::memory_order_acq_rel);
+}
+
 __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
 {
     DecodeLoopCtl* ctl = d_config.decode_ctl;
@@ -217,11 +236,29 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
         }
     }
 
+    // ---- 0. Mark composition outstanding for every resolved slot, BEFORE
+    // the turn credit below (PR#201 review finding 3). The credit is what
+    // drains the ledger, and a drained ledger is exactly the state the
+    // quiesce sweep reports — so the composer's mark must be visible before
+    // that drain: the sweep reads the ledger (acquire) first and the mark
+    // second, and the mark's release-ordering before the credit's acq_rel
+    // RMW guarantees a sweep that sees the drain also sees the mark. While
+    // the mark holds, the sweep reports nothing, the release handshake
+    // cannot complete, and the slot cannot re-arm — a composer (which can
+    // stall arbitrarily long in the back-pressure wait below) can never
+    // publish a stale identity into a reused slot.
+    for (uint32_t s = 0u; s < MAX_DECODE_SLOTS; s++) {
+        if (last_row[s] < 0) continue;   // no row of this slot in the block
+        ctl->slot[s].composing.fetch_add(1u, cuda::memory_order_acq_rel);
+    }
+
     // ---- 1. Credit the turns (ALL resolved slots, even cancelled ones —
     // the work happened, the ledger must settle for quiesce). Done FIRST:
     // between this and the feeds++ below, no kernel for the slot is running
     // (this turn just landed) and none is admitted (the publish comes last),
-    // so a concurrent sweep reporting quiesce in that window is CORRECT.
+    // and the composing mark above keeps the sweep from reporting that
+    // window as quiesced — the composer either counts its feed in feeds or
+    // drops it, and the mark is gone by then.
     for (uint32_t s = 0u; s < MAX_DECODE_SLOTS; s++) {
         if (last_row[s] < 0) continue;   // no row of this slot in the block
         ctl->slot[s].turn_wm.fetch_add(1u, cuda::memory_order_acq_rel);
@@ -240,17 +277,27 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
     for (uint32_t s = 0u; s < MAX_DECODE_SLOTS; s++) {
         if (last_row[s] < 0) continue;
         DecodeSlotState& st = ctl->slot[s];
-        if (st.active.load(cuda::memory_order_acquire) == 0u) continue;
-        if (!KvSlotInUse(s)) continue;   // host released mid-flight: cancel
+        if (st.active.load(cuda::memory_order_acquire) == 0u) {
+            ComposerDrop(ctl, s);
+            continue;
+        }
+        if (!KvSlotInUse(s)) {           // host released mid-flight: cancel
+            ComposerDrop(ctl, s);
+            continue;
+        }
         const uint32_t token =
             (uint32_t)out_base[(uint64_t)last_row[s] * out_pitch + 1u];
         if (token == ctl->eos_id ||
             st.remaining.load(cuda::memory_order_acquire) == 0u) {
             st.done.store(1u, cuda::memory_order_release);
+            ComposerDrop(ctl, s);
             continue;
         }
         const uint64_t seq = KvSlotSeqId(s);
-        if (seq == 0u) continue;         // released between read and compose
+        if (seq == 0u) {                 // released between read and compose
+            ComposerDrop(ctl, s);
+            continue;
+        }
         // Back-pressure (paged KV): this step will write K/V at st.pos; a
         // position past the published cap is dropped by the row binding
         // (KvStateView::token_row: pos >= cap -> nullptr) and that
@@ -258,7 +305,10 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
         // external filler's set_pages to grant the position before admitting
         // the step. Release/cancel breaks the wait — the turn was already
         // credited above, so skipping the feed here matches the cancel
-        // contract (credited, not fed).
+        // contract (credited, not fed). The composing mark holds through the
+        // wait: the release may invalidate the identity but cannot COMPLETE
+        // (the sweep refuses a marked slot), so the slot cannot re-arm and
+        // this composer can never wake up into a reused generation.
         // Built-in-allocator slots never wait: their cap covers the whole
         // budget from alloc.
         const uint32_t need = st.pos + 1u;
@@ -277,11 +327,27 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
                 printf("[gpu%u] decode back edge: slot %u wait aborted by "
                        "release — feed dropped\n",
                        d_config.self_device_id, s);
+                ComposerDrop(ctl, s);
                 continue;   // cancelled mid-wait: drop the feed
             }
             printf("[gpu%u] decode back edge: slot %u back-pressure "
                    "resolved: cap=%u\n",
                    d_config.self_device_id, s, KvSlotPagedCap(s));
+        }
+        // Re-validate identity after the wait (PR#201 review finding 3):
+        // the cap can be granted in the same window the release invalidates
+        // the slot — the wait's cap exit does not test for it, and feeding a
+        // released slot would publish a turn no release can ever pair (the
+        // stale identity resolves to nothing, the ledger never drains, the
+        // slot gates). Re-arm cannot interleave here: the ack it waits for
+        // implies the mark is zero, and this composer still holds it.
+        if (st.active.load(cuda::memory_order_acquire) == 0u ||
+            !KvSlotInUse(s) || KvSlotSeqId(s) != seq) {
+            printf("[gpu%u] decode back edge: slot %u released during "
+                   "back-pressure wait — feed dropped\n",
+                   d_config.self_device_id, s);
+            ComposerDrop(ctl, s);
+            continue;
         }
         b_slot[n_rows] = s;
         b_tok[n_rows]  = token;
@@ -312,6 +378,7 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
         // in-flight chains makes this unreachable in v0 shapes.
         printf("[gpu%u] decode back edge: term_in pool dry — feed LOST, "
                "chain(s) stalled\n", d_config.self_device_id);
+        for (uint32_t r = 0u; r < n_rows; r++) ComposerDrop(ctl, b_slot[r]);
         DecodeQuiesceSweep();
         return false;
     }
@@ -321,6 +388,7 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
         printf("[gpu%u] decode back edge: term_in arena unresolved — "
                "feed LOST\n", d_config.self_device_id);
         SubstrateReleaseToCleaned(blk);
+        for (uint32_t r = 0u; r < n_rows; r++) ComposerDrop(ctl, b_slot[r]);
         DecodeQuiesceSweep();
         return false;
     }
@@ -330,9 +398,15 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
     // B_READY publish — after the publish a kernel may start while the
     // ledger still looks drained, and a sweep would report a busy slot
     // quiesced. (Between the turn credits above and these increments
-    // nothing runs and nothing is admitted, see note 1.)
-    for (uint32_t r = 0u; r < n_rows; r++)
-        ctl->slot[b_slot[r]].feeds.fetch_add(1u, cuda::memory_order_acq_rel);
+    // nothing runs and nothing is admitted, see note 1.) The composing mark
+    // hands over to the ledger here: feeds first, mark second, so there is
+    // no window where a sweep sees both clear while this composer is still
+    // on its way to the publish.
+    for (uint32_t r = 0u; r < n_rows; r++) {
+        DecodeSlotState& st = ctl->slot[b_slot[r]];
+        st.feeds.fetch_add(1u, cuda::memory_order_acq_rel);
+        st.composing.fetch_sub(1u, cuda::memory_order_acq_rel);
+    }
 
     // ---- 5. Stamp the block exactly as the host feeder does (io_interface)
     // and the retired DecodeFeedBatch did: one F32 token id at col 0 of each
@@ -404,7 +478,11 @@ __device__ bool DecodeBackEdge(DataBlock* cleaning_output)
 // Quiesce-handshake publish (review 1.4 Part 2, re-homed review 1.5). Called
 // every JobIssuer poll iteration (thread 0) and at the end of every back
 // edge. An in_use==0 slot whose turn ledger has drained is confirmed
-// quiesced — no kernel can still be touching its pages. Edge-triggered per
+// quiesced — no kernel can still be touching its pages — UNLESS a back-edge
+// composer still holds the slot's composing mark (PR#201 finding 3): the
+// ledger drains at the same seam the composer starts composing the next
+// feed, so the mark, not the ledger alone, is the authoritative "nothing is
+// on its way to being admitted". Edge-triggered per
 // identity generation via DecodeLoopCtl::reported_gen (device-private dedup:
 // the sweep runs stateless from TWO call sites, so the dedup state lives in
 // the ctl struct the retired daemon used to keep in CTA-local variables).
@@ -421,6 +499,18 @@ __device__ void DecodeQuiesceSweep()
             (int64_t)ctl->slot[s].feeds.load(cuda::memory_order_acquire) -
             (int64_t)ctl->slot[s].turn_wm.load(cuda::memory_order_acquire);
         if (outstanding > 0) continue;   // a step is admitted or in flight
+        // PR#201 review finding 3: a composer holds this slot's composing
+        // mark — the ledger LOOKS drained (this seam's turn credit did that)
+        // but a next feed is being composed, possibly stalled arbitrarily
+        // long in the back-pressure wait. Report nothing until the mark
+        // drops; otherwise the release handshake completes and the slot
+        // re-arms under a live composer. The load is AFTER the ledger read
+        // on purpose: the mark's release-RMW precedes the credit that
+        // drained the ledger, so a sweep that observes the drain necessarily
+        // observes the mark — reading them the other way round would open
+        // the window again.
+        if (ctl->slot[s].composing.load(cuda::memory_order_acquire) != 0u)
+            continue;
         // L2 read: slot_id gen is host-DMA-updated (see the KvL2Read*
         // note in kv_cache_mgr.cuh).
         const uint32_t igen =

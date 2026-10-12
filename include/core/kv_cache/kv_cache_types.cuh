@@ -145,7 +145,7 @@ struct KvCacheState {
 // completed — the counters are stable then (review 1.5).
 //   host-owned  : active, remaining (set), done (clear), pos (arm-time init)
 //   device-owned: done_gen, pos (after arm), fed_steps, remaining (decrement),
-//                 feeds, turn_wm (back-edge ledger)
+//                 feeds, turn_wm (back-edge ledger), composing (composer gate)
 // ---------------------------------------------------------------------------
 
 // Review 1.6-b: request_id namespace of back-edge-fed batch decode blocks.
@@ -174,6 +174,18 @@ struct DecodeSlotState {
     // idle slot only when the difference has drained to <= 0.
     cuda::atomic<uint32_t, cuda::thread_scope_device> feeds;
     cuda::atomic<uint32_t, cuda::thread_scope_device> turn_wm;
+    // PR#201 review finding 3 (generation-safe composition gate, DEVICE-only,
+    // after the ledger pair so the arm DMA and the 8-byte ledger DMA keep
+    // their original coverage — the ledger DMA extends to reset this too).
+    // Number of back-edge composers currently composing a next feed for this
+    // slot: set BEFORE the turn credit (the point where the ledger drains)
+    // and cleared when the composer either drops the feed or has counted it
+    // in feeds. The quiesce sweep treats a non-zero count as outstanding, so
+    // a release can complete — and the slot re-arm — only once no composer is
+    // alive; a composer can never publish a stale identity into a reused
+    // slot. Reset at arm time together with the ledger: the ack that arm
+    // waits for already implies the count is zero.
+    cuda::atomic<uint32_t, cuda::thread_scope_device> composing;
 };
 
 struct DecodeLoopCtl {
