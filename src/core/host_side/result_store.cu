@@ -103,6 +103,50 @@ bool ResultStore::TakeLocked(uint64_t request_id, const Policy& policy, Entry& o
     return true;
 }
 
+// PR#201 review finding 6: the store outlives generations — only the
+// identity table moves on when a slot is re-armed. Drop every queued entry
+// of `key` whose sidecar names a sequence other than `current_seq` so the
+// new generation's first drain cannot hand back the dead one's tokens. The
+// dead request and its captured policy go together when the queue empties
+// (same rule TakeLocked applies on a natural drain). Waiting fetchers of the
+// retired entries need no wake-up: retire only removes collectable work, so
+// their predicates stay false and they keep waiting out their own timeout.
+void ResultStore::RetireGeneration(uint64_t key, uint64_t current_seq)
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    auto it = store_.find(key);
+    if (it == store_.end()) return;
+    std::deque<Entry>& q = it->second;
+    std::deque<Entry> kept;
+    size_t retired = 0u;
+    while (!q.empty()) {
+        Entry e = std::move(q.front());
+        q.pop_front();
+        // Only a sidecar identifies a generation; unstamped entries carry
+        // nothing to retire on.
+        if (!e.token_ids.empty() && e.token_ids[0].seq_id != 0u &&
+            e.token_ids[0].seq_id != current_seq) {
+            retired++;
+            continue;
+        }
+        kept.push_back(std::move(e));
+    }
+    if (retired != 0u) {
+        std::fprintf(stderr,
+                     "[Host] ResultStore: retired %zu queued result group(s) "
+                     "of a dead generation under key %llu (slot re-armed as "
+                     "seq %llu)\n",
+                     retired, (unsigned long long)key,
+                     (unsigned long long)current_seq);
+    }
+    if (kept.empty()) {
+        store_.erase(it);
+        request_policy_.erase(key);
+    } else {
+        it->second.swap(kept);
+    }
+}
+
 TensorResult ResultStore::Fetch(uint64_t request_id,
                                 std::chrono::milliseconds timeout)
 {

@@ -461,8 +461,28 @@ bool DeviceAgent::MoveDataToHost(void* src, DType dtype, uint64_t request_id,
                 }
             }
         } else {
-            result_store_->Put(request_id, std::move(result), rows, cols,
-                               std::move(token_ids), (uint32_t)logical_id_);
+            // PR#201 review finding 6: the direct path stores under a
+            // REUSABLE key — a decode slot id the client fetches by. A dead
+            // generation's late output (its sequence canceled or released
+            // between the block's device publish and this host copy) must
+            // not land in the queue: the slot's next generation would drain
+            // it as its own. Keep the block only when its sidecar identity
+            // still binds to the key — the slot's current arming, or the
+            // pass-through stamping of an unarmed slot.
+            const uint64_t row_seq =
+                token_ids.empty() ? 0u : token_ids[0].seq_id;
+            if (ResultBindsToKey(request_id, row_seq)) {
+                result_store_->Put(request_id, std::move(result), rows, cols,
+                                   std::move(token_ids), (uint32_t)logical_id_);
+            } else {
+                std::fprintf(stderr,
+                             "[gpu%d] dropped stale-generation result for "
+                             "request %llu (sidecar seq %llu no longer binds; "
+                             "slot now armed as %llu)\n",
+                             gpu_, (unsigned long long)request_id,
+                             (unsigned long long)row_seq,
+                             (unsigned long long)kv_slot_seq_[request_id]);
+            }
         }
     }
     return true;

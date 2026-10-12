@@ -83,6 +83,17 @@ public:
                            uint32_t& rows,
                            uint32_t& cols);
 
+    // PR#201 review finding 6: retire queued results of a DEAD generation
+    // before its slot key is reused. Decode entries queue under a slot key
+    // that every new generation of the slot fetches by; a canceled
+    // sequence's uncollected entries would otherwise be handed to the NEXT
+    // sequence that drains the same key. An entry is retired when its token
+    // sidecar names a sequence other than `current_seq` — the identity the
+    // slot is being re-armed with. Sidecar-less entries (golden shapes that
+    // never armed the identity table) carry no generation to retire on and
+    // are kept.
+    void RetireGeneration(uint64_t key, uint64_t current_seq);
+
 private:
     // Issue #187 F3: the replica-collection policy for one request (copies to
     // wait for, whose copy to return, whether to bitwise-compare replicas).

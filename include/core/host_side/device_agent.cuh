@@ -231,6 +231,12 @@ public:
     // identity has no live binding (released mid-flight, or not a decode
     // sequence at all).
     int SlotForSeqId(uint64_t seq_id) const;
+    // PR#201 review finding 6: whether a direct-path result (stored under the
+    // caller's request_id — a REUSABLE decode slot key) still binds to that
+    // key: its sidecar names the slot's current arming, or it is the
+    // pass-through stamping of an unarmed slot. A dead generation's late
+    // output binds to nothing and must not enter the queue.
+    bool ResultBindsToKey(uint64_t key, uint64_t row_seq) const;
     tapid::KvCacheState*  GetDeviceKvCache()   const { return d_kv_cache_; }
     tapid::DecodeLoopCtl* GetDeviceDecodeCtl() const { return d_decode_ctl_; }
     // Dedicated non-blocking stream used by DenseWeight upload (CODEX-P1-001/P1-002).

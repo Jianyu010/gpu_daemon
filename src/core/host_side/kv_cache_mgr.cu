@@ -826,6 +826,27 @@ int DeviceAgent::SlotForSeqId(uint64_t seq_id) const
     return -1;
 }
 
+// PR#201 review finding 6: direct-path results are stored under the caller's
+// request_id, which for decode is the SLOT id — a key every new generation
+// of that slot fetches by. The block's sidecar identity binds to the key iff
+// it names the slot's CURRENT arming, or it is the pass-through stamping of
+// an unarmed slot (a non-decode request under a small key carries the key
+// itself as its sequence identity; ResolveSeqId passed it through). Anything
+// else — a canceled or released generation's late output — binds to nothing
+// and must not enter the queue the next generation will drain. Uncheckable
+// shapes keep the old behavior: no identity table (kv not configured), a key
+// outside the slot range, or an unstamped block (no sidecar arena).
+bool DeviceAgent::ResultBindsToKey(uint64_t key, uint64_t row_seq) const
+{
+    if (h_kv_cache_staging_ == nullptr ||
+        h_kv_cache_staging_->configured == 0u ||
+        key >= (uint64_t)tapid::MAX_DECODE_SLOTS || row_seq == 0u) {
+        return true;
+    }
+    const uint64_t live = kv_slot_seq_[key];
+    return row_seq == live || (row_seq == key && live == 0u);
+}
+
 bool DeviceAgent::KvDumpAudit(std::string& out)
 {
     if (d_kv_cache_ == nullptr || h_kv_cache_staging_ == nullptr) {

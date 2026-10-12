@@ -526,6 +526,13 @@ bool HostScheduler::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     // here and handed to every device (review 1.4: a TP group must bind the
     // same identity everywhere).
     const uint64_t seq = kv_next_seq_id_++;
+    // PR#201 review finding 6: the slot key is about to be reused — retire
+    // any results the dead generation left queued under it. A canceled
+    // sequence's uncollected decode entries would otherwise be handed to the
+    // NEXT sequence that fetches the same key (the store outlives
+    // generations; only the identity table moves on). Done once here, not
+    // per agent: the store is shared across the TP group.
+    result_store_.RetireGeneration(slot, seq);
     bool ok = true;
     std::string first_error;
     for (uint32_t i = 0; i < active_device_count_; i++) {
