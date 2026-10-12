@@ -1,3 +1,5 @@
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -7,6 +9,53 @@ from scripts.ci.gpu_ready_gate import validate_gpu_result, validate_ready_gate
 
 
 HEAD = "c" * 40
+
+
+def run_gate_cli(tmp_path, payload, *extra_args):
+    statuses_path = tmp_path / "statuses.json"
+    statuses_path.write_text(json.dumps(payload), encoding="utf-8")
+    return subprocess.run(
+        [sys.executable, str(Path(__file__).resolve().parents[3] / "scripts/ci/gpu_ready_gate.py"),
+         "--permission", "admin", "--head-sha", HEAD, "--statuses", str(statuses_path),
+         *extra_args],
+        capture_output=True, text=True, check=False,
+    )
+
+
+def test_ready_cli_accepts_github_combined_status_without_per_status_sha(tmp_path):
+    payload = {"sha": HEAD, "state": "pending", "statuses": [
+        {"context": "TAPID Architecture + Codex", "state": "success", "id": 2},
+        {"context": "TAPID GPU smoke", "state": "pending", "id": 3},
+    ]}
+    result = run_gate_cli(tmp_path, payload, "--label", "ready")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["ready"] is True
+
+
+def test_gpu_result_cli_accepts_github_combined_status_without_per_status_sha(tmp_path):
+    payload = {"sha": HEAD, "statuses": [
+        {"context": "TAPID GPU smoke", "state": "pending", "id": 3},
+    ]}
+    result = run_gate_cli(tmp_path, payload, "--label-ready", "--command", f"TAPID_GPU_RESULT pass {HEAD}")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(result.stdout)["state"] == "success"
+
+
+def test_combined_status_cli_rejects_stale_or_missing_commit_sha(tmp_path):
+    for sha in ("d" * 40, None):
+        result = run_gate_cli(tmp_path, {"sha": sha, "statuses": [
+            {"context": "TAPID Architecture + Codex", "state": "success"},
+        ]}, "--label", "ready")
+        assert result.returncode != 0
+        assert json.loads(result.stdout)["ready"] is False
+
+
+def test_ready_cli_rejects_failed_review_even_if_combined_state_is_success(tmp_path):
+    result = run_gate_cli(tmp_path, {"sha": HEAD, "state": "success", "statuses": [
+        {"context": "TAPID Architecture + Codex", "state": "failure"},
+    ]}, "--label", "ready")
+    assert result.returncode != 0
+    assert json.loads(result.stdout)["ready"] is False
 
 
 def test_ready_gate_requires_maintainer_and_success_for_exact_head():

@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
   issues: write
-  pull-requests: read
+  pull-requests: write
   statuses: write
 
 concurrency:
@@ -39,7 +39,7 @@ jobs:
         id: gate
         run: |
           permission=$(gh api "repos/$REPOSITORY/collaborators/$ACTOR/permission" --jq '.permission' 2>/dev/null || echo none)
-          gh api "repos/$REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" > statuses.json
+          gh api "repos/$REPOSITORY/commits/$HEAD_SHA/status?per_page=100" > statuses.json
           set +e
           result=$(python3 scripts/ci/gpu_ready_gate.py \
             --label "$LABEL_NAME" \
@@ -61,7 +61,7 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
         run: |
           printf -v prompt 'Review and GPU-smoke-test PR #%s in %s at exact head commit %s.\n\nUse the hp-laptop skill to access gpu_node. This is test-only: do not edit files, commit, push, merge, or post to GitHub.\n\n1. Inspect the PR and confirm its current head is still %s. Use an isolated checkout/worktree for that exact commit; do not test a stale local branch.\n2. Check gpu_node availability and run every CUDA command through the `gpu run` reservation wrapper. Do not launch CUDA tests outside a reservation. Use four GPUs, ARCH=sm_89, and a 120-minute timeout.\n3. From the exact PR checkout, run and preserve complete output and exit status:\n   `gpu run --gpus 4 --wait 60m --timeout 120m --note "TAPID PR #%s smoke" -- bash -lc '\''set -euo pipefail; make -j16 ARCH=sm_89 phase3-e2e phase4-e2e ipc-e2e; build/phase3_e2e_runner 0 1 2 3 --all; build/phase4_e2e_runner 0 1 2 3 --all; build/ipc_e2e_runner 0 1 2 3 --all'\''`\n4. Verify the tested checkout SHA is still %s. Report the exact command, GPU model, test outcomes, and any failure or environment limitation. Do not claim a pass if a command was skipped or its result is unknown.\n5. Based on the evidence, finish by showing me exactly one result comment to post: `TAPID_GPU_RESULT pass %s` if every test passed; `TAPID_GPU_RESULT fail %s` for a test failure; or `TAPID_GPU_RESULT error %s` if the run was blocked by infrastructure. Do not post the result yourself.' \
-            "$PR_NUMBER" "$REPOSITORY" "$HEAD_SHA" "$HEAD_SHA" "$PR_NUMBER" "$HEAD_SHA" "$HEAD_SHA" "$HEAD_SHA"
+            "$PR_NUMBER" "$REPOSITORY" "$HEAD_SHA" "$HEAD_SHA" "$PR_NUMBER" "$HEAD_SHA" "$HEAD_SHA" "$HEAD_SHA" "$HEAD_SHA"
           gh api --method POST "repos/$REPOSITORY/statuses/$HEAD_SHA" \
             -f state=pending \
             -f context="$GPU_CONTEXT" \

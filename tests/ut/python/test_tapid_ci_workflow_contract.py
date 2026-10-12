@@ -1,9 +1,38 @@
 from pathlib import Path
+import os
 import re
+import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = ROOT / ".github" / "workflows"
+
+
+def test_gpu_workflows_fetch_sha_scoped_combined_status_and_can_comment_on_prs():
+    for name in ("tapid-gpu-smoke.yml", "tapid-gpu-result.yml"):
+        source = (WORKFLOWS / name).read_text(encoding="utf-8")
+        assert '/status?per_page=100" > statuses.json' in source
+        assert '/statuses?per_page=100" > statuses.json' not in source
+        assert "pull-requests: write" in source
+
+
+def test_gpu_result_uses_issue_labels_endpoint():
+    source = (WORKFLOWS / "tapid-gpu-result.yml").read_text(encoding="utf-8")
+    assert 'issues/$PR_NUMBER/labels?per_page=100' in source
+    assert 'pulls/$PR_NUMBER/labels' not in source
+
+
+def test_smoke_prompt_includes_exact_sha_for_every_result_command():
+    source = (WORKFLOWS / "tapid-gpu-smoke.yml").read_text(encoding="utf-8")
+    prompt_command = source.split("          printf -v prompt", 1)[1].split("          gh api", 1)[0]
+    sha = "c" * 40
+    result = subprocess.run(
+        ["bash", "-eu", "-c", "printf -v prompt" + prompt_command + '\n printf "%s" "$prompt"'],
+        env={**os.environ, "PR_NUMBER": "199", "REPOSITORY": "Jianyu010/gpu_daemon", "HEAD_SHA": sha},
+        capture_output=True, text=True, check=True,
+    )
+    for outcome in ("pass", "fail", "error"):
+        assert f"TAPID_GPU_RESULT {outcome} {sha}" in result.stdout
 
 
 def test_trusted_helpers_use_the_running_workflow_revision():
