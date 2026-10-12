@@ -119,6 +119,7 @@ def test_weight_role_contract_pins_all_model_owned_wire_values():
         "GdnOut": 19,
         "AttnQNorm": 20,
         "AttnKNorm": 21,
+        "LmHead": 22,
     }
 
     from tapid.bench import abi as bench_abi

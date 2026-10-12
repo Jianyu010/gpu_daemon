@@ -239,7 +239,9 @@ def run(args) -> list[dict]:
     if not index_path.is_file():
         raise FileNotFoundError(f"checkpoint index is missing: {index_path}")
     index = json.loads(index_path.read_text(encoding="utf-8"))
-    shards = tapid_runner.required_shards(index["weight_map"])
+    shards = tapid_runner.required_shards(
+        index["weight_map"], include_lm_head=args.output_head
+    )
 
     reference_manifest = tapid_runner._load_manifest(args.reference_dir / "manifest.json")
     prompts = common.load_prompts(args.prompts)
@@ -273,10 +275,11 @@ def run(args) -> list[dict]:
     token_ids = exact_token_ids(reference["input_ids"], tokens)
     embedding = reference["embedding"].contiguous()
     want = reference["lm_head_input"].contiguous()
+    terminal_cols = 2 if args.output_head else common.HIDDEN
 
     load_started = time.monotonic()
     raw = tapid_runner._load_raw(checkpoint, shards)
-    weights = tapid_runner.build_dense_weights(raw, abi)
+    weights = tapid_runner.build_dense_weights(raw, abi, output_head=args.output_head)
     del raw
     weight_prepare_seconds = time.monotonic() - load_started
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -290,7 +293,9 @@ def run(args) -> list[dict]:
         session.launch()
         time.sleep(0.3)
         session.set_program(
-            common.production_pipeline(abi, include_final_norm=True).payload(),
+            common.production_pipeline(
+                abi, include_final_norm=True, output_head=args.output_head
+            ).payload(),
             timeout_ms=args.timeout_ms,
         )
 
@@ -298,7 +303,9 @@ def run(args) -> list[dict]:
             request_id = 0x1220_0000 + warmup
             started = time.monotonic()
             session.submit(request_id, embedding, tokens, common.HIDDEN, dtype=DTYPE_F32)
-            session.fetch(request_id, tokens * common.HIDDEN, timeout_ms=args.timeout_ms)
+            session.fetch(
+                request_id, tokens * terminal_cols, timeout_ms=args.timeout_ms
+            )
             print(f"warmup {warmup}: {time.monotonic() - started:.6f}s")
 
         for repeat in range(args.repeats):
@@ -312,26 +319,50 @@ def run(args) -> list[dict]:
                     request_id, embedding, tokens, common.HIDDEN, dtype=DTYPE_F32
                 )
                 values, rows, cols = session.fetch(
-                    request_id, tokens * common.HIDDEN, timeout_ms=args.timeout_ms,
+                    request_id, tokens * terminal_cols, timeout_ms=args.timeout_ms,
                 )
                 wall_seconds = time.monotonic() - started
-                if (rows, cols) != (tokens, common.HIDDEN):
+                if (rows, cols) != (tokens, terminal_cols):
                     raise RuntimeError(
                         f"repeat {repeat}/{mode} returned {rows}x{cols}, expected "
-                        f"{tokens}x{common.HIDDEN}"
+                        f"{tokens}x{terminal_cols}"
                     )
                 output = torch.tensor(values, dtype=torch.float32).reshape(
-                    tokens, common.HIDDEN
+                    tokens, terminal_cols
                 )
                 if not bool(torch.isfinite(output).all()):
                     raise ValueError(
                         f"repeat {repeat}/{mode} output contains non-finite values"
                     )
-                metrics = common.matrix_metrics(output, want)
-                correctness_ok = metrics_are_finite(metrics)
-                diagnostic_trigger = compare.diagnostic_trigger(metrics)
-                identity = rel_rms_identity_check(metrics["rel_rms"], tokens)
-                identity_action = rel_rms_policy(identity, args.expect_rel_rms)
+                if args.output_head:
+                    # Head mode: the reference artifact carries the fp32 HF
+                    # argmax — token ids must match exactly, and the per-row
+                    # max logit feeds the usual matrix metrics.
+                    if "argmax_ids" not in reference or "max_logit" not in reference:
+                        raise ValueError(
+                            "reference artifact lacks argmax_ids/max_logit; "
+                            "re-run tests/st/real_weights/qwen36_prefill_reference.py "
+                            "to capture the output-head references"
+                        )
+                    argmax_ids = output[:, 1].round().to(torch.int64)
+                    want_ids = reference["argmax_ids"].reshape(-1)
+                    argmax_match = bool(torch.equal(argmax_ids, want_ids))
+                    metrics = common.matrix_metrics(
+                        output[:, :1].contiguous(), reference["max_logit"]
+                    )
+                    correctness_ok = argmax_match and metrics_are_finite(metrics)
+                    diagnostic_trigger = compare.diagnostic_trigger(metrics)
+                    identity = {
+                        "has_expectation": False, "expected": None,
+                        "relative_delta": None, "ok": None,
+                    }
+                    identity_action = "off"
+                else:
+                    metrics = common.matrix_metrics(output, want)
+                    correctness_ok = metrics_are_finite(metrics)
+                    diagnostic_trigger = compare.diagnostic_trigger(metrics)
+                    identity = rel_rms_identity_check(metrics["rel_rms"], tokens)
+                    identity_action = rel_rms_policy(identity, args.expect_rel_rms)
                 trace = session.read_trace(0)
                 if abi.core_profile_size:
                     snapshot = session.read_core_profile(0)
@@ -368,9 +399,19 @@ def run(args) -> list[dict]:
                     "weight_prepare_seconds": weight_prepare_seconds,
                     "weight_bind_seconds": bind_seconds,
                 },
-                "correctness": _correctness_report(
-                    metrics, correctness_ok, diagnostic_trigger,
-                    args.expect_rel_rms, identity,
+                "correctness": (
+                    {
+                        "ok": correctness_ok,
+                        "mode": "head_argmax",
+                        "argmax_match": argmax_match,
+                        "argmax_last_token": int(argmax_ids[-1]),
+                        **metrics,
+                    }
+                    if args.output_head
+                    else _correctness_report(
+                        metrics, correctness_ok, diagnostic_trigger,
+                        args.expect_rel_rms, identity,
+                    )
                 ),
                 "pipeline_trace": _trace_dict(trace),
                 "critical_path": correlate_critical_path(trace, token_count=tokens),
@@ -385,6 +426,15 @@ def run(args) -> list[dict]:
                 if abi.core_profile_size:
                     print(format_profile_summary(report))
                 if not correctness_ok:
+                    if args.output_head:
+                        mismatched = int((argmax_ids != want_ids).sum())
+                        raise ValueError(
+                            f"repeat {repeat}/{mode} head output wrong: "
+                            f"{mismatched}/{tokens} argmax token ids differ from "
+                            f"the reference (last token measured "
+                            f"{int(argmax_ids[-1])}, expected "
+                            f"{int(want_ids[-1])})"
+                        )
                     raise ValueError(
                         f"repeat {repeat}/{mode} produced non-finite comparison metrics"
                     )
@@ -422,6 +472,12 @@ def parse_args(argv=None):
     parser.add_argument("--sampled-max-tokens", type=int, default=4)
     parser.add_argument(
         "--expect-rel-rms", choices=("strict", "warn", "off"), default="warn"
+    )
+    parser.add_argument(
+        "--output-head", action="store_true",
+        help="end the pipeline on the head SOP (norm+lm_head+argmax); the "
+             "terminal becomes [tokens, 2] and no logits reference comparison "
+             "runs",
     )
     parser.add_argument("--gpu", type=int, default=0)
     parser.add_argument("--lib", type=Path)

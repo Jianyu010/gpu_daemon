@@ -24,8 +24,9 @@ from models.model_assembly.qwen3_6_27b_dense import prefill as common  # noqa: E
 MANIFEST_SCHEMA = "tapid.qwen36.prefill.tapid_manifest.v1"
 
 
-def required_shards(weight_map: Mapping[str, str]) -> dict[str, str]:
-    names = common.required_tensor_names()
+def required_shards(weight_map: Mapping[str, str], *,
+                    include_lm_head: bool = False) -> dict[str, str]:
+    names = common.required_tensor_names(include_lm_head=include_lm_head)
     missing = [name for name in names if name not in weight_map]
     if missing:
         preview = ", ".join(missing[:8])
@@ -227,8 +228,12 @@ def _fa_weights(raw, names, layer: int, _abi, *, tp_degree=1, tp_rank=0):
     return out
 
 
-def build_dense_weights(raw, abi, *, tp_degree=1, tp_rank=0):
-    from models.model_assembly.qwen3_6_27b_dense.qwen27b import QWEN27B_ROLE_GDN_NORM_SCALE
+def build_dense_weights(raw, abi, *, tp_degree=1, tp_rank=0,
+                        output_head: bool = False):
+    from models.model_assembly.qwen3_6_27b_dense.qwen27b import (
+        QWEN27B_ROLE_GDN_NORM_SCALE,
+        QWEN27B_ROLE_LM_HEAD,
+    )
     from tapid.bench.session import DenseWeight
 
     weights = []
@@ -252,11 +257,23 @@ def build_dense_weights(raw, abi, *, tp_degree=1, tp_rank=0):
             _checked(raw, common.FINAL_NORM_NAME, (common.HIDDEN,))
         ),
     ))
+    if output_head:
+        # The head SOP is stamped layer 63, so the model-global lm_head binds
+        # into layer 63's slot for its role (same convention as the final-norm
+        # scale borrow above).
+        weights.append(DenseWeight(
+            63,
+            QWEN27B_ROLE_LM_HEAD,
+            common.linear_kmajor(
+                _checked(raw, common.LM_HEAD_NAME, (common.VOCAB, common.HIDDEN))
+            ),
+        ))
+    expected = 754 if output_head else 753
     keys = [(weight.layer_idx, weight.role) for weight in weights]
-    if len(weights) != 753 or len(set(keys)) != 753:
+    if len(weights) != expected or len(set(keys)) != expected:
         raise ValueError(
-            f"DenseWeight bundle must contain 753 unique layer/role keys, "
-            f"got {len(weights)} entries and {len(set(keys))} unique keys"
+            f"DenseWeight bundle must contain {expected} unique layer/role "
+            f"keys, got {len(weights)} entries and {len(set(keys))} unique keys"
         )
     return weights
 

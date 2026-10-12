@@ -53,6 +53,9 @@ def test_scripts_ignore_an_installed_models_shadow(tmp_path, script):
 
 PROMPTS_PATH = REPO_ROOT / "tests/st/real_weights/prompts.json"
 FINAL_NORM_SOURCE = REPO_ROOT / "models/sop/qwen3_6_27b_dense/final_norm_sop.cu"
+HEAD_SOP_SOURCE = REPO_ROOT / "models/sop/qwen3_6_27b_dense/head_sop.cu"
+LM_HEAD_SOURCE = REPO_ROOT / "models/workerop/qwen3_6_27b_dense/lm_head.cu"
+ARGMAX_SOURCE = REPO_ROOT / "models/workerop/qwen3_6_27b_dense/argmax_reduce.cu"
 FULL_ATTN_SOURCE = REPO_ROOT / "models/workerop/qwen3_6_27b_dense/full_attn_prefill.cu"
 
 
@@ -91,6 +94,7 @@ class _FakeAbi:
             "qwen27b_fa",
             "qwen27b_mlp",
             "qwen27b_final_norm",
+            "qwen27b_head",
             "qwen27b_route_to_dev1",
         )
         return [("Sop", 35 + index, name) for index, name in enumerate(names)]
@@ -407,6 +411,15 @@ def test_prefix_pipeline_marks_all_compute_nodes_as_tp_partial():
     common = _common()
     pipeline = common.production_prefix_pipeline(_FakeAbi(), steps=8)
     assert [step[2] for step in pipeline._sections[-1][1]] == [0x08] * 8
+def test_output_head_pipeline_swaps_tail_node_to_the_head_sop():
+    common = _common()
+    pipeline = common.production_pipeline(
+        _FakeAbi(), include_final_norm=True, output_head=True
+    )
+    assert pipeline._n_steps == 129
+    assert len(pipeline._sections) == 3
+    assert pipeline.names[-1] == "qwen27b_head"
+    assert pipeline.names[-2] == "qwen27b_mlp"
 
 
 def test_two_card_pp_pipeline_splits_32_plus_32_with_route_boundary():
@@ -472,6 +485,40 @@ def test_artifact_round_trip_rejects_shape_mismatch(tmp_path):
         common.load_reference_artifact(path, expected_tokens=3)
 
 
+def test_reference_artifact_round_trips_output_head_references(tmp_path):
+    torch = pytest.importorskip("torch")
+    common = _common()
+    path = tmp_path / "prompt-00.safetensors"
+    base = {
+        "input_ids": torch.tensor([[1, 2]], dtype=torch.int64),
+        "embedding": torch.zeros((2, common.HIDDEN), dtype=torch.float32),
+        "decoder_output": torch.ones((2, common.HIDDEN), dtype=torch.float32),
+        "lm_head_input": torch.full((2, common.HIDDEN), 2.0, dtype=torch.float32),
+    }
+    tensors = {
+        **base,
+        "argmax_ids": torch.tensor([5, 3], dtype=torch.int64),
+        "max_logit": torch.tensor([[0.5], [-1.25]], dtype=torch.float32),
+    }
+    common.save_tensor_artifact(path, tensors)
+    loaded = common.load_reference_artifact(path, expected_tokens=2)
+    assert torch.equal(loaded["argmax_ids"], tensors["argmax_ids"])
+    assert torch.equal(loaded["max_logit"], tensors["max_logit"])
+    bad = {**base, "max_logit": torch.ones((3, 1), dtype=torch.float32)}
+    bad_path = tmp_path / "prompt-01.safetensors"
+    common.save_tensor_artifact(bad_path, bad)
+    with pytest.raises(ValueError, match="max_logit"):
+        common.load_reference_artifact(bad_path, expected_tokens=2)
+
+
+def test_core_profile_head_mode_compares_reference_argmax():
+    source = (REPO_ROOT / "scripts/benchmark/prefill_core_profile.py").read_text(
+        encoding="utf-8"
+    )
+    assert 'reference["argmax_ids"]' in source
+    assert "argmax_match" in source
+
+
 def test_metrics_report_relative_rms_cosine_and_worst_coordinate():
     torch = pytest.importorskip("torch")
     common = _common()
@@ -490,6 +537,40 @@ def test_final_norm_source_uses_f32_rmsnorm_and_alias_role():
     assert "DType::F32" in source
     assert "qwen27b::role::GdnNormScale" in source
     assert "REGISTER_SOP(qwen27b_final_norm" in source
+
+
+def test_head_sop_stages_the_norm_lm_head_and_argmax():
+    source = HEAD_SOP_SOURCE.read_text(encoding="utf-8")
+    assert "REGISTER_SOP(qwen27b_head" in source
+    assert "qwen27b::node::Head" in source
+    assert "qwen27b::op::RmsNorm" in source
+    assert "qwen27b::op::LmHead" in source
+    assert "qwen27b::op::Argmax" in source
+    assert "qwen27b::role::LmHead" in source
+    assert "qwen27b::kLmHeadPartialCols" in source
+    assert "(BlockClass)" not in source
+
+
+def test_lm_head_body_splits_sub_blocks_and_fuses_local_argmax():
+    source = LM_HEAD_SOURCE.read_text(encoding="utf-8")
+    assert "qwen27b::op::LmHead" in source
+    assert "qwen27b::desc::LmHead" in source
+    assert "qwen27b::kLmHeadSubBlocks" in source
+    assert "qwen27b::kLmHeadSubBlock" in source
+    assert "ThinGemmEligible" in source
+    assert "atomicMax" in source
+
+
+def test_argmax_reduce_body_reads_sub_block_partials():
+    source = ARGMAX_SOURCE.read_text(encoding="utf-8")
+    assert "qwen27b::op::Argmax" in source
+    assert "qwen27b::desc::Argmax" in source
+    assert "qwen27b::kLmHeadPartialCols" in source
+    # Cross-lane combines must tie-break toward the lowest vocab position:
+    # a descending-offset shuffle tree folds lanes in a non-ascending order,
+    # so a plain strict > hands an exact float tie to whichever index the
+    # tree reaches first, not torch.argmax's first occurrence.
+    assert "ov > v || (ov == v && oi < idx)" in source
 
 
 def test_full_attention_uses_transformers_sigmoid_output_gate():
@@ -515,6 +596,11 @@ def test_required_tensor_names_cover_all_layers_and_final_norm():
     assert len(names) == 849
     assert len(set(names)) == 849
     assert names[-1] == common.FINAL_NORM_NAME
+    assert common.LM_HEAD_NAME not in names
+    head_names = common.required_tensor_names(include_lm_head=True)
+    assert len(head_names) == 850
+    assert head_names[-1] == common.LM_HEAD_NAME
+    assert head_names[:-1] == names
     assert "model.language_model.layers.62.linear_attn.in_proj_qkv.weight" in names
     assert "model.language_model.layers.63.self_attn.q_proj.weight" in names
 

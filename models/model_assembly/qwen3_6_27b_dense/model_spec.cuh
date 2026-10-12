@@ -55,6 +55,7 @@ inline constexpr WeightRole GdnGateNorm = static_cast<WeightRole>(18);
 inline constexpr WeightRole GdnOut = static_cast<WeightRole>(19);
 inline constexpr WeightRole AttnQNorm = static_cast<WeightRole>(20);
 inline constexpr WeightRole AttnKNorm = static_cast<WeightRole>(21);
+inline constexpr WeightRole LmHead = static_cast<WeightRole>(22);
 
 static_assert(static_cast<uint16_t>(AttnKNorm) < MAX_DENSE_WEIGHT_ROLES,
               "Qwen dense-weight roles must fit in the packed role table");
@@ -68,6 +69,14 @@ inline constexpr uint32_t kHidden          = 5120;
 inline constexpr uint32_t kIntermediate    = 17408;   // dense MLP, no experts
 inline constexpr uint32_t kNumLayers       = 64;
 inline constexpr uint32_t kVocab           = 248320;
+// LM head partials: logits [rows, 248320] never fit a stage carrier
+// (TOKEN_COL_CAP=17408), so LmHead fuses weight sub-block s's (max, argmax)
+// into output columns 2s/2s+1 and Argmax reduces the 2S columns.
+inline constexpr uint32_t kLmHeadSubBlock    = 128;
+inline constexpr uint32_t kLmHeadSubBlocks   = kVocab / kLmHeadSubBlock;
+inline constexpr uint32_t kLmHeadPartialCols = 2 * kLmHeadSubBlocks;
+static_assert((uint64_t)kLmHeadSubBlocks * kLmHeadSubBlock == kVocab,
+              "the vocab must split into exact kLmHeadSubBlock columns");
 
 // Full attention (16 of 64 layers)
 inline constexpr uint32_t kNumQHeads       = 24;
@@ -180,6 +189,9 @@ inline constexpr FuncType GdnGateNorm     = (FuncType)75;  // RMSNorm-gated outp
 inline constexpr FuncType GdnInputProj    = (FuncType)76;  // fused qkvz+ba projection
 inline constexpr FuncType GdnScanPrep     = (FuncType)77;  // L2 norm + g/beta prep (runs before scan)
 
+// Output head (80 = kRouteToDev1Op in route_sop.cu)
+inline constexpr FuncType Argmax          = (FuncType)81;  // argmax over LmHead chunk partials
+
 // Harness template only — not part of the model. Keep it registered so
 // `kdev.sh example_scale` proves the toolchain on a fresh checkout.
 inline constexpr FuncType ExampleScale     = (FuncType)127;
@@ -257,14 +269,25 @@ inline constexpr tapid::KernelDescriptor EmbedLookup{
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
     StageShape::Uniform, 0u, 128u, 0u, 0u};
 
-// LM head: [rows, 5120] x [5120, 248320]. N is huge; the body must chunk the
-// vocab or serve last-token-only. At 1024 rows an fp32 logits carrier is
-// 1024*248320*4 = 971 MiB, which must NOT become a single block.
+// LM head: [rows, 5120] x [5120, 248320]. Logits are never a stage carrier
+// (248320 > TOKEN_COL_CAP), so a job's output columns [2s, 2s+2j) are the
+// slots of its j weight sub-blocks (kLmHeadSubBlock columns each) and the
+// body fuses each sub-block's (max, argmax) into its 2 columns. The weight
+// column range is the body's own mapping, not the DimRule output width —
+// hence OpDefined.
 inline constexpr tapid::KernelDescriptor LmHead{
     1u, 1u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
-    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
     StageShape::Uniform, tapid::capacity::kWorkerSmemBytes,
     128u, 256u, 16384u};
+
+// Argmax reduce over the chunk partials: [rows, kLmHeadPartialCols] ->
+// [rows, 2] (max logit, token id). GemmLike: K = tile_k reads the 2C-wide
+// partial row, N = tile_n writes 2 columns.
+inline constexpr tapid::KernelDescriptor Argmax{
+    1u, 0u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
+    tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::ByDimRule,
+    StageShape::Uniform, 0u, 128u, 0u, 0u};
 
 // Residual-accumulating projections (option C). Same arity/rules as DenseGemm;
 // the difference is entirely in the body epilogue (+= instead of =).
