@@ -105,7 +105,7 @@ while (( SECONDS < deadline )); do
         fi
       fi
       post_status success "Codex review has no P0/P1 or unclassified findings"
-      printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex code review completed for this commit with no P0/P1 findings. Please message @Jianyu010 to request the maintainer GPU smoke run; the maintainer will add the `ready` label.' "$HEAD_SHA"
+      printf -v body '<!-- tapid-codex-review-result:%s -->\nCodex code review completed for this commit with no P0/P1 findings. When all PR review checks finish successfully, CI will post the local GPU smoke prompt automatically. A passing maintainer `TAPID_GPU_RESULT` adds `ready`.' "$HEAD_SHA"
       post_comment "$body"
       mark_classified
       exit 0
