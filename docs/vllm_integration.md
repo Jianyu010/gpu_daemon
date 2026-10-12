@@ -57,18 +57,24 @@ Model weights are expected at `/data/models/Qwen3.6-27B`.
 
 ```bash
 cd ../gpu_daemon
-make -j32 tapid-pyshim ARCH=sm_80        # produces build/libtapid_py.so
+make -j32 tapid-pyshim ARCH=sm_80 PROFILE=a100   # produces build/libtapid_py.so
 ```
+
+`PROFILE=a100` is required for this target: it carries the deployment
+values (99 workers per device, 2560-row capacity, 8 token buffers, 16
+slabs); without it the 120-worker core default trips `DeviceAgent`'s
+residency guard on a 108-SM A100 before launch.
 
 If a `config.cuh` change was made but behavior is stale, see the pitfall log
 item 7: check `TAPID_PY_LIB` for a stale path and `make clean` first.
 
-Second override layer (b82260b): `SETFLAGS_pyshim` in the Makefile
-hard-codes `-DTAPID_TEST_WORK_SLABS=...`, which beats the `config.cuh`
-value via its `#ifdef`. It must match the intended pool (16 for the
-concurrency bench). And since make does not recompile objects when only
+Shim slab count: `SETFLAGS_pyshim` passes
+`-DTAPID_TEST_WORK_SLABS=$(PYSHIM_SLABS)`, which beats the `config.cuh`
+default via its `#ifdef`. The `PYSHIM_SLABS` knob defaults to 4 (the
+normal configuration) and `PROFILE=a100` raises it to 16 for the
+concurrency bench. And since make does not recompile objects when only
 a `-D` flag changed, a bump requires `make clean && make -j32
-tapid-pyshim ARCH=sm_80`, not just `make`.
+tapid-pyshim ARCH=sm_80 PROFILE=a100`, not just `make`.
 
 ### 3. Single-GPU functional check (1 of the 8 cards)
 
@@ -248,7 +254,7 @@ Invariants worth remembering when touching this:
 ### Cloud verification (M0 → M3)
 
 Prereqs: same as the prefill flow, plus rebuild the shim (new ABI):
-`make clean && make -j32 tapid-pyshim ARCH=sm_80`, unset any stale
+`make clean && make -j32 tapid-pyshim ARCH=sm_80 PROFILE=a100`, unset any stale
 `TAPID_PY_LIB`. Decode needs ~2.3 GiB more device memory (slot regions at
 max_model_len=2048) + ~4.9 GiB arena tail; the auto gpu-memory-utilization
 already keeps a 10 GiB free-at-arm floor.
@@ -436,7 +442,7 @@ python models/model_assembly/qwen3_6_27b_dense/prefill_bench.py \
 ```
 (no PYTHONPATH needed: the script locates the repo from its own path)
 
-Rebuild first (`make -j32 tapid-pyshim ARCH=sm_80` — N_WORK_SLABS changed).
+Rebuild first (`make -j32 tapid-pyshim ARCH=sm_80 PROFILE=a100` — N_WORK_SLABS changed).
 The script launches the persistent kernel once, then per length runs 3 serial
 prefills (`SERIAL rows=... door=`) and 3 rounds of 4 back-to-back submits
 into the terminal/input pools followed by 4 fetches (`PARALLEL w=4 ...
@@ -493,4 +499,4 @@ loaded libtapid_py.so predates b82260b (Makefile `SETFLAGS_pyshim`
 overrode N_WORK_SLABS back down; serial prefills still work because a
 finished batch returns its reserved set, so the run degrades to one
 pipeline at a time). Fix: pull, `make clean && make -j32 tapid-pyshim
-ARCH=sm_80`, unset a stale `TAPID_PY_LIB`.
+ARCH=sm_80 PROFILE=a100`, unset a stale `TAPID_PY_LIB`.
