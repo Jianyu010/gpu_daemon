@@ -39,9 +39,12 @@ constexpr uint32_t CONV_WIDTH = qwen27b::kLinConvWidth;  // 4
 //           side[r].pos == P0 + r. q < 0 → no history, contributes 0
 //           (fresh sequence, matches the pre-decode zero behavior).
 //   write — the CTA computing output (row r, col c) commits the raw input
-//           value: buf[side[r].pos % 3][c] = input[r][c]. Exactly one CTA
-//           owns each (row, col) output element, so each buffer cell has a
-//           single writer.
+//           value: buf[side[r].pos % 3][c] = input[r][c]. The LAST THREE
+//           rows of each sequence commit (a decode row's taps reach back
+//           three positions, so its window needs exactly those three
+//           inputs); exactly one CTA owns each (row, col) output element,
+//           and the three committed rows map to three distinct parity
+//           buffers, so each buffer cell has a single writer.
 //
 //   RACE-FREEDOM (per sequence; different sequences own different windows):
 //     * single-row segment (a decode row, review 1.6): the tap 3 back reads
@@ -62,18 +65,22 @@ constexpr uint32_t CONV_WIDTH = qwen27b::kLinConvWidth;  // 4
 // BLOCK's real rows (ctx.src_row_n) — a tile may be narrower than the
 // segment it slices, but taps and commits are segment-scoped, never
 // tile-scoped.
-// True when a row 1..3 ahead of r (within the sidecar's real rows) belongs
-// to r's sequence — i.e. r is NOT one of the segment's trailing 3 rows.
-__device__ __forceinline__ bool SeqRowAhead(
+// How many block rows strictly after r (within the sidecar's real rows)
+// belong to r's sequence — capped at CONV_WIDTH-1 because that is all the
+// commit gate needs. r commits iff fewer than CONV_WIDTH-1 same-seq rows
+// follow it, i.e. r is one of the segment's trailing 3 rows: those are the
+// only inputs the next decode row's window reads, and committing more would
+// put two writers on one parity cell (rows p and p+3 share buf[p % 3]).
+__device__ __forceinline__ uint32_t SeqRowsAhead(
     const TokenId* side, uint32_t r, uint32_t side_rows)
 {
-    if (side == nullptr) return false;
+    if (side == nullptr) return 0u;
     for (uint32_t i = 1u; i < CONV_WIDTH; i++) {
         const uint32_t rr = r + i;
         if (rr >= side_rows) break;
-        if (side[rr].seq_id == side[r].seq_id) return true;
+        if (side[rr].seq_id != side[r].seq_id) return i - 1u;
     }
-    return false;
+    return CONV_WIDTH - 1u;
 }
 // True when block row r-1 belongs to r's sequence — i.e. r's segment has
 // more than one row in this block.
@@ -147,7 +154,8 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
                         if (r < i || side[r - i].seq_id != cur_seq) break;
                         back_same = i;
                     }
-                    trailing = !SeqRowAhead(side, r, side_rows);
+                    trailing = SeqRowsAhead(side, r, side_rows) <
+                               CONV_WIDTH - 1u;
                     solo_row = !SeqRowBehind(side, r);
                 } else {
                     // No sidecar (golden/probe): the whole block is one
@@ -187,7 +195,8 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
                 acc * (1.0f / (1.0f + expf(-acc)));
 
             // §3.1: commit the raw input value of each sequence's trailing
-            // rows (single writer per cell; write buffer disjoint from this
+            // three rows (the next decode row's window reads exactly those;
+            // single writer per cell; write buffer disjoint from this
             // launch's read buffers — see the race-freedom note above).
             // Race gate: a single-row segment is always safe (same thread);
             // a multi-row segment may commit only when its rows read no
