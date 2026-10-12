@@ -86,6 +86,12 @@ def _capture_head_outputs(model, final_value, tokens: int):
     head = model.get_output_embeddings()
     if head is None:
         raise RuntimeError("model has no output embedding module for lm_head")
+    if final_value.ndim == 3 and final_value.shape[0] == 1:
+        # last_hidden_state arrives [1, tokens, hidden]; drop the batch axis
+        # so the chunking below slices the sequence axis, not the batch axis
+        # (with batch=1 that indexing sent the whole sequence through the
+        # head per iteration and yielded empty slices past the first chunk).
+        final_value = final_value[0]
     ids = torch.empty(tokens, dtype=torch.int64)
     values = torch.empty(tokens, 1, dtype=torch.float32)
     chunk_rows = 1024
