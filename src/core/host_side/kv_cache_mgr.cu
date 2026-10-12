@@ -187,12 +187,42 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
 
     // (Re)allocate the TAPID-owned pool. Grow-only: reconfigure with a smaller
     // layout keeps the old (larger) allocation — simpler than retirement.
+    // Stream-ordered (PR#201 review finding 2): the shim requires
+    // tapid_launch() before tapid_kv_configure(), so the omni_entry kernel is
+    // already resident here — plain cudaMalloc/cudaFree synchronize across
+    // executing streams and can hang waiting for a kernel that never exits.
+    // The dedicated nonblocking upload stream (the DenseWeight install's)
+    // carries no resident work, so its ordered allocator is persistent-kernel
+    // safe.
     if (pool_bytes > d_kv_pool_bytes_) {
-        if (d_kv_pool_ != nullptr) cudaFree(d_kv_pool_);
-        KV_CUDA_CHECK(cudaMalloc(&d_kv_pool_, pool_bytes), error);
+        if (d_kv_pool_ != nullptr) {
+            KV_CUDA_CHECK(cudaFreeAsync(d_kv_pool_,
+                                        dense_weight_upload_stream_), error);
+            // Freed asynchronously: a failed re-alloc below must not leave a
+            // dangling pointer for the destructor, and a stale byte count
+            // must not let a later configure skip the allocation.
+            d_kv_pool_       = nullptr;
+            d_kv_pool_bytes_ = 0u;
+        }
+        KV_CUDA_CHECK(cudaMallocAsync(&d_kv_pool_, pool_bytes,
+                                      dense_weight_upload_stream_), error);
         d_kv_pool_bytes_ = pool_bytes;
     }
-    KV_CUDA_CHECK(cudaMemset(d_kv_pool_, 0, pool_bytes), error);
+    KV_CUDA_CHECK(cudaMemsetAsync(d_kv_pool_, 0, pool_bytes,
+                                  dense_weight_upload_stream_), error);
+    // Hand the pool back to the null-stream chain: the device learns the new
+    // table only through the publish DMAs below (null stream) and starts
+    // touching pages after that — the publish must wait for the pool zero so
+    // "kernel sees the new table" still implies "pool already zeroed".
+    {
+        cudaEvent_t kv_pool_zeroed = nullptr;
+        KV_CUDA_CHECK(cudaEventCreateWithFlags(&kv_pool_zeroed,
+                                               cudaEventDisableTiming), error);
+        KV_CUDA_CHECK(cudaEventRecord(kv_pool_zeroed,
+                                      dense_weight_upload_stream_), error);
+        KV_CUDA_CHECK(cudaStreamWaitEvent(0, kv_pool_zeroed, 0), error);
+        cudaEventDestroy(kv_pool_zeroed);
+    }
 
     // Placement pass with the real base.
     uint64_t placed = 0u;

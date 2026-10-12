@@ -123,8 +123,15 @@ DeviceAgent::~DeviceAgent()
     retired_dense_weight_arenas_.clear();
     if (d_dense_weights_)     cudaFree(d_dense_weights_);
     if (d_weight_pool_)       cudaFree(d_weight_pool_);
-    // kv_cache_mgr pools/table + decode ctl (issue #190).
-    if (d_kv_pool_)           cudaFree(d_kv_pool_);
+    // kv_cache_mgr pools/table + decode ctl (issue #190). The pool is
+    // stream-ordered memory (allocated on the nonblocking upload stream, PR#201
+    // finding 2) — free it the way it was allocated and drain before the
+    // stream itself is destroyed below.
+    if (d_kv_pool_ != nullptr) {
+        cudaFreeAsync(d_kv_pool_, dense_weight_upload_stream_);
+        cudaStreamSynchronize(dense_weight_upload_stream_);
+        d_kv_pool_ = nullptr;
+    }
     if (d_kv_cache_)          cudaFree(d_kv_cache_);
     if (h_kv_cache_staging_)  cudaFreeHost(h_kv_cache_staging_);
     if (d_decode_ctl_)        cudaFree(d_decode_ctl_);
