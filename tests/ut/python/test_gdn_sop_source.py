@@ -115,13 +115,26 @@ def test_sdev_links_workerops_and_gdn_runners_have_four_work_slabs():
         "-DTAPID_TEST_PIPELINE_TRACE",
         "-DTAPID_TEST_WORK_SLABS=4",
     } <= words("SETFLAGS_sopdev")
+    # pyshim's slab count is a knob, not a pin: PYSHIM_SLABS defaults to 4
+    # (the normal configuration, matching sopdev/profilepy) and the a100
+    # deployment profile overrides it to 16. A pinned
+    # -DTAPID_TEST_WORK_SLABS=16 here would win the TAPID_TEST_ branch in
+    # config.cuh on every profile and leak a deployment value into the
+    # normal configuration.
     assert {
         "-DTAPID_TEST_PIPELINE_TRACE",
-        "-DTAPID_TEST_WORK_SLABS=4",
+        "-DTAPID_TEST_WORK_SLABS=$(PYSHIM_SLABS)",
         "-DTAPID_TEST_TOKEN_BUFFERS=2",
         "-Xcompiler",
         "-fPIC",
     } <= words("SETFLAGS_pyshim")
+    assert "PYSHIM_SLABS ?= 4" in makefile
+    assert "  PYSHIM_SLABS := 16" in makefile
+    a100_flags = next(
+        line for line in makefile.splitlines()
+        if line.strip().startswith("PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=99")
+    )
+    assert "-DTAPID_N_WORK_SLABS=16" in a100_flags.split()
     assert {
         "-DTAPID_TEST_CORE_PROFILE",
         "-DTAPID_TEST_WORK_SLABS=4",

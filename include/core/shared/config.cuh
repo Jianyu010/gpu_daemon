@@ -101,9 +101,10 @@ static const size_t TOKEN_COL_CAP     = 17408;   // >= the selected model's MLP 
 // ~37 blocks of that is 20 GiB of pools before a single weight is loaded.
 //
 // The selected model's carrier is sized for the full dynamic-tiling envelope.
-// 10,240 rows gives D1 a stable capacity boundary; runtime batches use valid
-// prefixes and never allocate a per-batch slab. It remains a multiple of the
-// private 128-row micro-tile used by the current body implementations.
+// The value is capacity.cuh kMaxTokens (dev default 10,240 = 80 x 128
+// micro-tiles); deployment profiles may lower it via -D (PROFILE=a100 sets
+// 2,560). Runtime batches use valid prefixes and never allocate a per-batch
+// slab, so a larger envelope costs pool memory, not correctness.
 static const size_t N_ROWS_BUFFER     = tapid::capacity::kMaxTokens;
 // Both dimensions now come from the same two constants the substrate decodes with --
 // EXPERT_DIM_0 was the wrong width here the moment TOKEN_COL_CAP stopped aliasing it
@@ -113,7 +114,13 @@ static const size_t BUFFER_SIZE       = sizeof(float) * N_ROWS_BUFFER * TOKEN_CO
 // quota a benchmark admits (K=16 requests). 15 admitted at most 15 concurrent
 // terminal pipelines, so the K=16 wave would stall on the 16th MoveIn until a
 // slot recycled. Bumped 15 -> 16 in the cap commit.
-static const size_t N_TOKEN_BUFFER    = 16;  // ring of input buffers; must be >= 2
+// Deployment profiles override via -D: PROFILE=a100 sets 8 — each buffer is BUFFER_SIZE (~680 MiB at 10240 rows), and both
+// terminal pools scale with this depth, so the ring is the first thing an
+// 80 GB card co-resident with the vLLM weight arena runs out of room for.
+#ifndef TAPID_N_TOKEN_BUFFER
+#define TAPID_N_TOKEN_BUFFER 16
+#endif
+static const size_t N_TOKEN_BUFFER    = TAPID_N_TOKEN_BUFFER;  // ring of input buffers; must be >= 2
 static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
 
 // --- Phase 3 runtime pipeline control ---
@@ -147,7 +154,12 @@ static const size_t N_TERMINAL            = N_TOKEN_BUFFER;                 // t
 #ifdef TAPID_TEST_WORK_SLABS
 static const size_t N_WORK_SLABS          = TAPID_TEST_WORK_SLABS;
 #else
-static const size_t N_WORK_SLABS          = MAX_BARRIER_FREE_DEPTH + 1;    // >= K_max*per_batch_demand floor; K_max>=1 satisfiable
+// Deployment profiles override via -DTAPID_N_WORK_SLABS (Makefile PROFILE),
+// never by editing this default.
+#ifndef TAPID_N_WORK_SLABS
+#define TAPID_N_WORK_SLABS (MAX_BARRIER_FREE_DEPTH + 1)
+#endif
+static const size_t N_WORK_SLABS          = TAPID_N_WORK_SLABS;    // >= K_max*per_batch_demand floor; K_max>=1 satisfiable
 #endif
 // Compile-time capacity for the work-slab descriptor table (issue #187). Realized
 // work_slabs <= this; the tail of the table stays null and is never scanned.
