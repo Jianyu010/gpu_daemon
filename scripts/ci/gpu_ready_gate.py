@@ -88,6 +88,17 @@ def main() -> int:
     try:
         with open(args.statuses, encoding="utf-8") as stream:
             statuses = json.load(stream)
+        if isinstance(statuses, dict):
+            # GitHub's combined-status API scopes the response by its top-level
+            # SHA; individual status entries have no SHA field.
+            if statuses.get("sha") != args.head_sha:
+                raise ValueError("status response SHA does not match the current pull-request head")
+            entries = statuses.get("statuses")
+            if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+                raise ValueError("status response must contain a list of status objects")
+            statuses = [{"sha": args.head_sha, **entry} for entry in entries]
+        if not isinstance(statuses, list) or not all(isinstance(entry, dict) for entry in statuses):
+            raise ValueError("statuses must be a list of status objects")
         if args.command is not None:
             result = validate_gpu_result(
                 command=args.command,

@@ -40,3 +40,5 @@ python3 -m pytest -q -p no:cacheprovider \
 The architecture workflow invokes `scripts/ci/run_architecture_lints.sh` with a checked-out PR directory. It copies source files into a temporary directory and replaces the PR's source-contract scripts with the base branch versions before running them.
 
 Trusted CI helpers are checked out at `github.workflow_sha`, the exact trusted revision hosting the running workflow. PR event payloads can retain an older `base.sha` after a base-branch merge; using that field can silently run obsolete gate scripts.
+
+The GPU workflows read `commits/<head-sha>/status` and validate the combined response's top-level `sha` before checking individual contexts. GitHub's status entries do not contain their own SHA. Both workflows need `pull-requests: write` to post PR conversation comments, and the result workflow reads labels through `issues/<pr-number>/labels`.

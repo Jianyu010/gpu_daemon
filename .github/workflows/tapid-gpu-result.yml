@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
   issues: write
-  pull-requests: read
+  pull-requests: write
   statuses: write
 
 jobs:
@@ -35,8 +35,8 @@ jobs:
         run: |
           permission=$(gh api "repos/$REPOSITORY/collaborators/$ACTOR/permission" --jq '.permission' 2>/dev/null || echo none)
           head_sha=$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER" --jq '.head.sha')
-          gh api "repos/$REPOSITORY/pulls/$PR_NUMBER/labels?per_page=100" > labels.json
-          gh api "repos/$REPOSITORY/commits/$head_sha/statuses?per_page=100" > statuses.json
+          gh api "repos/$REPOSITORY/issues/$PR_NUMBER/labels?per_page=100" > labels.json
+          gh api "repos/$REPOSITORY/commits/$head_sha/status?per_page=100" > statuses.json
           if jq -e 'any(.[]; .name == "ready")' labels.json >/dev/null; then
             label_ready=(--label-ready)
           else
