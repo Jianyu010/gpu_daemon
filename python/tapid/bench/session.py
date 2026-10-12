@@ -430,6 +430,17 @@ class Session:
             tokens, token_cap)
         if got < 0:
             raise TapidError(self.abi.last_error())
+        if got > n_expect:
+            # The shim drains the whole queue and returns the FULL payload
+            # size even when it copied only the first n_expect elements;
+            # the remainder is consumed and unrecoverable. rows/cols still
+            # describe the complete entry, so a silent return would hand
+            # back a truncated payload under the entry's real shape.
+            raise TapidError(
+                f"fetch_all: queued payload holds {got} elements but the "
+                f"caller buffer only {n_expect}; the drained remainder "
+                f"cannot be recovered — call again with a larger n_expect"
+            )
         rows, cols = out_rows.value, out_cols.value
         n_tokens = min(rows, token_cap) if rows else 0
         return (list(out[:got]), rows, cols,
