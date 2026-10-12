@@ -224,10 +224,11 @@ bool DeviceAgent::KvConfigure(uint32_t max_slots, uint32_t max_len,
         for (uint32_t s = 0; s < tapid::MAX_DECODE_SLOTS; s++) {
             kv_slot_internal_pages_[s].clear();
             // A reconfigure re-zeroes the device mailbox (below), so any
-            // stale quiesce-pending baseline from the previous table can
-            // never be acked — clear the gate with the rest of the
+            // stale quiesce-pending gate from the previous table can
+            // never be acked — clear it with the rest of the
             // per-slot state.
-            kv_slot_quiesce_pending_[s] = 0u;
+            kv_slot_quiesce_awaiting_[s] = false;
+            kv_slot_quiesce_baseline_[s] = 0u;
         }
         kv_free_pages_.resize(total_pages);
         std::iota(kv_free_pages_.begin(), kv_free_pages_.end(), 0u);
@@ -332,29 +333,19 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     // A previous release on this slot timed out waiting for the quiesce
     // handshake: the dead generation's kernels may still hold region/page
     // pointers, so the slot must not re-arm until the device acknowledges.
-    // Give the ack the same grace the release did — a healthy drain lands
-    // in milliseconds — then refuse rather than reuse.
-    if (kv_slot_quiesce_pending_[slot] != 0u) {
+    // The pending FLAG — not a nonzero baseline; 0 is a valid baseline —
+    // gates this. Give the ack the same grace the release did — a healthy
+    // drain lands in milliseconds — then refuse rather than reuse. Acked
+    // here means the release completes now: KvQuiesceFinish clears the gate
+    // and returns the held pages before this alloc proceeds.
+    if (kv_slot_quiesce_awaiting_[slot]) {
         cudaSetDevice(gpu_);
-        const uint32_t baseline = kv_slot_quiesce_pending_[slot];
-        static constexpr int kQuiesceRecheckMs = 2000;
-        bool acked = false;
-        for (int i = 0; i < kQuiesceRecheckMs; i++) {
-            uint32_t q_now = 0u;
-            KV_CUDA_CHECK(cudaMemcpy(&q_now,
-                                     &d_decode_ctl_->slot_quiesced_gen[slot],
-                                     sizeof(uint32_t),
-                                     cudaMemcpyDeviceToHost), error);
-            if (q_now != baseline) { acked = true; break; }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        if (!acked) {
+        if (!KvQuiesceFinish(slot, kv_slot_quiesce_baseline_[slot], error)) {
             error = "kv alloc: slot " + std::to_string(slot) +
                     " quiesce ack still outstanding from a timed-out "
                     "release — refusing to re-arm";
             return false;
         }
-        kv_slot_quiesce_pending_[slot] = 0u;
     }
     cudaSetDevice(gpu_);
 
@@ -556,6 +547,54 @@ bool DeviceAgent::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
     return true;
 }
 
+// Shared tail of the release quiesce handshake. Polls slot_quiesced_gen
+// against `baseline` for the same grace the release gives; on ack the dead
+// generation is proven quiescent — clear the pending gate and return the
+// slot's held pages. On timeout the gate goes UP (flag + baseline; the flag
+// rather than a nonzero baseline because 0 is a valid baseline — the mailbox
+// starts at zero), pages stay held, and the release reports failure. Both
+// the first attempt and a later retry/alloc recheck come through here, so
+// a timed-out release can always be finished but never reported done
+// without the device's ack.
+bool DeviceAgent::KvQuiesceFinish(uint32_t slot, uint32_t baseline,
+                                  std::string& error)
+{
+    static constexpr int kQuiesceWaitMs = 2000;
+    for (int i = 0; i < kQuiesceWaitMs; i++) {
+        uint32_t q_now = 0u;
+        KV_CUDA_CHECK(cudaMemcpy(&q_now,
+                                 &d_decode_ctl_->slot_quiesced_gen[slot],
+                                 sizeof(uint32_t), cudaMemcpyDeviceToHost),
+                      error);
+        if (q_now != baseline) {
+            kv_slot_quiesce_awaiting_[slot] = false;
+            const size_t returned = kv_slot_internal_pages_[slot].size();
+            kv_free_pages_.insert(kv_free_pages_.end(),
+                                  kv_slot_internal_pages_[slot].begin(),
+                                  kv_slot_internal_pages_[slot].end());
+            kv_slot_internal_pages_[slot].clear();
+            fprintf(stderr,
+                    "[gpu%u] kv release: slot %u quiesced by device, %zu "
+                    "page(s) returned\n",
+                    gpu_, slot, returned);
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    kv_slot_quiesce_awaiting_[slot] = true;
+    kv_slot_quiesce_baseline_[slot] = baseline;
+    fprintf(stderr,
+            "[gpu%u] kv release: slot %u quiesce ack NOT received within "
+            "%d ms — %zu page(s) stay held (see kv_audit), slot gated "
+            "against re-arm\n",
+            gpu_, slot, kQuiesceWaitMs, kv_slot_internal_pages_[slot].size());
+    error = "kv release: slot " + std::to_string(slot) +
+            " quiesce ack not received within " +
+            std::to_string(kQuiesceWaitMs) + " ms — release pending, "
+            "pages held, re-arm refused until the device acknowledges";
+    return false;
+}
+
 bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
 {
     if (h_kv_cache_staging_ == nullptr || d_kv_cache_ == nullptr ||
@@ -567,9 +606,19 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
         error = "kv release: slot out of range";
         return false;
     }
-    // Idempotent no-op: an idle slot (never allocated, or already released)
-    // has nothing to invalidate and nothing to reclaim.
-    if (kv_slot_seq_[slot] == 0u) return true;
+    // Idempotent no-op for an idle slot (never allocated, or cleanly
+    // released). A slot whose earlier release TIMED OUT also has
+    // kv_slot_seq_ == 0 — that attempt cleared the identity before waiting —
+    // but it still owes the quiesce handshake and holds its pages. The
+    // pending flag distinguishes the two: a retry finishes the handshake
+    // (acking completes the release, pages return) instead of taking this
+    // success return, which would let an external allocator recycle pages
+    // a ghost step may still reference.
+    if (kv_slot_seq_[slot] == 0u) {
+        if (!kv_slot_quiesce_awaiting_[slot]) return true;
+        cudaSetDevice(gpu_);
+        return KvQuiesceFinish(slot, kv_slot_quiesce_baseline_[slot], error);
+    }
     cudaSetDevice(gpu_);
 
     // Quiesce-handshake baseline (review 1.4 Part 2). Read BEFORE the identity
@@ -640,57 +689,16 @@ bool DeviceAgent::KvReleaseSequence(uint32_t slot, std::string& error)
     // JobIssuer poll loop + back edge, no daemon CTA) bumps
     // slot_quiesced_gen[slot] once the turn ledger (feeds - turn_wm drained)
     // proves every issued step's terminal publish has landed, i.e. no kernel
-    // can still be reading or writing the slot's pages. Only then do the held
-    // pages return to the free list; on timeout they stay held (the safe
-    // direction — a ghost step can only pollute its own dead generation) and
-    // kv_audit shows them.
-    static constexpr int kQuiesceWaitMs = 2000;
-    bool quiesced = false;
-    for (int i = 0; i < kQuiesceWaitMs; i++) {
-        uint32_t q_now = 0u;
-        KV_CUDA_CHECK(cudaMemcpy(&q_now, &d_decode_ctl_->slot_quiesced_gen[slot],
-                                 sizeof(uint32_t), cudaMemcpyDeviceToHost),
-                      error);
-        if (q_now != q_baseline) {
-            quiesced = true;
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    if (quiesced) {
-        kv_slot_quiesce_pending_[slot] = 0u;
-        const size_t returned = kv_slot_internal_pages_[slot].size();
-        kv_free_pages_.insert(kv_free_pages_.end(),
-                              kv_slot_internal_pages_[slot].begin(),
-                              kv_slot_internal_pages_[slot].end());
-        kv_slot_internal_pages_[slot].clear();
-        fprintf(stderr,
-                "[gpu%u] kv release: slot %u quiesced by device, %zu page(s) "
-                "returned\n",
-                gpu_, slot, returned);
-    } else {
-        // Not done: the device has not proven the dead generation quiesced,
-        // so this release FAILED, not succeeded. Pages stay held (the safe
-        // direction — a ghost step can only pollute its own dead
-        // generation) and the slot is gated against re-arm:
-        // kv_slot_quiesce_pending_[slot] carries the pre-release mailbox
-        // baseline; KvAllocSequence waits out the same handshake and
-        // refuses while it is stalled. Callers must treat the release as
-        // pending and keep their external pages out of circulation (a
-        // filler-mode ghost step would otherwise write into pages the
-        // external allocator has already reused elsewhere).
-        kv_slot_quiesce_pending_[slot] = q_baseline;
-        fprintf(stderr,
-                "[gpu%u] kv release: slot %u quiesce ack NOT received within "
-                "%d ms — %zu page(s) stay held (see kv_audit), slot gated "
-                "against re-arm\n",
-                gpu_, slot, kQuiesceWaitMs, kv_slot_internal_pages_[slot].size());
-        error = "kv release: slot " + std::to_string(slot) +
-                " quiesce ack not received within " +
-                std::to_string(kQuiesceWaitMs) + " ms — release pending, "
-                "pages held, re-arm refused until the device acknowledges";
-        return false;
-    }
+    // can still be reading or writing the slot's pages. KvQuiesceFinish polls
+    // the mailbox, returns the held pages on ack, and on timeout gates the
+    // slot against re-arm with pages held (the safe direction — a ghost step
+    // can only pollute its own dead generation; a filler-mode ghost step
+    // would otherwise write into pages the external allocator has already
+    // reused elsewhere). The baseline was read BEFORE the identity row was
+    // invalidated, so any mailbox change observed now is the ack for THIS
+    // release (the ledger is cumulative — a late ack owed to an earlier
+    // timed-out release is an equally valid quiesce confirmation).
+    if (!KvQuiesceFinish(slot, q_baseline, error)) return false;
     return true;
 }
 
@@ -875,7 +883,7 @@ bool DeviceAgent::KvDumpAudit(std::string& out)
             out = "kv audit: " + err + "\n";
             return false;
         }
-        // A non-zero pending gate marks a slot whose last release timed out:
+        // A set pending gate marks a slot whose last release timed out:
         // pages stay held and re-arm is refused until quiesced_gen moves
         // past the recorded baseline (the audit is where a stuck gate shows).
         snprintf(line, sizeof(line),
@@ -884,7 +892,7 @@ bool DeviceAgent::KvDumpAudit(std::string& out)
                  s, (unsigned long long)st.slot_id[s].seq_id,
                  st.slot_id[s].gen, kv_slot_internal_pages_[s].size(),
                  q_gen[s], ledger[0], ledger[1], r_gen[s],
-                 kv_slot_quiesce_pending_[s]);
+                 kv_slot_quiesce_awaiting_[s] ? 1u : 0u);
         out += line;
         for (uint32_t l = 0; l < st.max_layers; l++) {
             const tapid::KvRegionDesc& d = st.regions[s][l];

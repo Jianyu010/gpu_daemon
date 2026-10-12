@@ -198,6 +198,13 @@ public:
                          uint32_t max_new_tokens, uint64_t seq,
                          std::string& error);
     bool KvReleaseSequence(uint32_t slot, std::string& error);
+    // Shared tail of the release quiesce handshake: poll slot_quiesced_gen
+    // against `baseline`; on ack clear the pending gate and return the slot's
+    // held pages, on timeout mark the gate (flag + baseline) and fail. Used by
+    // KvReleaseSequence's first attempt AND by the retry/alloc recheck paths,
+    // so a timed-out release can always be finished but never reported done
+    // without the device's ack.
+    bool KvQuiesceFinish(uint32_t slot, uint32_t baseline, std::string& error);
     // External page-table filler (vLLM mode): replace the slot's page row
     // with caller-supplied page ids. Zeroes only pages new to the slot; hands
     // back any pages the internal allocator gave this slot (the filler takes
@@ -496,13 +503,20 @@ private:
     // device SlotIdentity table at alloc/release. Also the TokenId.seq_id
     // stamp source for host-fed terminal rows (io_interface).
     uint64_t kv_slot_seq_[tapid::MAX_DECODE_SLOTS] = {};
-    // Quiesce-pending gate: 0 = clear; non-zero = the slot_quiesced_gen
-    // baseline a timed-out release is still waiting on. A release whose
-    // handshake never completed must not hand its slot (or, in filler mode,
-    // its externally-owned pages) back into circulation — the dead
+    // Quiesce-pending gate for a timed-out release: kv_slot_quiesce_awaiting_
+    // [slot] is the pending marker; kv_slot_quiesce_baseline_[slot] holds the
+    // slot_quiesced_gen value the device ack is measured against. The flag is
+    // kept SEPARATE from the baseline because 0 is a valid baseline (the
+    // mailbox starts at zero) — encoding pending as a nonzero baseline made a
+    // first-release timeout indistinguishable from "no pending". A release
+    // whose handshake never completed must not hand its slot (or, in filler
+    // mode, its externally-owned pages) back into circulation — the dead
     // generation's kernels may still hold their region/page pointers.
-    // KvAllocSequence re-checks the mailbox and refuses while it is stalled.
-    uint32_t kv_slot_quiesce_pending_[tapid::MAX_DECODE_SLOTS] = {};
+    // KvAllocSequence re-checks the mailbox and refuses while it is stalled;
+    // a repeated kv_release finishes the handshake instead of reporting a
+    // false idempotent success.
+    bool     kv_slot_quiesce_awaiting_[tapid::MAX_DECODE_SLOTS] = {};
+    uint32_t kv_slot_quiesce_baseline_[tapid::MAX_DECODE_SLOTS] = {};
     tapid::DecodeLoopCtl* d_decode_ctl_{nullptr};
     tapid::DecodeLoopCtl* h_decode_ctl_staging_{nullptr}; // pinned, host mirror
     uint32_t*    h_term_hint_stage_{nullptr};   // [2][N_TERMINAL], pinned
