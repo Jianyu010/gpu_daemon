@@ -1,6 +1,6 @@
 # test(moe): add streamed full48 precision and independent byte audits
 
-Propagate actual native outputs through all 48 checkpoint layers in fresh per-layer runtime contexts, using saved initial checkpoint embeddings. Add an independent CPU audit of complete layer and final-norm bytes, repeat determinism and router-set/order checks. Publish the combined-run boundary and reproduction commands.
+Propagate actual native outputs through all 48 checkpoint layers in fresh per-layer runtime contexts, using saved initial checkpoint embeddings. Add an independent CPU audit of complete layer and final-norm bytes and repeat determinism; the streamed producer separately verifies router sets/order. Publish the combined-run boundary and reproduction commands.
 
 This patch is one part of the October 13 delivery. Its immediate predecessor is the PR base, so its diff contains only this patch. Merge in the listed stack order; the stack ultimately targets `codex/issue188-ep` (existing draft #193).
 
