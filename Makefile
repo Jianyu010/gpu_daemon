@@ -23,7 +23,30 @@ else
 endif
 
 WARN_FLAGS :=
-NVCC_FLAGS := $(INC_FLAGS) $(STD_FLAGS) $(OPT_FLAGS) $(ARCH_FLAGS) $(RDC_FLAGS) $(WARN_FLAGS)
+
+# Deployment capacity profile: the core defaults in
+# capacity.cuh / config.cuh are the dev envelope measured on gpu_node. A
+# co-resident deployment (A100 80GB running beside the vLLM weight arena, where
+# the persistent launch needs the free-HBM headroom) overrides them HERE, as -D
+# via the profile, never by editing core headers:
+#   make tapid-pyshim ARCH=sm_80 PROFILE=a100
+#   make tapid-pyshim ARCH=sm_80 PROFILE=a100 N_WORKERS=98   (single-knob trim)
+# Everything defaults to core values when PROFILE is unset.
+PROFILE ?=
+# pyshim work-slab count: 4 in the normal configuration; the a100 profile
+# overrides below (see SETFLAGS_pyshim).
+PYSHIM_SLABS ?= 4
+N_WORKERS ?=
+ifeq ($(PROFILE),a100)
+  PYSHIM_SLABS := 16
+  ifeq ($(N_WORKERS),)
+    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=99 -DTAPID_MAX_TOKENS=2560 -DTAPID_N_TOKEN_BUFFER=8 -DTAPID_N_WORK_SLABS=16
+  else
+    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=$(N_WORKERS) -DTAPID_MAX_TOKENS=2560 -DTAPID_N_TOKEN_BUFFER=8 -DTAPID_N_WORK_SLABS=16
+  endif
+endif
+
+NVCC_FLAGS := $(INC_FLAGS) $(STD_FLAGS) $(OPT_FLAGS) $(ARCH_FLAGS) $(RDC_FLAGS) $(WARN_FLAGS) $(PROFILE_FLAGS)
 
 # Header dependency tracking. Without it a header-only change (config.cuh caps,
 # a struct field) rebuilds NOTHING, so the next `make` links objects that disagree
@@ -121,7 +144,24 @@ SETFLAGS_sopdev := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4
 # struct) plus -fPIC, which a shared library needs on every object AND on the
 # device-link object. It rides in SETFLAGS rather than in a new rule because
 # OBJSET_RULES already threads SETFLAGS through both compile patterns.
-SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC
+# WORK_SLABS (2026-09-23, vLLM concurrency bench): the dev default
+# (config.cuh: MAX_BARRIER_FREE_DEPTH + 1) fits only ONE prefill pipeline in
+# the work-pool budget (budget starve at the 2nd concurrent submit), so the
+# concurrency value is a DEPLOYMENT value — it rides TAPID_N_WORK_SLABS in
+# PROFILE_FLAGS like every other capacity knob. Pinning it here as
+# -DTAPID_TEST_WORK_SLABS=16 would win the TAPID_TEST_ branch in config.cuh
+# and force 16 slabs on every profile, leaking a deployment need into the
+# normal configuration; with the pin removed, PROFILE=a100 builds give pyshim
+# the same 16 it always had, and an unset profile keeps the core default.
+# TAPID_TEST_TOKEN_BUFFERS is unreferenced by the current config.cuh — kept
+# for ABI-comment history only.
+# PYSHIM_SLABS: 4 is the normal configuration (sopdev/profilepy agree);
+# PROFILE=a100 overrides to 16 — the 2026-09-23 vLLM concurrency-bench value
+# (the core default, config.cuh MAX_BARRIER_FREE_DEPTH + 1, fits only ONE
+# prefill pipeline in the work-pool budget). The knob keeps the deployment
+# value out of the flag set: a pinned -DTAPID_TEST_WORK_SLABS=16 here would
+# win the TAPID_TEST_ branch in config.cuh on every profile.
+SETFLAGS_pyshim := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_WORK_SLABS=$(PYSHIM_SLABS) -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC
 SETFLAGS_profilepy := -DTAPID_TEST_PIPELINE_TRACE -DTAPID_TEST_CORE_PROFILE -DTAPID_TEST_WORK_SLABS=4 -DTAPID_TEST_TOKEN_BUFFERS=2 -Xcompiler -fPIC
 # Issue #122 per-SOP profile runner: sop_gate_test rebuilt as an EXECUTABLE
 # (no -fPIC, no TOKEN_BUFFERS override) with TAPID_TEST_CORE_PROFILE on, so the
@@ -303,11 +343,12 @@ SOP_GATE_PROFILE_TEST_TARGET := $(BUILD_DIR)/sop_gate_profile_test
 CORE_PROFILE_TEST_TARGET := $(BUILD_DIR)/core_profile_test
 GRAPH_BUILDER_TEST_TARGET := $(BUILD_DIR)/graph_builder_test
 PARALLEL_STRATEGIES_TEST_TARGET := $(BUILD_DIR)/parallel_strategies_test
+RESULT_STORE_TEST_TARGET := $(BUILD_DIR)/result_store_test
 GRAPH_RUNTIME_TEST_TARGET := $(BUILD_DIR)/graph_runtime_test
 OP_BODY_BENCH_TARGET := $(BUILD_DIR)/op_body_bench
 OP_BODY_CATALOG_TEST_TARGET := $(BUILD_DIR)/op_body_catalog_test
 
-.PHONY: all clean parallel-strategies-test op-body-bench op-body-catalog-test phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test expert-weights-test expert-placement-test pipeline-test sop-test workerop-test runtime-shape-test group-runtime-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test qwen35-model-contract-test qwen35-sop-registration-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order test-dynamic-production-cutover test-rectangle-worker-contract test-core-model-boundary test-phase1c5-rowreduce-contract test-phase1c6-node-ids-contract test-ring-capacity-contract test-python-unit
+.PHONY: all clean parallel-strategies-test op-body-bench op-body-catalog-test phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test expert-weights-test expert-placement-test pipeline-test sop-test workerop-test runtime-shape-test group-runtime-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test qwen35-model-contract-test qwen35-sop-registration-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order test-dynamic-production-cutover test-rectangle-worker-contract test-core-model-boundary test-phase1c5-rowreduce-contract test-phase1c6-node-ids-contract test-ring-capacity-contract test-python-unit result-store-test
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)
@@ -351,6 +392,9 @@ graph-builder-test: $(GRAPH_BUILDER_TEST_TARGET)
 # Issue #187: GPU-free lowering / plan-validation checks (builds and runs).
 parallel-strategies-test: $(PARALLEL_STRATEGIES_TEST_TARGET)
 	$(PARALLEL_STRATEGIES_TEST_TARGET)
+# Issue #187 F3: host-only ResultStore replica-policy checks (no GPU).
+result-store-test: $(RESULT_STORE_TEST_TARGET)
+	$(RESULT_STORE_TEST_TARGET)
 # Build only: this one launches kernels, so it runs under the node's GPU
 # reservation via scripts/run_gates.sh, never straight off a make target.
 graph-runtime-test: $(GRAPH_RUNTIME_TEST_TARGET)
@@ -477,6 +521,12 @@ $(CORE_PROFILE_TEST_TARGET): tests/ut/core/core_profile_test.cu $(HEADERS) | $(B
 $(PARALLEL_STRATEGIES_TEST_TARGET): tests/ut/core/parallel_strategies_test.cu \
 		$(SRC_DIR)/core/shared/registries.cu $(SRC_DIR)/core/shared/parallel_strategies.cu \
 		$(HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
+
+# Issue #187 F3: host-only ResultStore test — link the store TU directly, no
+# daemon/GPU objects (result_store.cu has no CUDA calls).
+$(RESULT_STORE_TEST_TARGET): tests/ut/core/result_store_test.cu \
+		$(SRC_DIR)/core/host_side/result_store.cu $(HEADERS) | $(BUILD_DIR)
 	$(NVCC) $(NVCC_FLAGS) $(NVCC_INPUTS) -o $@
 
 $(GRAPH_BUILDER_TEST_TARGET): tests/ut/core/graph_builder_test.cu $(SRC_DIR)/core/shared/registries.cu \

@@ -241,6 +241,9 @@ public:
     void ReadAgentProgramMeta(int logical_id, uint32_t* version,
                               uint32_t* entry_pc, uint32_t* n_steps) const;
     uint32_t ReadAgentWorkPoolFree(int logical_id) const;
+    // Issue #187 F2: true when every scoreboard on a logical device is idle
+    // (in_use == 0), i.e. no issued batch is still being computed there.
+    bool AgentScoreboardsIdle(int logical_id) const;
     BufferStatus ReadAgentWorkStatus(int logical_id, uint32_t slab) const;
     struct WorkBlockDebug {
         BufferStatus status;

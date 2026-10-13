@@ -1,0 +1,87 @@
+name: TAPID Maintainer GPU Smoke Request
+
+on:
+  workflow_run:
+    workflows: [TAPID PR Review]
+    types: [completed]
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  statuses: write
+
+jobs:
+  discover-reviewed-prs:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request_target'
+    name: Find current heads with completed review checks
+    runs-on: ubuntu-latest
+    outputs:
+      prs: ${{ steps.discover.outputs.prs }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPOSITORY: ${{ github.repository }}
+      REVIEW_RUN_URL: ${{ github.event.workflow_run.html_url }}
+    steps:
+      - name: Checkout trusted gate helper
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Associate completed run with current PR heads
+        id: discover
+        run: |
+          prs=$(python3 scripts/ci/manage_gpu_smoke.py discover)
+          echo "prs=$prs" >> "$GITHUB_OUTPUT"
+
+  request-local-smoke:
+    needs: discover-reviewed-prs
+    if: needs.discover-reviewed-prs.outputs.prs != '[]'
+    name: Prepare local Codex GPU smoke request
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pr: ${{ fromJSON(needs.discover-reviewed-prs.outputs.prs) }}
+    concurrency:
+      group: tapid-gpu-state-${{ github.repository }}-${{ matrix.pr }}
+      cancel-in-progress: false
+      queue: max
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPOSITORY: ${{ github.repository }}
+      PR_NUMBER: ${{ matrix.pr }}
+      GPU_MAINTAINER: ${{ vars.TAPID_GPU_MAINTAINER || 'Jianyu010' }}
+      REVIEW_RUN_URL: ${{ github.event.workflow_run.html_url }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Checkout trusted gate helper
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Post ready-to-paste local Codex prompt after all review checks pass
+        run: python3 scripts/ci/manage_gpu_smoke.py request --pr "$PR_NUMBER"
+
+  invalidate-stale-ready:
+    if: github.event_name == 'pull_request_target'
+    name: Clear ready when the current head has no passing GPU result
+    runs-on: ubuntu-latest
+    concurrency:
+      group: tapid-gpu-state-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+      queue: max
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPOSITORY: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Checkout trusted gate helper
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Remove stale ready label
+        run: python3 scripts/ci/manage_gpu_smoke.py invalidate --pr "$PR_NUMBER"

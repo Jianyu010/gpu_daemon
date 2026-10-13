@@ -396,6 +396,24 @@ __device__ void GateUpSwiGLUTileStridedT(
     // directly -- no staging, no barriers. Bit-identical to the micro-tile path
     // below. F32 activations only: that is the production instantiation, and it
     // keeps the megakernel from growing a thin copy for every activation dtype.
+    if constexpr (std::is_same<TA, float>::value && std::is_same<TC, float>::value &&
+                  std::is_same<TG, __nv_bfloat16>::value &&
+                  std::is_same<TU, __nv_bfloat16>::value) {
+        // Staged thin rows (thin_gemm.cuh ThinStagedGemm), bit-identical.
+        const __nv_bfloat16* const w[2] = {Wg, Wu};
+        if (tapid::ThinStagedEligible<2u>(X, input_stride, row_end - row_beg, w,
+                                          weight_stride, col_beg, col_end - col_beg, K)) {
+            tapid::ThinStagedGemm<2u>(
+                X, input_stride, row_beg, row_end - row_beg, w, weight_stride,
+                col_beg, col_end - col_beg, K, t.linear_id,
+                [&](uint32_t r, uint32_t c, const float* a) {
+                    const float g = a[0];
+                    const float silu = g / (1.f + expf(-g));
+                    H[(uint64_t)(row_beg + r) * output_stride + col_beg + c] = silu * a[1];
+                });
+            return;
+        }
+    }
     if constexpr (std::is_same<TA, float>::value && std::is_same<TC, float>::value) {
         if (tapid::ThinGemmEligible(row_end - row_beg, col_end - col_beg)) {
             const tapid::ThinGemmSlot s = tapid::ThinGemmSlotFor(

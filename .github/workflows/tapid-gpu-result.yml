@@ -1,0 +1,36 @@
+name: TAPID Maintainer GPU Result
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  statuses: write
+
+jobs:
+  report-local-result:
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, 'TAPID_GPU_RESULT ')
+    name: Record maintainer local GPU result and mark successful PR ready
+    runs-on: ubuntu-latest
+    concurrency:
+      group: tapid-gpu-state-${{ github.repository }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+      queue: max
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPOSITORY: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.issue.number }}
+      ACTOR: ${{ github.actor }}
+      COMMENT_BODY: ${{ github.event.comment.body }}
+      COMMENT_URL: ${{ github.event.comment.html_url }}
+    steps:
+      - name: Checkout trusted result validator
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Validate current-head maintainer result and add ready only on pass
+        run: python3 scripts/ci/manage_gpu_smoke.py report --pr "$PR_NUMBER"
