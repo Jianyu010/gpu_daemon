@@ -350,6 +350,14 @@ for c in "${CONTRACTS[@]}"; do
     fi
 done
 
+# The host replica gate must run before the final exit and enter the summary.
+if make ep-replica-host-test > "$LOG_DIR/ep-replica-host.log" 2>&1; then
+    RESULTS+=("ep-replica-host|PASS|CPU assertions enabled|")
+else
+    RESULTS+=("ep-replica-host|FAIL|see ep-replica-host.log|")
+    FAILED=$((FAILED + 1))
+fi
+
 # ---- summary ----------------------------------------------------------------
 echo
 echo "=============================================================="
@@ -373,6 +381,3 @@ else
 fi
 echo "=============================================================="
 exit $([ "$FAILED" -eq 0 ] && echo 0 || echo 1)
-
-# Deterministic replica selection is CPU-only and needs no GPU reservation.
-make ep-replica-host-test
