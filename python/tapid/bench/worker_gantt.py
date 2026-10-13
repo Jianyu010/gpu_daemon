@@ -58,6 +58,7 @@ _WORKER_GANTT_OTHER = "#898781"
 # overdraw to a solid block anyway.
 _GANTT_GRID_MERGE_LIMIT = 2_000_000
 _GANTT_MERGE_BINS = 1200  # horizontal resolution of the merged render
+_LANE_H = 0.92            # bar height inside one worker row (exact AND stacked)
 
 
 def worker_busy_stats(intervals: list[dict]) -> dict:
@@ -115,14 +116,19 @@ def format_busy_table(stats: dict) -> str:
 
 
 def _grid_merge_bars(intervals: list[dict], t0_ns: int, span_ns: int) -> dict:
-    """Downsample intervals into (worker x time-bin) rects, dominant-op colored.
+    """Downsample intervals into (worker x time-bin) stacks, occupancy-faithful.
 
     Each interval's busy ns is spread uniformly over the bins it touches; every
-    non-empty (worker, bin) then becomes ONE rectangle colored by the op with
-    the most ns in that cell. At most _GANTT_MERGE_BINS x n_workers quads come
-    out (vs one per interval), so a fully-captured worst cell renders in
-    seconds. Stats tables are computed from the FULL interval list elsewhere —
-    this only shapes the picture.
+    non-empty (worker, bin) then becomes a vertical STACK of per-op segments
+    bottom-up, each segment's height = its op's share of the bin, and the
+    colored fraction of the lane = the bin's TRUE busy fraction (a bin holding
+    only one 10 us job in a 9 ms window renders as a thin sliver, NOT a full
+    bar — blank space stays real idle). Per-worker intervals never overlap and
+    per_cell floors the spread, so sum(op ns) <= bin_ns and stacks always fit
+    the lane. At most _GANTT_MERGE_BINS x n_workers x few-ops quads come out
+    (vs one per interval), so a fully-captured worst cell renders in seconds.
+    Stats tables are computed from the FULL interval list elsewhere — this
+    only shapes the picture.
     """
     bin_ns = max(span_ns // _GANTT_MERGE_BINS, 1)
     acc: dict[tuple[int, int], dict[str, int]] = {}
@@ -142,11 +148,22 @@ def _grid_merge_bars(intervals: list[dict], t0_ns: int, span_ns: int) -> dict:
                 acc[(w, b)] = {name: per_cell}
             else:
                 ops[name] = ops.get(name, 0) + per_cell
-    by_op: dict[str, list[tuple[float, float, float]]] = {}
+    by_op: dict[str, list[tuple[float, float, float, float]]] = {}
     for (w, b), ops in acc.items():
-        name = max(ops, key=ops.get)
-        by_op.setdefault(name, []).append(
-            (b * bin_ns / 1e6, bin_ns / 1e6, w))
+        total = sum(ops.values())
+        if total <= 0:
+            continue
+        # Lane height scaled by the bin's true occupancy; ops stacked
+        # bottom-up biggest-first so the dominant op hugs the lane floor.
+        frac = min(total / bin_ns, 1.0) * _LANE_H
+        y = float(w)
+        for name, ns in sorted(ops.items(), key=lambda kv: -kv[1]):
+            h = frac * ns / total
+            if h <= 0.0:
+                continue
+            by_op.setdefault(name, []).append(
+                (b * bin_ns / 1e6, bin_ns / 1e6, y, h))
+            y += h
     return by_op
 
 
@@ -163,8 +180,9 @@ def try_render_worker_gantt(intervals: list[dict], t0_ns: int, path, title: str)
     that flag renders the whole figure a second time. The legend's margin is
     reserved up front with subplots_adjust instead, so the figure renders
     exactly once. Captions above _GANTT_GRID_MERGE_LIMIT intervals switch to
-    the grid-merged render (one rect per worker x time-bin, dominant-op
-    colored) — stats tables still see the full interval list.
+    the grid-merged render (per worker x time-bin, ops stacked with bar
+    height = the bin's true busy fraction, blank = real idle) — stats tables
+    still see the full interval list.
     """
     if not intervals:
         return None
@@ -197,25 +215,27 @@ def try_render_worker_gantt(intervals: list[dict], t0_ns: int, path, title: str)
     if len(intervals) > _GANTT_GRID_MERGE_LIMIT:
         by_op = _grid_merge_bars(intervals, t0_ns,
                                  max(iv["end_ns"] for iv in intervals) - t0_ns)
-        title += f" (grid-merged {len(intervals):,} intervals)"
+        title += (f" (grid-merged {len(intervals):,} intervals, "
+                  f"bar height = busy fraction)")
     else:
         by_op = {}
         for iv in intervals:
             x0 = (iv["start_ns"] - t0_ns) / 1e6
             w = max((iv["end_ns"] - iv["start_ns"]) / 1e6, 0.005)
-            by_op.setdefault(iv["func_name"], []).append((x0, w, iv["worker"]))
+            by_op.setdefault(iv["func_name"], []).append(
+                (x0, w, iv["worker"], _LANE_H))
 
     fig, ax = plt.subplots(figsize=(14, 10))
     for name in funcs:
         if name not in by_op:
-            # Grid-merged renders only carry ops that DOMINATE at least one
-            # bin — a rare op can have real total time yet win no cell. Its
-            # legend entry (built from full-data totals below) stays.
+            # Merged stacks drop ops whose every segment rounds to zero
+            # height; exact renders always carry every op. The legend (built
+            # from full-data totals below) lists them regardless.
             continue
         verts = []
-        for x0, w, worker in by_op[name]:
-            verts.append(((x0, worker), (x0 + w, worker),
-                          (x0 + w, worker + 0.92), (x0, worker + 0.92)))
+        for x0, w, y0, h in by_op[name]:
+            verts.append(((x0, y0), (x0 + w, y0),
+                          (x0 + w, y0 + h), (x0, y0 + h)))
         ax.add_collection(PolyCollection(
             verts, facecolors=color[name], edgecolors="none"))
     ax.set_xlim(0, span_ms)

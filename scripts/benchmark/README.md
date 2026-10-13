@@ -113,9 +113,10 @@ Reading the numbers:
   `python/tapid/bench/session.py`) must stay ≥ `N_TRACE`
   (`include/core/shared/buffer_types.cuh`).
 * **Big cells.** Above 2M intervals the JSON keeps stats only (the raw array
-  would be a multi-hundred-MB file) and the Gantt renders grid-merged — one
-  rect per worker × time-bin, colored by the dominant op in that cell. Stats
-  always come from the full interval list.
+  would be a multi-hundred-MB file) and the Gantt renders grid-merged — per
+  worker × time-bin, ops stacked with bar height = that bin's true busy
+  fraction (blank space stays real idle; colored area reconciles against the
+  busy% table). Stats always come from the full interval list.
 
 ## Machine-specific paths
 
