@@ -28,9 +28,9 @@ stamp="$(date +%Y%m%d_%H%M%S)"
 report="$LOG_DIR/${mode}_${stamp}.json"
 log="$LOG_DIR/${mode}_${stamp}.log"
 if [[ "$mode" == full48 ]]; then
- command=(python3 python/tapid/bench/qwen35/qwen35_122b_full48.py)
+ command=(python3 python/benchmarks/qwen35/qwen35_122b_full48.py)
 else
- command=(python3 python/tapid/bench/qwen35/qwen35_122b_g2_multi.py --mode "$mode"
+ command=(python3 python/benchmarks/qwen35/qwen35_122b_g2_multi.py --mode "$mode"
           --gpus 0 1 2 3 --token-lengths "${TOKEN_LENGTHS:-4,32,64,1024}"
           --work-slabs "${WORK_SLABS:-16}" --watchdog-ms 30000 --timeout-ms 180000)
 fi

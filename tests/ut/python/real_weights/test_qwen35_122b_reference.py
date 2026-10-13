@@ -6,7 +6,7 @@ import pytest
 import torch
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
-for _path in (REPO_ROOT / "python/tapid/bench/qwen35", REPO_ROOT / "python"):
+for _path in (REPO_ROOT / "python/benchmarks/qwen35", REPO_ROOT / "python"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
