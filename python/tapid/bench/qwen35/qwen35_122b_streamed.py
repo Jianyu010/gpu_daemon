@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT), str(ROOT / "python"), str(Path(__file__).parent)]
 import qwen35_122b_g2_multi as multi
 from tapid.bench.moe_acceptance import atomic_json, source_manifest
@@ -172,15 +172,8 @@ def run(a):
             report["cases"][f"{tokens}-r{r}"]["final"]["sha256"] in
             resident["results"][str(tokens)]["repeat_digests"] for r in range(a.repeats))
             for tokens in a.token_lengths}
-    report["intermediate_outputs_passed"] = all(
-        layer["output"]["passed"] and layer["output"]["finite"]
-        for case in report["cases"].values() for layer in case["layers"].values())
-    report["router_sets_match_reference"] = all(
-        not layer["router_set_mismatch_rows"]
-        for case in report["cases"].values() for layer in case["layers"].values())
-    report["passed"] = (report["intermediate_outputs_passed"]
-        and all(c["final"]["passed"] and c["final"]["finite"] for c in report["cases"].values())
-        and all(report["repeat_identity"].values()) and all(report.get("resident_bitwise_equivalence", {}).values()))
+    from tapid.bench.precision_gate import assess_streamed
+    assess_streamed(report, a.token_lengths, a.repeats)
     report["status"] = "completed"
     atomic_json(a.output_dir / "report.json", report)
     return report

@@ -19,6 +19,8 @@ def digest(path):
 
 
 def main():
+    if sys.byteorder != "little":
+        raise RuntimeError("the saved native F32 audit requires a little-endian host")
     from safetensors import safe_open
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--report", type=Path, required=True)
