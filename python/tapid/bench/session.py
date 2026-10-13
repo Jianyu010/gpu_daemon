@@ -641,16 +641,33 @@ class Session:
             raise TapidError(self.abi.last_error())
         return True
 
-    def read_trace(self, logical_id: int = 0, max_n: int = 4096) -> "list":
+    def read_trace(self, logical_id: int = 0, max_n: int | None = None) -> "list":
         """Snapshot the device trace ring as a list of IssueTraceRecord."""
         from .abi import IssueTraceRecord
         self._require_open()
-        cap = max_n if max_n > 0 else 1
+        cap = self.abi.trace_capacity if max_n is None else max_n
+        if cap <= 0:
+            raise ValueError("trace read capacity must be positive")
         buf = (IssueTraceRecord * cap)()
         got = self._lib.tapid_read_trace(self._handle, logical_id, buf, cap)
         if got < 0:
             raise TapidError(self.abi.last_error())
         return list(buf[:int(got)])
+
+    def read_worker_intervals(self, logical_id, clock_before, clock_after):
+        """Read after every request in the window is fetched and Window is closed.
+
+        idx is a reservation counter, not a committed-record cursor. A live
+        snapshot can contain unfinished stores; the fence does not turn it into
+        an atomic snapshot. The decoder rejects incomplete/full/wrapped rings.
+        """
+        from .moe_worker_timeline import decode_worker_intervals
+        capacity = self.abi.trace_capacity
+        records = [{name: int(getattr(record, name)) for name, _ in record._fields_
+                    if not name.startswith("_")}
+                   for record in self.read_trace(logical_id, capacity)]
+        return decode_worker_intervals(records, self.registry(), logical_id,
+            clock_before, clock_after, trace_capacity=capacity)
 
     # ---- issue #122 core profiler sidecar ----
 

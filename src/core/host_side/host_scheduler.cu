@@ -139,7 +139,7 @@ bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices, bool synt
             int accessible = 0;
             const cudaError_t peer = cudaDeviceCanAccessPeer(&accessible, gpu_ids[i], gpu_ids[j]);
             if (peer != cudaSuccess || !accessible) {
-                fprintf(stderr, "[Scheduler] Initialize: direct CUDA P2P required for physical gpu %d -> %d (%s)\n",
+                fprintf(stderr, "[Scheduler] Initialize: all multi-GPU sessions require mutual CUDA P2P; physical gpu %d -> %d unavailable (%s); check nvidia-smi topo -m or choose a supported peer group\n",
                         gpu_ids[i], gpu_ids[j], cudaGetErrorString(peer));
                 return false;
             }

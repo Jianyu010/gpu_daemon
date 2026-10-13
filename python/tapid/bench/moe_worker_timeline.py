@@ -3,17 +3,18 @@ from __future__ import annotations
 from .moe_clock import ClockProbe
 
 BEGIN, END = 32, 33
-TRACE_CAPACITY = 65536
 PAIR_FIELDS = ("reserve_peak", "free_before", "free_after", "reserved_n",
                "source_dblock", "sink_dblock", "layer_idx", "pc", "batch_id", "src_device")
 
 
-def decode_worker_intervals(records, registry, rank, clock_before, clock_after):
+def decode_worker_intervals(records, registry, rank, clock_before, clock_after, *, trace_capacity):
     """Fail on wrap, missing pairs, unknown OPs, or negative durations."""
+    if trace_capacity <= 0:
+        raise ValueError("invalid compiled trace capacity")
     if not records:
         return []
     rounds = sorted(int(r["round"]) for r in records)
-    if rounds != list(range(len(rounds))) or rounds[-1] >= TRACE_CAPACITY-1:
+    if rounds != list(range(len(rounds))) or rounds[-1] >= trace_capacity-1:
         raise ValueError("trace wrapped or records are missing; increase native trace capacity")
     by_round = {int(r["round"]): r for r in records}
     names = {int(i): name for plane,i,name in registry if plane == "WorkerOp"}

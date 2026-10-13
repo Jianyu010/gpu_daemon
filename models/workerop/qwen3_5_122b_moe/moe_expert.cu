@@ -230,3 +230,8 @@ REGISTER_WORKER_OP(qwen35_122b_moe_gate_up, qwen35_122b::op::MoeGateUp,
                    MoeGateUpBody, MOE_GATE_UP_DESC);
 REGISTER_WORKER_OP(qwen35_122b_moe_down, qwen35_122b::op::MoeDown,
                    MoeDownBody, MOE_DOWN_DESC);
+
+#if defined(TAPID_MOE_HF_FFN) && TAPID_MOE_HF_FFN
+static_assert(TAPID_EP_SUM_PREFIX == 8,
+              "MOE_HF_FFN requires EP_SUM_PREFIX=8 to preserve reference combine order");
+#endif
