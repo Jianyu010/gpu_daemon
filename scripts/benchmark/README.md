@@ -68,6 +68,54 @@ evidence.
 | `runint.sh <group> <prompt-idx> <rounds> <tag>=<lib> …` | The interleaved A/B. Rotates arm order per round, hard-bounds each arm (`ARMTMO`, default 420 s), writes per-arm `run.log`, prints medians with spread. |
 | `profall.sh <tag> [repeats]` | Aggregate core profile at 4/32/64/1024 tokens in one reservation. Needs a profile-build library (`make tapid-profile-pyshim`). |
 | `coordrep.sh <rounds> <tag>:<worktree> …` | Alternate the `coord` gate between two built trees inside one reservation — the control that proves whether a gate failure is yours or pre-existing. Both `movement` T3.2d/e and `coord` `granter-urgency-serving` were shown pre-existing this way. |
+| `decode_load_matrix.py` | Whole-flow decode worker-load matrix — see the section below. |
+| `../models/model_assembly/qwen3_6_27b_dense/decode_smoke.py` | The decode harness the matrix reuses (`arm_session`/`run_sequences`/`worker_load_report`); also runs standalone for one prompt's per-token timings + Gantt. Lives with the model assembly, not here. |
+
+## Worker-load matrix (decode)
+
+This produced the worker-load numbers reported for the decode study (per-worker busy%,
+whole-flow Gantt). It sweeps (input tokens × concurrency) cells against ONE armed
+persistent kernel — bind happens once, every cell only resets the trace ring, submits,
+drains, and reads its own worker intervals.
+
+Build first: the load instrumentation is test-only (`-DTAPID_TEST_PIPELINE_TRACE`) and
+rides the pyshim flag set. `PYSHIM_SLABS=32` deepens the work pool for the 8-parallel
+leg (16 starves 8 concurrent frontiers):
+
+```bash
+make -j32 tapid-pyshim ARCH=sm_80 PROFILE=a100 PYSHIM_SLABS=32
+
+# full sweep, resumable: a cell whose JSON exists is skipped, so an interrupted
+# sweep picks up where it stopped
+CUDA_VISIBLE_DEVICES=7 python3 scripts/benchmark/decode_load_matrix.py \
+    --checkpoint /data/models/Qwen3.6-27B
+
+# single cell or a custom sweep (default: in=4,16,64,1024 x c=1,2,4,8, 5 out tokens)
+CUDA_VISIBLE_DEVICES=7 python3 scripts/benchmark/decode_load_matrix.py \
+    --checkpoint /data/models/Qwen3.6-27B --input-tokens 1024 --concurrency 8
+```
+
+Outputs land in `bench_results/worker_load_matrix/in{T}_c{C}/` (override with
+`--out`): `<stem>.json` (stats + intervals), `<stem>.png` (Gantt), and
+`summary.md`/`summary.csv` at the root collecting span, overall/mean/max worker
+busy%, TTFT and per-sequence decode rate per cell.
+
+Reading the numbers:
+
+* **busy%** = per-worker summed interval time / observed span. Job bars span
+  acquire → retire (not dispatch → body), so gaps between bars are true idle;
+  `CleanupTail` (the batch-owned 68 MiB BufferCleaner) gets its own grey bars.
+* **Truncation caveat.** The trace ring is test-only and finite (`N_TRACE`,
+  currently 1<<26 records = 4 GiB per device). A cell that emits more records
+  than the ring holds wraps and silently drops the oldest events — a Gantt that
+  starts mid-prefill, or spans that SHRINK as concurrency grows, means the
+  capture was truncated; the python read cap (`TRACE_READ_CAP` in
+  `python/tapid/bench/session.py`) must stay ≥ `N_TRACE`
+  (`include/core/shared/buffer_types.cuh`).
+* **Big cells.** Above 2M intervals the JSON keeps stats only (the raw array
+  would be a multi-hundred-MB file) and the Gantt renders grid-merged — one
+  rect per worker × time-bin, colored by the dominant op in that cell. Stats
+  always come from the full interval list.
 
 ## Machine-specific paths
 
