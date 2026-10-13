@@ -4,6 +4,9 @@
 #include "models/model_assembly/qwen3_5_122b_moe/model_spec.cuh"
 #include "models/workerop/common/expert_ffn.cuh"
 #include "tapid/worker_op.cuh"
+#if defined(TAPID_MOE_HF_FFN) && TAPID_MOE_HF_FFN
+#include "hf_ffn.cuh"
+#endif
 
 namespace {
 using namespace qwen35_122b;
@@ -42,6 +45,33 @@ __device__ bool MoeGateUpBody(tapid::TileCtx& ctx)
     tapid::TileCtx common = ctx;
     common.N = kMoeIntermediate;
     common.weight_stride = kMoeIntermediate;
+#if defined(TAPID_MOE_HF_FFN) && TAPID_MOE_HF_FFN
+    if(ctx.in_dtype==DType::F32 && ctx.out_dtype==DType::F32 &&
+       ctx.weight_dtype(0)==DType::BF16 && ctx.weight_dtype(1)==DType::BF16 &&
+       ctx.input_block_[0]!=nullptr) {
+        // The regrouped input has a stable contiguous span per expert. Read
+        // its extent, rather than the worker tile height, to select arithmetic.
+        __shared__ uint32_t expert_rows;
+        if(ctx.tl.linear_id==0u) {
+            uint32_t first=ctx.row_beg,last=ctx.row_end;
+            const uint32_t extent=ctx.input_block_[0]->token_row_n;
+            while(first && ctx.route(0u,first-1u).expert_id==expert)--first;
+            while(last<extent && ctx.route(0u,last).expert_id==expert)++last;
+            expert_rows=last-first;
+        }
+        __syncthreads();
+        if(expert_rows && expert_rows<=1024u &&
+           (expert!=SHARED_EXPERT_ID || expert_rows==1024u)) {
+            const auto order=expert==SHARED_EXPERT_ID
+                ?qwen35_122b::accuracy::Reduction{384u,false,false}
+                :qwen35_122b::accuracy::RoutedReduction(expert_rows);
+            qwen35_122b::accuracy::GateUp(ctx.in_as<float>(0),ctx.wt_as<__nv_bfloat16>(0),
+                ctx.wt_as<__nv_bfloat16>(1),ctx.out_as<float>(),ctx.row_beg,ctx.row_end,
+                ctx.col_beg,ctx.col_end,ctx.in_stride,ctx.out_stride,order);
+            return true;
+        }
+    }
+#endif
     return GateUpSwiGLUBody(common);
 }
 
@@ -142,7 +172,30 @@ __device__ bool MoeDownBody(tapid::TileCtx& ctx)
         // The job prototype's stride is a packed matrix footprint; DownBody
         // expects the down matrix's row-major leading dimension.
         common.weight_stride = kHidden;
-        if (!DownBody(common)) return false;
+        bool handled=false;
+#if defined(TAPID_MOE_HF_FFN) && TAPID_MOE_HF_FFN
+        if(ctx.in_dtype==DType::F32 && ctx.out_dtype==DType::F32 &&
+           ctx.weight_dtype(0)==DType::BF16 && ctx.input_block_[0]!=nullptr) {
+            __shared__ uint32_t expert_rows;
+            if(ctx.tl.linear_id==0u) {
+                uint32_t first=ctx.row_beg,last=ctx.row_end;
+                const uint32_t extent=ctx.input_block_[0]->token_row_n;
+                while(first && ctx.route(0u,first-1u).expert_id==expert)--first;
+                while(last<extent && ctx.route(0u,last).expert_id==expert)++last;
+                expert_rows=last-first;
+            }
+            __syncthreads();
+            if(expert_rows>=1u && expert_rows<=1024u) {
+                const auto order=expert==SHARED_EXPERT_ID
+                    ?qwen35_122b::accuracy::Reduction{1024u,false,false}
+                    :qwen35_122b::accuracy::RoutedDownReduction(expert_rows);
+                qwen35_122b::accuracy::Down(ctx.in_as<float>(0),ctx.wt_as<__nv_bfloat16>(0),ctx.out_as<float>(),
+                    ctx.row_beg,ctx.row_end,ctx.col_beg,hidden_end,ctx.in_stride,ctx.out_stride,order);
+                handled=true;
+            }
+        }
+#endif
+        if (!handled && !DownBody(common)) return false;
     }
 
     // Append the matched router weight in the contribution's final scalar column.
