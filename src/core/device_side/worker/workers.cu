@@ -8,6 +8,40 @@
 
 extern __constant__ DeviceConfig d_config;
 
+#ifdef TAPID_TEST_PIPELINE_TRACE
+// EmitPipelineTrace is defined in src/core/device_side/daemon/scheduler_daemons.cu
+// (same build set) and declared in no header; forward-declare it here so
+// PersistentCore can timestamp worker job intervals into the same trace ring the
+// JobIssuer uses. The .cu definition carries the default arguments; this TU calls
+// with every argument explicit, so none are needed here.
+__device__ void EmitPipelineTrace(
+    TraceEvent ev, uint8_t source_pool, uint8_t sink_pool, uint8_t reserved_n,
+    uint32_t source_dblock, uint32_t sink_dblock, uint32_t pc, uint32_t pc_out,
+    uint32_t batch_id, uint32_t reserve_peak, uint32_t free_before,
+    uint32_t free_after, uint16_t node_kind, uint16_t layer_idx,
+    uint8_t src_device, uint8_t dst_device);
+// ScoreBoardIndexOf is defined in scheduler_daemons.cu (same build set) and
+// declared in no header either.
+__device__ uint32_t ScoreBoardIndexOf(const ScoreBoard* sb);
+
+// One WorkerStart/WorkerEnd record per job. Field map is documented at
+// TraceEvent::WorkerStart in include/core/shared/buffer_types.cuh:
+// source_pool = worker id, node_kind = WorkerOp id, layer_idx = stage,
+// pc = job_id, source_dblock = dynamic-graph list index, batch_id = scoreboard
+// index. The group-local tile stays in the DynamicJob, which the caller passes
+// as list_idx; (worker id, per-worker ordering) pairs the start/end records.
+__device__ void WorkerTrace(uint32_t worker_id, TraceEvent ev, const Job& job,
+                            uint32_t list_idx)
+{
+    EmitPipelineTrace(
+        ev, (uint8_t)worker_id, 0xFFu, 0u,
+        list_idx, 0xFFFFFFFFu, job.job_id, INVALID_PC,
+        ScoreBoardIndexOf(job.sb),
+        0u, 0xFFFFFFFFu, 0xFFFFFFFFu,
+        (uint16_t)job.func_type, (uint16_t)job.stage_idx, 0xFFu, 0xFFu);
+}
+#endif  // TAPID_TEST_PIPELINE_TRACE
+
 #ifdef TAPID_TEST_CORE_PROFILE
 __device__ void CoreWorkerObserveIdle(uint32_t worker_id)
 {
@@ -291,6 +325,17 @@ __device__ void PersistentCore(uint32_t worker_id)
                 s_j.dependency_col = 0u;
                 sb_rotation = n_sb == 0u ? 0u : (sb_idx + 1u) % n_sb;
                 s_dequeued = true;
+#ifdef TAPID_TEST_PIPELINE_TRACE
+                // Worker-occupancy interval START: the job was just acquired from
+                // the graph frontier. Spanning acquire->retire (not dispatch->body)
+                // keeps the load graph truthful under dynamic tiling: thin jobs
+                // (~2 us bodies) pay per-job scan/retire bookkeeping of the same
+                // magnitude, and a body-only span would hide all of it as fake
+                // idle between bars. The scan time spent BEFORE this line is real
+                // polling and correctly stays outside the interval.
+                WorkerTrace(worker_id, TraceEvent::WorkerStart, s_j,
+                            s_dynamic_job.list_idx);
+#endif
             }
 #ifdef TAPID_TEST_CORE_PROFILE
             if (!s_dequeued) {
@@ -383,12 +428,42 @@ __device__ void PersistentCore(uint32_t worker_id)
 #ifdef TAPID_TEST_CORE_PROFILE
             CoreWorkerOnRetirement(worker_id, s_j, s_body_end_ns);
 #endif
+#ifdef TAPID_TEST_PIPELINE_TRACE
+            // Worker-occupancy interval END: after MarkJobFinished + graph retire
+            // bookkeeping, so the bar covers the job's full residence in this
+            // worker (acquire -> body -> retire). CleanupTail below stays OUTSIDE
+            // the bar: it is attributable to the batch, not to this job's op, and
+            // coloring it as the last op would misattribute it in the Gantt.
+            WorkerTrace(worker_id, TraceEvent::WorkerEnd, s_j,
+                        s_dynamic_job.list_idx);
+#endif
         }
         __syncthreads();
         if (s_sop_complete) {
+#ifdef TAPID_TEST_PIPELINE_TRACE
+            // Cleanup interval START: CleanupTail (the 68 MiB BufferCleaner) is
+            // real worker busy time attributable to the batch. It keeps its own
+            // event pair instead of extending the job bar above, so the Gantt
+            // can show it as its own color without misattributing it to the
+            // last job's op. Thread 0 timestamps; the whole CTA runs the body.
+            if (t.linear_id == 0) {
+                WorkerTrace(worker_id, TraceEvent::WorkerCleanupStart, s_j,
+                            s_dynamic_job.list_idx);
+            }
+#endif
             CleanupTail(s_j.sb, t);
         }
         __syncthreads();
+#ifdef TAPID_TEST_PIPELINE_TRACE
+        // Cleanup interval END, after the trailing __syncthreads so thread 0's
+        // timestamp covers the CTA's stragglers, not just its own return from
+        // CleanupTail. The s_sop_complete re-test keeps the non-completing
+        // workers silent; it is __shared__ and stable since the broadcast above.
+        if (s_sop_complete && t.linear_id == 0) {
+            WorkerTrace(worker_id, TraceEvent::WorkerCleanupEnd, s_j,
+                        s_dynamic_job.list_idx);
+        }
+#endif
     }
     if (t.linear_id == 0) {
         (*d_config.wsb)[worker_id].status.store(W_RETURNED, cuda::memory_order_release);

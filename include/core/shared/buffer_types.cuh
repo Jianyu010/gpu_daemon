@@ -387,6 +387,35 @@ enum class TraceEvent : uint8_t {
     // record sits in the same globaltimer domain as StampComplete/ParkPublish.
     FirstJobStart,
     LastJobEnd,
+    // Worker-level job intervals (bench visualization, test-only). Emitted by the
+    // worker CTA itself (src/core/device_side/worker/workers.cu PersistentCore):
+    // WorkerStart when the worker ACQUIRES a runnable job from the graph frontier,
+    // WorkerEnd after the job retires (MarkJobFinished + RetireDynamicJob done).
+    // The span is the job's full residence in the worker — acquire, body, and
+    // per-job bookkeeping — because under dynamic tiling thin jobs (~2 us bodies)
+    // pay bookkeeping of the same magnitude and a body-only span would read as
+    // fake idle on the load graph. The two records are paired per worker (they
+    // strictly alternate). Field map for BOTH events:
+    //   source_pool = worker id (0..N_WORKERS_PER_DEVICE-1)
+    //   node_kind   = WorkerOp id (the op this worker ran)
+    //   layer_idx   = job stage_idx
+    //   pc          = job_id (group-local tile)
+    //   source_dblock = dynamic-graph list index
+    //   batch_id    = scoreboard index (ScoreBoardIndexOf)
+    //   clock_ns    = %globaltimer at the emit site (already filled by EmitPipelineTrace)
+    WorkerStart,
+    WorkerEnd,
+    // Worker-level CLEANUP intervals (bench visualization, test-only). The
+    // completing worker CTA runs CleanupTail for the whole batch (the 68 MiB
+    // BufferCleaner inside is real busy time), but coloring it as the last
+    // job's op would misattribute it in the Gantt — so it gets its own pair,
+    // emitted OUTSIDE the WorkerStart/WorkerEnd bar exactly as before. Start
+    // fires from thread 0 just before CleanupTail; End after the trailing
+    // __syncthreads, so the timestamp covers trailing threads too. Field map
+    // matches WorkerStart/WorkerEnd (node_kind carries the triggering job's op
+    // id but readers must ignore it — the host names these "CleanupTail").
+    WorkerCleanupStart,
+    WorkerCleanupEnd,
 };
 
 struct IssueTraceRecord {
@@ -423,7 +452,17 @@ struct IssueTraceRecord {
     uint64_t sm_clock;
 };
 
-static const uint32_t N_TRACE = 4096;
+// 1<<26 = 67.1M records = 33.5M worker intervals per device (4 GiB of trace
+// ring). Dynamic tiling explodes the per-stage job count at low tokens (64-token
+// GEMM stages pick 1x256 tiles -> ~4.3k jobs per stage, 32x the fixed 128x128
+// count); measured cells emit ~1M records/s, and an in1024 x 8-parallel cell
+// overruns a 1<<20 ring several times over — it wrapped mid-run and silently
+// lost full ringfuls (the Gantt then started at a mid-prefill layer). The ring is
+// test-only, allocated per device under TAPID_TEST_PIPELINE_TRACE, and the host
+// readout (ReadAgentTrace) caps the copy at N_TRACE, so the extra 3.9 GiB is
+// invisible to every consumer until the run actually fills it. Downsize to
+// 1<<25 (2 GiB, 16.7M intervals) on a 40GB card if weights run tight.
+static const uint32_t N_TRACE = 1u << 26;
 
 // One shared ring; JobIssuer and SBW both append, so the round index is one atomic across
 // both daemons (a per-daemon home could not give a single monotonic order).
