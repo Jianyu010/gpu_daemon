@@ -46,10 +46,22 @@ __device__ __forceinline__ void RoPEAngle(
 {
     const uint32_t half = rotary_dim / 2u;
     const uint32_t j = (d < half) ? d : (d - half);
-    float freq = 1.0f / __powf(THETA, (float)(2 * j) / (float)rotary_dim);
+    float freq;
+#if defined(TAPID_FA_HF_OPERANDS) && TAPID_FA_HF_OPERANDS
+    // The committed reference materializes non-persistent rotary buffers on
+    // CUDA. Match that device's FP32 power before the reciprocal.
+    const float exponent=__fdiv_rn((float)(2*j),(float)rotary_dim);
+    const float denominator=powf(THETA,exponent);
+    freq=__fdiv_rn(1.f,denominator);
+#else
+    freq = 1.0f / __powf(THETA, (float)(2 * j) / (float)rotary_dim);
+#endif
     float ang = (float)pos * freq;
-    cos_out = __cosf(ang);
-    sin_out = __sinf(ang);
+#if defined(TAPID_FA_HF_OPERANDS) && TAPID_FA_HF_OPERANDS
+    cos_out=cosf(ang);sin_out=sinf(ang);
+#else
+    cos_out = __cosf(ang);sin_out = __sinf(ang);
+#endif
 }
 
 __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
@@ -97,6 +109,20 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
             const bool is_q = (h < NQ);
             const uint32_t head_beg = is_q ? (h * HD) : (K_OFF + (h - NQ) * HD);
             float sq = 0.0f;
+#if defined(TAPID_FA_HF_OPERANDS) && TAPID_FA_HF_OPERANDS
+            if(HD>128u && HD%4u==0u) {
+                float values[4]={};
+                for(uint32_t base=4u*lane;base<HD;base+=128u)
+                    for(uint32_t j=0;j<4u;j++) {
+                        float x=in_row[head_beg+base+j];
+                        values[j]=__fadd_rn(values[j],__fmul_rn(x,x));
+                    }
+                sq=__fadd_rn(__fadd_rn(__fadd_rn(values[0],values[1]),values[2]),values[3]);
+                for(uint32_t off=1u;off<32u;off*=2u)sq=__fadd_rn(sq,__shfl_down_sync(0xffffffffu,sq,off));
+                if(lane==0u)head_inv_rms[ri*N_HEADS+h]=rsqrtf(__fadd_rn(__fmul_rn(sq,1.f/(float)HD),EPS));
+                continue;
+            }
+#endif
             for (uint32_t d = lane; d < HD; d += warpSize) {
                 float v = in_row[head_beg + d];
                 sq += v * v;
@@ -128,11 +154,19 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
                     if (d < half) {
                         uint32_t d2 = d + half;
                         float v2 = in_row[h * HD + d2] * inv_rms * q_scale[d2];
+#if defined(TAPID_FA_HF_OPERANDS) && TAPID_FA_HF_OPERANDS
+                        result=__fsub_rn(__fmul_rn(v,ca),__fmul_rn(v2,sa));
+#else
                         result = v * ca - v2 * sa;
+#endif
                     } else {
                         uint32_t d2 = d - half;
                         float v2 = in_row[h * HD + d2] * inv_rms * q_scale[d2];
+#if defined(TAPID_FA_HF_OPERANDS) && TAPID_FA_HF_OPERANDS
+                        result=__fadd_rn(__fmul_rn(v2,sa),__fmul_rn(v,ca));
+#else
                         result = v2 * sa + v * ca;
+#endif
                     }
                 } else {
                     result = v;
@@ -154,11 +188,19 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
                     if (d < half) {
                         uint32_t d2 = d + half;
                         float v2 = in_row[K_OFF + h * HD + d2] * inv_rms * k_scale[d2];
+#if defined(TAPID_FA_HF_OPERANDS) && TAPID_FA_HF_OPERANDS
+                        result=__fsub_rn(__fmul_rn(v,ca),__fmul_rn(v2,sa));
+#else
                         result = v * ca - v2 * sa;
+#endif
                     } else {
                         uint32_t d2 = d - half;
                         float v2 = in_row[K_OFF + h * HD + d2] * inv_rms * k_scale[d2];
+#if defined(TAPID_FA_HF_OPERANDS) && TAPID_FA_HF_OPERANDS
+                        result=__fadd_rn(__fmul_rn(v2,sa),__fmul_rn(v,ca));
+#else
                         result = v2 * sa + v * ca;
+#endif
                     }
                 } else {
                     result = v;
