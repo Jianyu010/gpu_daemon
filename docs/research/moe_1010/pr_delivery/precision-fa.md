@@ -12,6 +12,6 @@ Frozen evidence: [precision report](https://github.com/BESTTOOLBOX/gpu_daemon/bl
 
 CPU checks for this scope: `python -m pytest -q tests/ut/python/test_fa_denseweight_case.py tests/ut/python/test_fa_mlp_layer_case.py`. Per-branch results are recorded in the PR body.
 
-Diagnostic Python probes are delivered in #224, after their native C symbols, SOP registrations and common helpers exist. They live under `python/tapid/bench/qwen35/`. This PR contains the production arithmetic change; the measured full48 acceptance is a combined-stack result.
+Diagnostic Python probes are delivered in #224, after their native C symbols, SOP registrations and common helpers exist. They live under `python/benchmarks/qwen35/`. This PR contains the production arithmetic change; the measured full48 acceptance is a combined-stack result.
 
 The eight K/V splits (K384) and eager attention core are calibrated for T1024. At other T, generic projection/online softmax remain active even with FA_HF_OPERANDS=1; the runner reports this dispatch condition. No byte-equivalence claim is made for those short shapes.

@@ -12,6 +12,6 @@ Frozen evidence: [precision report](https://github.com/BESTTOOLBOX/gpu_daemon/bl
 
 CPU checks for this scope: `python -m pytest -q tests/ut/python/test_gdn_sop_source.py tests/ut/python/test_gdn_mlp_layer_case.py`. Per-branch results are recorded in the PR body.
 
-Diagnostic Python probes are delivered in #224, after their native C symbols, SOP registrations and common helpers exist. They live under `python/tapid/bench/qwen35/`. This PR contains the production arithmetic change; the measured full48 acceptance is a combined-stack result.
+Diagnostic Python probes are delivered in #224, after their native C symbols, SOP registrations and common helpers exist. They live under `python/benchmarks/qwen35/`. This PR contains the production arithmetic change; the measured full48 acceptance is a combined-stack result.
 
 HF chunk dispatch requires F32, DK=DV=128, head-aligned columns and 256 worker threads; other shapes retain the generic recurrence. The pinned transformers path must be recorded with the oracle (export branch versus triangular solve). The full48 tolerance and saved-file byte comparisons are measured observations, not a claim that upstream always takes the explicit inverse branch.

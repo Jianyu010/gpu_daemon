@@ -10,8 +10,8 @@ The frozen combined implementation was validated on real A800 GPUs before these 
 
 Frozen evidence: [GPU acceptance](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/NIGHT_20261012.md)
 
-CPU checks for this scope: `git diff --check; python -m py_compile python/tapid/bench/moe_worker_timeline.py python/tapid/bench/qwen35/plot_worker_timeline.py`. Per-branch results are recorded in the PR body.
+CPU checks for this scope: `git diff --check; python -m py_compile python/tapid/bench/moe_worker_timeline.py python/benchmarks/qwen35/plot_worker_timeline.py`. Per-branch results are recorded in the PR body.
 
 The frozen capture contains 293748 complete native intervals with no unmatched pairs or ring wrap. The sum of interval durations exactly matches aggregate WorkerOP body time for every captured window.
 
-Review correction: compiled N_TRACE is exported at ABI index 26, and both trace readers size from that library value. Worker body stores end in a device fence. Capture only after every request is fetched and the explicit Window is closed; a live read is a best-effort snapshot, not an atomic commit cursor. Full/wrapped, missing, duplicate, unpaired or inconsistent records are rejected. Python plotting is under `python/tapid/bench/qwen35/plot_worker_timeline.py`; `Session.read_worker_intervals` supplies capacity and invokes the tested decoder.
+Review correction: compiled N_TRACE is exported at ABI index 26, and both trace readers size from that library value. Worker body stores end in a device fence. Capture only after every request is fetched and the explicit Window is closed; a live read is a best-effort snapshot, not an atomic commit cursor. Full/wrapped, missing, duplicate, unpaired or inconsistent records are rejected. Python plotting is under `python/benchmarks/qwen35/plot_worker_timeline.py`; `Session.read_worker_intervals` supplies capacity and invokes the tested decoder.

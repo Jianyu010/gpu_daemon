@@ -7,7 +7,7 @@ import pytest
 torch = pytest.importorskip("torch")
 spec = importlib.util.spec_from_file_location(
     "qwen35_verify", Path(__file__).resolve().parents[3]
-    / "python/tapid/bench/qwen35/qwen35_122b_verify.py")
+    / "python/benchmarks/qwen35/qwen35_122b_verify.py")
 verify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verify)
 
