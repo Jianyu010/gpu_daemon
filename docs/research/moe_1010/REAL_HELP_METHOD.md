@@ -1,6 +1,6 @@
 # Original simulation method on real GPUs
 
-The real-device runner is `python/tapid/bench/qwen35/qwen35_122b_sim_help_timeline.py`.
+The real-device runner is `python/benchmarks/qwen35/qwen35_122b_sim_help_timeline.py`.
 Its policy adapter imports **the existing `HelpManager`**, rather than replacing
 its choices with the newer hottest-expert/EWMA controller.
 
@@ -95,7 +95,7 @@ python scripts/research/moe_1010/build_profile_library.py \
   --gdn-hf-operands --gdn-hf-chunk --fa-hf-operands --moe-hf-ffn \
   --cccl-include ../toolchain/cccl/nvidia/cuda_cccl/include
 
-python python/tapid/bench/qwen35/qwen35_122b_sim_help_timeline.py \
+python python/benchmarks/qwen35/qwen35_122b_sim_help_timeline.py \
   --checkpoint ../data/Qwen3.5-122B-A10B --reference-dir ../data/reference4 \
   --lib build-real-help-timeline/libtapid_profile_py.so \
   --clock-lib ../src/build-mixed-640-b2/libmoe_clock_probe.so \
@@ -103,7 +103,7 @@ python python/tapid/bench/qwen35/qwen35_122b_sim_help_timeline.py \
   --layers 4 --tokens 64 --pool-slots 16 --help-steps 4 --repeats 2 \
   --output-dir ../data/results/new-real-help-timeline
 
-python python/tapid/bench/qwen35/plot_worker_timeline.py \
+python python/benchmarks/qwen35/plot_worker_timeline.py \
   --results ../data/results/new-real-help-timeline \
   --output ../data/results/new-real-help-timeline/figures
 ```

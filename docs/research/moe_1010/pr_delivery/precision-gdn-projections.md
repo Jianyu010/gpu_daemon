@@ -12,6 +12,6 @@ Frozen evidence: [precision report](https://github.com/BESTTOOLBOX/gpu_daemon/bl
 
 CPU checks for this scope: `python -m pytest -q tests/ut/python/test_gdn_prefill_e2e.py tests/ut/python/test_gdn_bench_case.py`. Per-branch results are recorded in the PR body.
 
-Diagnostic Python probes are delivered in #224, after their native C symbols, SOP registrations and common helpers exist. They live under `python/tapid/bench/qwen35/`. This PR contains the production arithmetic change; the measured full48 acceptance is a combined-stack result.
+Diagnostic Python probes are delivered in #224, after their native C symbols, SOP registrations and common helpers exist. They live under `python/benchmarks/qwen35/`. This PR contains the production arithmetic change; the measured full48 acceptance is a combined-stack result.
 
 HF packed B/A stripes require T1024, K3072, BA128 and F32. Other token lengths retain GemmTile. T4/32/64 are tolerance passes, not byte-identity claims. The #224 runner logs applicable arithmetic paths once per input length.

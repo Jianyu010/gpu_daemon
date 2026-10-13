@@ -12,4 +12,4 @@ Frozen evidence: [precision report](https://github.com/BESTTOOLBOX/gpu_daemon/bl
 
 CPU checks for this scope: `python -m pytest -q tests/ut/python/test_bench_ffn.py tests/ut/python/test_bench_expert_weights.py`. Per-branch results are recorded in the PR body.
 
-Diagnostic Python probes are delivered in #224, after their native C symbols, SOP registrations and common helpers exist. They live under `python/tapid/bench/qwen35/`. This PR contains the production arithmetic change; the measured full48 acceptance is a combined-stack result.
+Diagnostic Python probes are delivered in #224, after their native C symbols, SOP registrations and common helpers exist. They live under `python/benchmarks/qwen35/`. This PR contains the production arithmetic change; the measured full48 acceptance is a combined-stack result.
