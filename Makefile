@@ -887,3 +887,20 @@ $(ROUTER_TOPK_TEST_TARGET): tests/ut/models/router_topk_test.cu \
 feed-targets-host-test: | $(BUILD_DIR)
 	$(CXX) -std=c++17 $(INC_FLAGS) tests/ut/core/feed_targets_host_test.cpp -o $(BUILD_DIR)/feed_targets_host_test
 	$(BUILD_DIR)/feed_targets_host_test
+
+# Host-only replica selection gate; assertions remain enabled even in release builds.
+.PHONY: ep-replica-host-test
+HOST_CXX ?= c++
+ep-replica-host-test:
+	@mkdir -p $(BUILD_DIR)
+	$(HOST_CXX) -std=c++17 -O2 -UNDEBUG -Iinclude tests/ut/core/ep_replica_host_test.cpp -o $(BUILD_DIR)/ep_replica_host_test
+	$(BUILD_DIR)/ep_replica_host_test
+
+.PHONY: moe-clock-probe
+moe-clock-probe:
+	@mkdir -p $(BUILD_DIR)
+	$(NVCC) -std=c++17 -arch=$(ARCH) -shared -Xcompiler -fPIC tools/moe_clock_probe.cu -o $(BUILD_DIR)/libmoe_clock.so
+
+ifeq ($(MOE_HF_FFN),1)
+  $(info MOE_HF_FFN=1: opt-in arithmetic calibrated for sm80 / Torch 2.6 FP32; revalidate accuracy and cost on other platforms.)
+endif

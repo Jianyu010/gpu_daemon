@@ -11,3 +11,5 @@ The frozen combined implementation was validated on real A800 GPUs before these 
 Frozen evidence: [GPU acceptance](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/NIGHT_20261012.md)
 
 CPU checks for this scope: `python -m pytest -q tests/ut/python/test_launch_failure.py tests/ut/python/test_bench_session_load_model.py`. Per-branch results are recorded in the PR body.
+
+Every multi-GPU Session, including dense TP/PP, requires mutual direct CUDA P2P because coordination metadata also contains peer pointers. A fabric without peer access has no host-staged fallback. Check `nvidia-smi topo -m` and `torch.cuda.can_device_access_peer` for the selected ranks; initialization reports the failing pair before allocation.

@@ -185,7 +185,7 @@ def _git_commit() -> str:
         return "unknown"
 
 
-def _trace_dict(records) -> dict:
+def _trace_dict(records, ring_capacity) -> dict:
     from tapid.bench.abi import TRACE_EVENT_NAMES
     rows = []
     for record in records:
@@ -202,7 +202,6 @@ def _trace_dict(records) -> dict:
         })
     clocks = [row["clock_ns"] for row in rows if row["clock_ns"]]
     rounds = [row["round"] for row in rows]
-    ring_capacity = 4096  # include/core/shared/buffer_types.cuh::N_TRACE
     highest_round = max(rounds, default=-1)
     wrapped = highest_round >= ring_capacity
     overwritten = max(0, highest_round + 1 - len(rows)) if wrapped else 0
@@ -363,7 +362,8 @@ def run(args) -> list[dict]:
                     diagnostic_trigger = compare.diagnostic_trigger(metrics)
                     identity = rel_rms_identity_check(metrics["rel_rms"], tokens)
                     identity_action = rel_rms_policy(identity, args.expect_rel_rms)
-                trace = session.read_trace(0)
+                ring_capacity = session.abi.trace_capacity
+                trace = session.read_trace(0, ring_capacity)
                 if abi.core_profile_size:
                     snapshot = session.read_core_profile(0)
                     report = profile_to_dict(
@@ -413,7 +413,7 @@ def run(args) -> list[dict]:
                         args.expect_rel_rms, identity,
                     )
                 ),
-                "pipeline_trace": _trace_dict(trace),
+                "pipeline_trace": _trace_dict(trace, ring_capacity),
                 "critical_path": correlate_critical_path(trace, token_count=tokens),
                 })
                 path = args.output_dir / output_filename(tokens, mode, repeat)
