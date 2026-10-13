@@ -133,7 +133,9 @@ __device__ uint64_t CoreWorkerOnBodyComplete(
     CoreWorkerOpProfile& op = worker.op[(uint8_t)job.func_type];
     CoreDurationAdd(op.body, now >= body_start_ns ? now - body_start_ns : 0u);
     if (expert_id <= (uint32_t)MAX_EXPERTS_PER_LAYER && job.sb->input != nullptr) {
-        const uint32_t layer = job.sb->input->layer_idx;
+        const uint32_t pc = job.sb->input->pc;
+        const uint32_t layer = d_config.program && pc < d_config.program->n_steps
+            ? d_config.program->steps[pc].layer_idx : job.sb->input->layer_idx;
         if (layer < (uint32_t)MAX_LAYERS) {
             atomicAdd(reinterpret_cast<unsigned long long*>(
                 &profile->expert_jobs[layer][expert_id]), 1ull);
