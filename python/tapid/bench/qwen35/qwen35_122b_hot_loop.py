@@ -16,7 +16,7 @@ from pathlib import Path
 import sys
 import time
 
-ROOT=Path(__file__).resolve().parents[3]
+ROOT=Path(__file__).resolve().parents[4]
 sys.path[:0]=[str(ROOT),str(ROOT/'python'),str(Path(__file__).parent)]
 from tapid.bench.moe_acceptance import atomic_json,expert_compute_evidence,run_provenance,sha256_file
 from tapid.bench.moe_controller import ReplicaController
@@ -150,7 +150,7 @@ def run(args,report,timeline):
         _,cost=replicate_expert(session,template,1,[],timeline,'calibration',slot=slot,timeout_ms=args.timeout_ms)
         session.clear_expert_weights(1,timeout_ms=args.timeout_ms)
         controller=ReplicaController({(0,e):0 for e in range(loader.NUM_EXPERTS)},
-            {1:torch.cuda.mem_get_info(args.gpus[1])[0]+weight_bytes},weight_bytes=weight_bytes,
+            {1:torch.cuda.mem_get_info(args.gpus[1])[0]},weight_bytes=weight_bytes,
             copy_cost_ms=cost['service_ready_ms'],workers=layout.n_workers,
             alpha=args.alpha,cooldown_ms=args.cooldown_ms,hbm_reserve_bytes=args.hbm_reserve_mib*1024*1024)
         report.update(calibration=cost,queue_semantics='actual waiting host requests; per-expert service forecast from measured completed work',

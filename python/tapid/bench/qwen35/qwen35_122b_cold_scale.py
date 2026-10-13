@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT), str(ROOT / "python"), str(Path(__file__).parent)]
 from tapid.bench.moe_acceptance import (COLD_BUDGET_METRICS, atomic_json,
     expert_compute_evidence, recorded_run, run_provenance, write_run_report)
@@ -135,7 +135,7 @@ def command(a,kind,repeat):
 
 
 def parent(a):
-    root=Path(__file__).resolve().parents[3]
+    root=Path(__file__).resolve().parents[4]
     sys.path.insert(0,str(root/"python"))
     from tapid.bench.moe_metrics import Timeline,analyse
     if len(a.gpus)!=a.baseline_ranks+a.delta or len(set(a.gpus))!=len(a.gpus):

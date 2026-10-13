@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-PATH = Path(__file__).resolve().parents[2] / "st" / "real_weights" / "qwen35_122b_help_ab.py"
+PATH = Path(__file__).resolve().parents[3] / "python" / "tapid" / "bench" / "qwen35" / "qwen35_122b_help_ab.py"
 SPEC = importlib.util.spec_from_file_location("qwen35_help_ab_under_test", PATH)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)

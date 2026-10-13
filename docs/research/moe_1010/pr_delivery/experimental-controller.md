@@ -10,6 +10,6 @@ The frozen combined implementation was validated on real A800 GPUs before these 
 
 Frozen evidence: [GPU acceptance](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/NIGHT_20261012.md)
 
-CPU checks for this scope: `python -m pytest -q tests/ut/python/test_moe_balance.py tests/ut/python/test_moe_controller.py tests/ut/python/test_qwen35_help_ab.py`. Per-branch results are recorded in the PR body.
+CPU checks for this scope: `python -m pytest -q tests/ut/python/test_moe_balance.py tests/ut/python/test_moe_controller.py tests/ut/python/test_qwen35_help_ab.py tests/ut/python/test_moe_metrics.py`. Per-branch results are recorded in the PR body.
 
 Maintain this PR as a draft unless this alternative policy is desired. Eight-card execution is not verified.
