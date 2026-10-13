@@ -357,3 +357,7 @@ constexpr tapid::KernelDescriptor ROUTER_TOPK_DESC{
 
 REGISTER_WORKER_OP(qwen35_122b_router_topk, qwen35_122b::op::RouterTopk,
                    RouterTopkBody, ROUTER_TOPK_DESC);
+
+#if defined(TAPID_MOE_HF_FFN) && TAPID_MOE_HF_FFN
+static_assert(TAPID_ROUTER_ACCUMULATION >= 2, "HF top-k ties require softmax probabilities");
+#endif

@@ -904,3 +904,9 @@ moe-clock-probe:
 ifeq ($(MOE_HF_FFN),1)
   $(info MOE_HF_FFN=1: opt-in arithmetic calibrated for sm80 / Torch 2.6 FP32; revalidate accuracy and cost on other platforms.)
 endif
+
+.PHONY: qwen35-topk-host-test
+qwen35-topk-host-test:
+	@mkdir -p $(BUILD_DIR)
+	$(HOST_CXX) -std=c++17 -O2 -UNDEBUG -I. tests/ut/models/qwen35_topk_host_test.cpp -o $(BUILD_DIR)/qwen35_topk_host_test
+	$(BUILD_DIR)/qwen35_topk_host_test
