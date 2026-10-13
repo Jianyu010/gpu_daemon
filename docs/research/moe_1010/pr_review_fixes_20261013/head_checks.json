@@ -11,173 +11,207 @@
   },
   {
     "pr": 211,
-    "sha": "ea0b0b5dd9faebc87016ac28cff510e61f63fdf2",
+    "sha": "0a9b5d17548ef7dd15de6f0da67fcd5890a25c73",
     "base": "codex/besttoolbox-1013-moe-base",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 6.9126204589847475,
-    "summary": "377 passed, 9 skipped in 4.33s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 10.457907417,
+    "summary": "377 passed, 9 skipped in 7.36s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 212,
-    "sha": "6ea1176dbaed948c5544f30bdea7c4b7470aeb3f",
+    "sha": "c98effc347a72b6fc7028815dea33bcdaf33f650",
     "base": "codex/besttoolbox-1013-moe-capacity",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.663579749991186,
-    "summary": "378 passed, 9 skipped in 4.94s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.559682625000001,
+    "summary": "378 passed, 9 skipped in 4.43s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 213,
-    "sha": "fc142e2d252790ee862088120b79abd3de6b58c2",
+    "sha": "e169aad372bea7a4333ed893221f1a32001348c3",
     "base": "codex/besttoolbox-1013-ep-router-map",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.074236167012714,
-    "summary": "378 passed, 9 skipped in 4.40s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.548948834000001,
+    "summary": "378 passed, 9 skipped in 4.49s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 214,
-    "sha": "326922c05f8a92d0dfaf414b6ac1d0b8b3d497c9",
+    "sha": "b30990a412373cb2dcacfabecd33faa84d98b114",
     "base": "codex/besttoolbox-1013-ep-publication",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.114180959004443,
-    "summary": "379 passed, 9 skipped in 4.38s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.505821165999997,
+    "summary": "379 passed, 9 skipped in 4.41s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 215,
-    "sha": "d557cb931c548c41161302edf2a83b91ec496d0d",
+    "sha": "8104ed622052b1205f34a6076a780ded598f531c",
     "base": "codex/besttoolbox-1013-multigpu-launch",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.068488250020891,
-    "summary": "393 passed, 9 skipped in 4.39s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.588613000000002,
+    "summary": "393 passed, 10 skipped in 4.46s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 216,
-    "sha": "77a7bc9a561fc55c47f5eda0fd0709d5c8c6952e",
+    "sha": "bbfce0feb1801eef54ba5f58f4e28ce3314e09e0",
     "base": "codex/besttoolbox-1013-moe-profile-window",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.07806579201133,
-    "summary": "393 passed, 9 skipped in 4.37s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.566878582999998,
+    "summary": "393 passed, 10 skipped in 4.41s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 217,
-    "sha": "499e225902537be1cea861d73c4fc22523f78350",
+    "sha": "20fca4d9c7cfee8ead989c839b0a0f582e8c179b",
     "base": "codex/besttoolbox-1013-precision-router-norm",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.035677832987858,
-    "summary": "393 passed, 9 skipped in 4.37s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.917561833000001,
+    "summary": "393 passed, 10 skipped in 4.74s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 218,
-    "sha": "46a69a481707042f4c3ba19d5a89befcc0b22d39",
+    "sha": "a2c4ebc1a98d548112e640fa784ba2069482ea16",
     "base": "codex/besttoolbox-1013-precision-gdn-projections",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.105952707992401,
-    "summary": "393 passed, 9 skipped in 4.37s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.680594583000001,
+    "summary": "393 passed, 10 skipped in 4.56s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 219,
-    "sha": "627b5494ee6ea9c7d7cf218e0d869cf56a1ca66f",
+    "sha": "36b7ce54d742d84d56c3e9ce2e0efab1776ba786",
     "base": "codex/besttoolbox-1013-precision-gdn-chunk",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.4695829169941135,
-    "summary": "393 passed, 9 skipped in 4.69s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.605854833000009,
+    "summary": "393 passed, 10 skipped in 4.43s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 220,
-    "sha": "88759a5e8a4c5fe95ed212fc46876a67e1e25675",
+    "sha": "1bed3246fddc2f11ffc86fa64dac03454a8ffa2d",
     "base": "codex/besttoolbox-1013-precision-fa",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.157087833009427,
-    "summary": "393 passed, 9 skipped in 4.42s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.650890000000004,
+    "summary": "393 passed, 10 skipped in 4.45s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 221,
-    "sha": "5ddf46fe545c520749e966f02878d829dc79df6a",
+    "sha": "77d028232d836d1e29c99c55d449ce2c40c3da89",
     "base": "codex/besttoolbox-1013-precision-expert-ffn",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.147029042011127,
-    "summary": "393 passed, 9 skipped in 4.39s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.699907374999995,
+    "summary": "393 passed, 10 skipped in 4.47s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 222,
-    "sha": "7a3d591701c3997f1bf22994a1a9a1bfcee7ca41",
+    "sha": "4ee5ce7a6167415d18298831943aa382a22acb82",
     "base": "codex/besttoolbox-1013-precision-ep-combine",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.088498791999882,
-    "summary": "393 passed, 9 skipped in 4.37s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.698000666999988,
+    "summary": "393 passed, 10 skipped in 4.49s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 223,
-    "sha": "8c6a6e2acc50468aae6b22935216eb1ea8ff6fff",
+    "sha": "e365a4d482d41a665cce86c4500f97d5fd5d6878",
     "base": "codex/besttoolbox-1013-precision-topk-ties",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.158028042002115,
-    "summary": "406 passed, 9 skipped in 4.45s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.665713666000002,
+    "summary": "406 passed, 10 skipped in 4.47s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 224,
-    "sha": "45a1d759325c7460e9616c0ac4f46d44323beed8",
+    "sha": "8fe181dccf770c79fb3f0e22cc88f2bd51a62932",
     "base": "codex/besttoolbox-1013-worker-timeline",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.217257334006717,
-    "summary": "426 passed, 9 skipped in 4.48s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.93498920799999,
+    "summary": "426 passed, 10 skipped in 4.56s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 225,
-    "sha": "c089a0fd5a677f2d949d5d56580999ab9ab693e5",
+    "sha": "37e636e1c1463c144d8bce62e0d73e51024d469c",
     "base": "codex/besttoolbox-1013-moe-migration",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.304737958998885,
-    "summary": "429 passed, 9 skipped in 4.55s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.808071499999997,
+    "summary": "429 passed, 10 skipped in 4.61s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 226,
-    "sha": "1a486bfd7b14bc23c38acebd668f66cb9a7e42c4",
+    "sha": "ff9c794b416f5b9c1a92c29a1678bda42edbdf37",
     "base": "codex/besttoolbox-1013-simulation-help",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.462091583001893,
-    "summary": "436 passed, 9 skipped in 4.71s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.941349542000012,
+    "summary": "436 passed, 10 skipped in 4.71s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 227,
-    "sha": "273b07f0d7614503c99d56a7541aff3e837cbde5",
+    "sha": "21e0255f551c31d57aef254a5fec36eb3774345a",
     "base": "codex/besttoolbox-1013-precision-full48-audit",
     "python_returncode": 0,
     "lints_returncode": 0,
-    "wall_seconds": 7.3012189169821795,
-    "summary": "453 passed, 9 skipped in 4.58s",
-    "sdk_cuda_compilation": "skipped: no local nvcc"
+    "wall_seconds": 7.872163582999988,
+    "summary": "453 passed, 10 skipped in 4.66s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   },
   {
     "pr": 228,
@@ -188,5 +222,17 @@
     "wall_seconds": 6.659237417014083,
     "summary": "287 passed, 8 skipped in 4.00s",
     "sdk_cuda_compilation": "skipped: no local nvcc"
+  },
+  {
+    "pr": 229,
+    "sha": "dbdf28f3ac3f1b8f35d070c0cf6215b4c6d5d65c",
+    "base": "codex/besttoolbox-1013-precision-full48-audit",
+    "python_returncode": 0,
+    "lints_returncode": 0,
+    "wall_seconds": 7.871495416000016,
+    "summary": "441 passed, 10 skipped in 4.63s",
+    "sdk_cuda_compilation": "skipped: no local nvcc",
+    "lint_trusted_sha": "0cec6e5a766306f29259b4ba16edbfdc72c55d4c",
+    "lint_scope": "local proposed trusted contracts, not online status"
   }
 ]

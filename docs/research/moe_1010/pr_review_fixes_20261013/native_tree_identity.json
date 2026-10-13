@@ -8,5 +8,7 @@
     "include",
     "src",
     "models"
-  ]
+  ],
+  "abi_test_repair_sha": "ff9c794b416f5b9c1a92c29a1678bda42edbdf37",
+  "abi_test_repair_native_identical": true
 }
