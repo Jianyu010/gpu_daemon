@@ -114,9 +114,9 @@ Reading the numbers:
   (`include/core/shared/buffer_types.cuh`).
 * **Big cells.** Above 2M intervals the JSON keeps stats only (the raw array
   would be a multi-hundred-MB file) and the Gantt renders grid-merged — per
-  worker × time-bin, ops stacked with bar height = that bin's true busy
-  fraction (blank space stays real idle; colored area reconciles against the
-  busy% table). Stats always come from the full interval list.
+  worker × time-bin, ops laid out at full lane height with colored width =
+  that bin's true busy time (blank stays real idle; colored area reconciles
+  against the busy% table). Stats always come from the full interval list.
 
 ## Machine-specific paths
 
