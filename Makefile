@@ -895,3 +895,8 @@ ep-replica-host-test:
 	@mkdir -p $(BUILD_DIR)
 	$(HOST_CXX) -std=c++17 -O2 -UNDEBUG -Iinclude tests/ut/core/ep_replica_host_test.cpp -o $(BUILD_DIR)/ep_replica_host_test
 	$(BUILD_DIR)/ep_replica_host_test
+
+.PHONY: moe-clock-probe
+moe-clock-probe:
+	@mkdir -p $(BUILD_DIR)
+	$(NVCC) -std=c++17 -arch=$(ARCH) -shared -Xcompiler -fPIC tools/moe_clock_probe.cu -o $(BUILD_DIR)/libmoe_clock.so
