@@ -118,7 +118,7 @@ python scripts/research/moe_1010/build_profile_library.py \
   --token-buffers 15 --router-accum 5 \
   --gdn-hf-operands --gdn-hf-chunk --fa-hf-operands --moe-hf-ffn \
   --cccl-include ../toolchain/cccl/nvidia/cuda_cccl/include
-python tests/st/real_weights/qwen35_122b_streamed.py \
+python python/tapid/bench/qwen35/qwen35_122b_streamed.py \
   --checkpoint ../data/Qwen3.5-122B-A10B --reference-dir ../data/reference48 \
   --lib build-accuracy-long/libtapid_profile_py.so \
   --output-dir ../data/results/new-accuracy-full48 --layers 48 \

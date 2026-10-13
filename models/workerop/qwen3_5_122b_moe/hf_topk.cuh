@@ -1,8 +1,14 @@
 #ifndef TAPID_QWEN35_HF_TOPK_CUH
 #define TAPID_QWEN35_HF_TOPK_CUH
+#include <cstdint>
+#ifdef __CUDACC__
 #include <cuda_runtime.h>
+#define TAPID_TOPK_INLINE __host__ __device__ __forceinline__
+#else
+#define TAPID_TOPK_INLINE inline
+#endif
 namespace qwen35_122b::accuracy {
-__device__ __forceinline__ void TopkSwap(float* keys,uint32_t* ids,bool* valid,
+TAPID_TOPK_INLINE void TopkSwap(float* keys,uint32_t* ids,bool* valid,
     uint32_t pos,uint32_t other,bool direction) {
     const bool swap=(keys[pos]>keys[other] && valid[pos]) || !valid[other];
     if(swap==direction) {
@@ -14,7 +20,7 @@ __device__ __forceinline__ void TopkSwap(float* keys,uint32_t* ids,bool* valid,
 // Pinned Torch CUDA top-k: gather >kth by index, append kth ties, then the
 // unstable padded-32 bitonic network. Equal probabilities affect grouped sum
 // order. No fixture rows, expert IDs, probabilities or activations are stored.
-__device__ __forceinline__ void Topk256Eight(const float* probabilities,float* top_values,uint32_t* top_ids) {
+TAPID_TOPK_INLINE void Topk256Eight(const float* probabilities,float* top_values,uint32_t* top_ids) {
     float keys[32]={};uint32_t ids[32]={};bool valid[32]={};
     const float threshold=top_values[7];uint32_t found=0u;
     for(uint32_t e=0;e<256u;e++)if(probabilities[e]>threshold) {
@@ -34,4 +40,5 @@ __device__ __forceinline__ void Topk256Eight(const float* probabilities,float* t
     for(uint32_t i=0;i<8u;i++){top_values[i]=keys[i];top_ids[i]=ids[i];}
 }
 }
+#undef TAPID_TOPK_INLINE
 #endif
