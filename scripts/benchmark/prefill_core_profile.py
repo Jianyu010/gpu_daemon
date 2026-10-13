@@ -202,7 +202,10 @@ def _trace_dict(records) -> dict:
         })
     clocks = [row["clock_ns"] for row in rows if row["clock_ns"]]
     rounds = [row["round"] for row in rows]
-    ring_capacity = 4096  # include/core/shared/buffer_types.cuh::N_TRACE
+    # Mirror of include/core/shared/buffer_types.cuh::N_TRACE (1 << 26); kept
+    # as a plain literal because ring_capacity_contract.sh greps both values
+    # with a digits-only regex.
+    ring_capacity = 67108864
     highest_round = max(rounds, default=-1)
     wrapped = highest_round >= ring_capacity
     overwritten = max(0, highest_round + 1 - len(rows)) if wrapped else 0
