@@ -1,5 +1,6 @@
 import pytest
 from tapid.bench.moe_metrics import SCHEMA, analyse, imbalance, worker_utilisation, worker_body_occupancy
+from tapid.bench.moe_balance import Demand, Helper, HotReplicaPolicy
 
 
 def event(op, name, ns, **fields):
@@ -75,3 +76,24 @@ def test_idle_eligible_ranks_and_worker_normalisation():
     assert worker_utilisation(1000,10,200) == .5
     with pytest.raises(ValueError):worker_utilisation(2100,10,200)
 
+
+def test_policy_accounts_for_transfer_cost_capacity_and_cooldown():
+    policy=HotReplicaPolicy(cooldown_ms=50)
+    d=Demand(34,21,0,100,1_000_000)
+    helpers=[Helper(1,2_000_000,0,1_000_000), Helper(2,500_000,0,1_000_000)]
+    choice=policy.choose([d],helpers,[100,0,0],0)
+    assert choice.helper == 1 and choice.predicted_tmt_ms == 1
+    policy.reserve(choice)
+    assert policy.choose([d],helpers,[100,0,0],1) is None
+    policy.finish(choice,2,success=False)
+    assert policy.choose([d],helpers,[100,0,0],49_000_000) is None
+    assert policy.choose([d],helpers,[100,0,0],51_000_000).helper == 1
+    assert policy.choose([d],[Helper(1,2_000_000,0,1000)],[100,0],60_000_000) is None
+
+
+def test_reserved_bytes_prevent_double_booking_helper_hbm():
+    policy=HotReplicaPolicy()
+    helper=[Helper(1,1_500_000,0,1_000_000)]
+    a=policy.choose([Demand(0,7,0,100,1_000_000)],helper,[100,0],0)
+    policy.reserve(a)
+    assert policy.choose([Demand(1,8,0,100,1_000_000)],helper,[100,0],0) is None
