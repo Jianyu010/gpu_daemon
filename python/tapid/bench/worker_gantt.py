@@ -207,6 +207,11 @@ def try_render_worker_gantt(intervals: list[dict], t0_ns: int, path, title: str)
 
     fig, ax = plt.subplots(figsize=(14, 10))
     for name in funcs:
+        if name not in by_op:
+            # Grid-merged renders only carry ops that DOMINATE at least one
+            # bin — a rare op can have real total time yet win no cell. Its
+            # legend entry (built from full-data totals below) stays.
+            continue
         verts = []
         for x0, w, worker in by_op[name]:
             verts.append(((x0, worker), (x0 + w, worker),
