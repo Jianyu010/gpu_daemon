@@ -72,7 +72,7 @@ DEFAULT_TOKEN_LENGTHS = (4, 32, 64, 1024)
 # Gate -> number of physical GPUs the session must launch (and the logical ids
 # used are 0..n-1). Blocked gates are absent here and handled by blocker_for().
 GATE_GPU_COUNT = {
-    "single": 1, "ep2": 2, "ep2-skew": 2, "ep4": 4, "k2": 2, "redeploy": 2,
+    "single": 1, "ep2": 2, "ep2-skew": 2, "ep4": 4, "ep8": 8, "k2": 2, "redeploy": 2,
     "afd-1a1f": 2, "afd-2a2f": 4, "afd-1a3f": 4,
 }
 
@@ -339,7 +339,7 @@ def run_mode(session, mode, raw, gpu_ids, references, token_lengths, args) -> di
     """Execute one mode's control flow against an open session (duck-typed, so it
     is CPU-testable with a fake Session). Returns the per-length result dict."""
     results: dict = {}
-    if mode in ("single", "ep2", "ep2-skew", "ep4", "afd-1a1f", "afd-2a2f", "afd-1a3f"):
+    if mode in ("single", "ep2", "ep2-skew", "ep4", "ep8", "afd-1a1f", "afd-2a2f", "afd-1a3f"):
         _load_one(session, mode, raw, gpu_ids, args)
         for length in token_lengths:
             results[str(length)] = _run_length(
@@ -471,6 +471,9 @@ def run(args) -> dict:
         raise ValueError("--lib is required for a CUDA run (omit it only with --check-only)")
 
     abi = Abi(args.lib)
+    from tapid.bench.abi import MAX_DEVICES, N_ROWS_BUFFER
+    if len(gpu_ids) > abi[MAX_DEVICES] or max(token_lengths)*(moe_loader.TOPK+2) > abi[N_ROWS_BUFFER]:
+        raise ValueError("GPU count or ten-contribution combine exceeds library capacity")
     report["pipeline_names"] = list(moe_loader.ep_pipeline(abi).names)
     report["source_sha"] = _git_sha()
     report["library_sha"] = _sha256(abi.path)
@@ -522,7 +525,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mode", required=True,
-                        choices=["single", "ep2", "ep2-skew", "ep4", "k2",
+                        choices=["single", "ep2", "ep2-skew", "ep4", "ep8", "k2",
                                  "redeploy", "afd-1a1f", "afd-2a2f", "afd-1a3f", "full48"],
                         help="which gate to run (blocked gates exit 3 with a reason)")
     parser.add_argument("--checkpoint", type=Path, required=True)

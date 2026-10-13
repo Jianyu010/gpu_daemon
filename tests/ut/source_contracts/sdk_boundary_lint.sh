@@ -378,12 +378,14 @@ search 'load_model'           include/tapid/pipeline.cuh
 #    the other half: what the public headers must provide for themselves.
 #    Needs nvcc — skipped (with a notice) on hosts without it; CI/docker has it.
 if command -v nvcc >/dev/null 2>&1; then
+  _sc_include_args=()
+  if [ -n "${CCCL_INCLUDE:-}" ]; then _sc_include_args+=("-I${CCCL_INCLUDE}"); fi
   _sc_tmp="$(mktemp -d)"
   trap 'rm -rf "$_sc_tmp"' EXIT
   for h in include/tapid/*.cuh; do
     hn="$(basename "$h")"
     printf '#include "tapid/%s"\n' "$hn" > "$_sc_tmp/lone.cu"
-    if ! nvcc -Iinclude -I. -std=c++17 -arch="${ARCH:-sm_80}" -rdc=true -c "$_sc_tmp/lone.cu" \
+    if ! nvcc "${_sc_include_args[@]}" -Iinclude -I. -std=c++17 -arch="${ARCH:-sm_80}" -rdc=true -c "$_sc_tmp/lone.cu" \
          -o "$_sc_tmp/lone.o" > "$_sc_tmp/lone.log" 2>&1; then
       echo "public header not self-contained: $h" >&2
       cat "$_sc_tmp/lone.log" >&2
