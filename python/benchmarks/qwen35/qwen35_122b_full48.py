@@ -6,7 +6,7 @@ import json
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT), str(ROOT / 'python'), str(Path(__file__).parent)]
 import torch
 from safetensors.torch import load_file

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "python"))
 from tapid.bench.moe_acceptance import atomic_json, sha256_file, source_manifest
 

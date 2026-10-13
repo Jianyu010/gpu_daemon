@@ -85,7 +85,7 @@ Done and pushed in this continuation (all on `origin/codex/issue188-ep`):
 
 - `13a1ec7` — the four-layer `qwen3_5_122b_moe.loader` + memory-safe unit test. `tests/ut/python` (minus `real_weights`) 169 passed / 8 skipped on hp-laptop (torch 2.14 CPU, no transformers). Loader `--check-only`/shape check against the real checkpoint passes: 71 raw tensors, 44 dense, 1028 expert pairs, 10,811,662,592 params.
 - `f98ae05` — `ComputeExpertPlacement` (pure host helper in `buffer_types.cuh`) + `expert_placement_test` covering the layer-agnostic consistency rule, shared-256 self-lane, old-column reset, and peer-column preservation. gpu_node gate `5 passed, 0 failed` (host-only, no GPU).
-- `fd02d48` — `python/tapid/bench/qwen35/qwen35_122b_g2_1.py` G2.1 runner (final-hidden golden compare + `--check-only`).
+- `fd02d48` — `python/benchmarks/qwen35/qwen35_122b_g2_1.py` G2.1 runner (final-hidden golden compare + `--check-only`).
 
 Previously pushed (already in this branch, worth one sentence each before this shift): `08136bf` (mixer TU linking), `538d052` (router-map publish on bind), `d98b8c5` (load-model dense+expert bundles). All are reflected in the EP plan progress table.
 
@@ -96,7 +96,7 @@ Previously pushed (already in this branch, worth one sentence each before this s
    ```
    ssh gpu_node 'cd /data/ljy/worktrees/mc-ep && PYTHONPATH=python \
      gpu run --gpus 1 --wait --timeout 90m -- \
-       python3 python/tapid/bench/qwen35/qwen35_122b_g2_1.py \
+       python3 python/benchmarks/qwen35/qwen35_122b_g2_1.py \
          --checkpoint /data/models/Qwen3.5-122B-A10B \
          --reference-dir /data/ljy/g2_1/qwen35-122b-4layer-reference-20260925 \
          --lib /data/ljy/worktrees/mc-ep/build/libtapid_py.so --gpu 0'

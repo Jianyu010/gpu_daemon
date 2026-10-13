@@ -222,7 +222,7 @@ def main(argv=None) -> int:
 
     # Locate the worktree: prefer --repo, else the repo containing this repo's loader.
     if repo is None:
-        repo = Path(__file__).resolve().parents[4]
+        repo = Path(__file__).resolve().parents[3]
     repo = repo.resolve()
     for entry in (str(repo), str(repo / "python")):
         if entry not in sys.path:

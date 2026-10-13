@@ -2,7 +2,7 @@
 """Real-weight prefill Window check: two requests, actual bodies and closed capture."""
 from pathlib import Path
 import argparse,csv,json,sys,time
-ROOT=Path(__file__).resolve().parents[4]
+ROOT=Path(__file__).resolve().parents[3]
 sys.path[:0]=[str(ROOT),str(ROOT/'python'),str(Path(__file__).parent)]
 
 def main():

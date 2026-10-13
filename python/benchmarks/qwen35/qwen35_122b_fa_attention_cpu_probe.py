@@ -2,7 +2,7 @@
 """CPU order screens on saved real HF QK/PV operands and outputs."""
 import argparse,ctypes,json,sys
 from pathlib import Path
-ROOT=Path(__file__).resolve().parents[4];sys.path[:0]=[str(ROOT),str(ROOT/"python")]
+ROOT=Path(__file__).resolve().parents[3];sys.path[:0]=[str(ROOT),str(ROOT/"python")]
 def main():
     import numpy as np
     from tapid.bench.moe_acceptance import atomic_json

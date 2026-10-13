@@ -5,7 +5,7 @@ import ctypes
 import json
 from pathlib import Path
 import sys
-ROOT=Path(__file__).resolve().parents[4]
+ROOT=Path(__file__).resolve().parents[3]
 sys.path[:0]=[str(ROOT),str(ROOT/'python')]
 from tapid.bench.moe_acceptance import atomic_json,sha256_file
 

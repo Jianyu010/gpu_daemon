@@ -2,7 +2,7 @@
 """Generic lane/unroll screens for real small-row HF Down projections."""
 import argparse,ctypes,itertools,json,sys
 from pathlib import Path
-ROOT=Path(__file__).resolve().parents[4];sys.path[:0]=[str(ROOT),str(ROOT/"python"),str(Path(__file__).parent)]
+ROOT=Path(__file__).resolve().parents[3];sys.path[:0]=[str(ROOT),str(ROOT/"python"),str(Path(__file__).parent)]
 def main():
     import torch
     import torch.nn.functional as F

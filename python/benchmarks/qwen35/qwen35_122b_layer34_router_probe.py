@@ -2,7 +2,7 @@
 """Test layer-34 mixer/router in isolation on exact HF layer-33 residual."""
 from pathlib import Path
 import argparse,json,sys
-ROOT=Path(__file__).resolve().parents[4]
+ROOT=Path(__file__).resolve().parents[3]
 sys.path[:0]=[str(ROOT),str(ROOT/'python'),str(Path(__file__).parent)]
 import torch
 from safetensors import safe_open

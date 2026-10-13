@@ -70,7 +70,7 @@ def cpu_preflight(torch):
 def main():
     args = parse_args()
     sys.path[:0] = [str(args.repo_root), str(args.repo_root / "python"),
-                    str(args.repo_root / "python/tapid/bench/qwen35")]
+                    str(args.repo_root / "python/benchmarks/qwen35")]
     import torch
     from safetensors import safe_open
     from models.model_assembly.qwen3_5_122b_moe import loader

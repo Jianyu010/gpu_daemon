@@ -3,7 +3,7 @@
 import argparse,ctypes,json
 from pathlib import Path
 import sys
-ROOT=Path(__file__).resolve().parents[4]
+ROOT=Path(__file__).resolve().parents[3]
 sys.path[:0]=[str(ROOT),str(ROOT/"python"),str(Path(__file__).parent)]
 def main():
     import torch

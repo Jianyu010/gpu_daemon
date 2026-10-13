@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT), str(ROOT / "python"), str(Path(__file__).parent)]
 from tapid.bench.moe_acceptance import atomic_json, run_provenance, sha256_file
 

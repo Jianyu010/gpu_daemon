@@ -2,7 +2,7 @@
 """CPU-only: test whether one near-boundary expert swap predicts a MoE error."""
 from pathlib import Path
 import argparse,json,sys
-ROOT=Path(__file__).resolve().parents[4]
+ROOT=Path(__file__).resolve().parents[3]
 sys.path[:0]=[str(ROOT),str(ROOT/'python')]
 import torch
 from safetensors import safe_open

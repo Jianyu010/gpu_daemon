@@ -33,7 +33,7 @@ repeats disagree bitwise, the gate FAILS — it is not relaxed to a tolerance.
 
 Run (queued; never ``gpu reserve``):
     gpu run --gpus 2 --wait 30m --timeout 90m -- \
-      python3 python/tapid/bench/qwen35/qwen35_122b_g2_multi.py \
+      python3 python/benchmarks/qwen35/qwen35_122b_g2_multi.py \
         --mode ep2 --checkpoint /data/models/Qwen3.5-122B-A10B \
         --reference-dir /data/ljy/g2_1/qwen35-122b-4layer-reference-20260925 \
         --lib /data/ljy/worktrees/mc-ep/build/libtapid_py.so --gpus 0 1 \
@@ -52,7 +52,7 @@ import sys
 import time
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
+REPO_ROOT = Path(__file__).resolve().parents[3]
 for _p in (REPO_ROOT, REPO_ROOT / "python", REPO_ROOT / "tests" / "st" / "real_weights"):
     _p = str(_p)
     if _p not in sys.path:

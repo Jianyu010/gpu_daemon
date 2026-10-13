@@ -19,7 +19,7 @@ import sys
 import time
 from typing import Mapping, Sequence
 
-REPO_ROOT = Path(__file__).resolve().parents[4]
+REPO_ROOT = Path(__file__).resolve().parents[3]
 for _path in (REPO_ROOT, REPO_ROOT / "python"):
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
