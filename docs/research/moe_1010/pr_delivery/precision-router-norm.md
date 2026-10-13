@@ -11,3 +11,5 @@ The frozen combined implementation was validated on real A800 GPUs before these 
 Frozen evidence: [precision report](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/PRECISION_20261013.md)
 
 CPU checks for this scope: `python -m pytest -q tests/ut/python/test_qwen35_verify.py tests/ut/python/test_qwen35_122b_loader.py`. Per-branch results are recorded in the PR body.
+
+Diagnostic Python probes are delivered in #224, after their native C symbols, SOP registrations and common helpers exist. They live under `python/tapid/bench/qwen35/`. This PR contains the production arithmetic change; the measured full48 acceptance is a combined-stack result.

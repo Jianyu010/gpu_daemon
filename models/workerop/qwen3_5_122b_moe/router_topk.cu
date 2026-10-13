@@ -347,7 +347,7 @@ constexpr tapid::KernelDescriptor ROUTER_TOPK_DESC{
     1u, 3u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
     StageShape::RowReduce,
-    /*smem_bytes=*/TAPID_ROUTER_ACCUMULATION == 1
+    /*smem_bytes=*/TAPID_ROUTER_ACCUMULATION >= 1
         ? (tapid::capacity::kThreadsPerWorker / 32u) * kNumExperts * sizeof(float) : 0u,
     /*max_job_rows=*/0u, /*max_job_cols=*/0u, /*max_job_elems=*/0u};
 
