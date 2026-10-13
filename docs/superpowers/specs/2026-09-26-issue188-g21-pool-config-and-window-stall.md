@@ -32,7 +32,7 @@ the pyshim's default 4-slab pool (`SETFLAGS_pyshim` pins `TAPID_TEST_WORK_SLABS=
 The G2.1 default `Deployment()` carries `inflight_quota=0`, which makes
 `CheckPoolSufficiency` skip I1 entirely (legacy "unlimited, unconstrained").
 
-The runner (`python/tapid/bench/qwen35/qwen35_122b_g2_1.py`) is strictly one request in
+The runner (`python/benchmarks/qwen35/qwen35_122b_g2_1.py`) is strictly one request in
 flight — `_submit_fetch` submits and fetches before the next submit, in both phases —
 so the smallest justified harness adjustment is to state that fact in the plan and
 size the pool to the full-gate config:
@@ -95,7 +95,7 @@ docstring command in the runner was updated accordingly.
 
 ```
 gpu run --gpus 1 --wait 15m --timeout 15m -- bash -c \
-  'cd /data/ljy/worktrees/mc-ep && python3 python/tapid/bench/qwen35/qwen35_122b_g2_1.py \
+  'cd /data/ljy/worktrees/mc-ep && python3 python/benchmarks/qwen35/qwen35_122b_g2_1.py \
      --checkpoint /data/models/Qwen3.5-122B-A10B \
      --reference-dir /data/ljy/g2_1/qwen35-122b-4layer-reference-20260925 \
      --lib /data/ljy/worktrees/mc-ep/build/libtapid_py.so --gpu 0 \
