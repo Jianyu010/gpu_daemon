@@ -46,6 +46,7 @@ __device__ void EmitWorkerBodyInterval(uint32_t worker, const Job& job,
         rec.sm_clock = 0u;
         d_config.trace->recs[(base+i)%N_TRACE] = rec;
     }
+    __threadfence(); // Publish both stores before this worker retires.
 }
 #endif
 

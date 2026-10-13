@@ -195,6 +195,8 @@ TRACE_EVENT_NAMES = {
     14: "StampStart",
     15: "FirstJobStart",
     16: "LastJobEnd",
+    32: "WorkerBodyBegin",
+    33: "WorkerBodyEnd",
 }
 
 
