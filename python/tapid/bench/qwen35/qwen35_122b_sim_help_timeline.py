@@ -16,7 +16,7 @@ import re
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(ROOT),str(ROOT/"python"),str(Path(__file__).parent)]
 
 
@@ -133,19 +133,18 @@ def main():
                 previous={r:list(b) for r,b in bindings.items()}
                 target=[*active,*pending]
                 desired_keys={(s.layer_idx,s.expert_id,s.provider_gpu) for s in target}
-                # Restore before removing provider references. No request can
-                # enter this serial harness during a publication transaction.
-                for s in retracted:
-                    bind(s.requester_gpu,[*bindings[s.requester_gpu],lookup[(s.layer_idx,s.expert_id)]])
-                    bindings[s.requester_gpu].append(lookup[(s.layer_idx,s.expert_id)])
-                for rank in {s.provider_gpu for s in retracted}:
-                    removed={(s.layer_idx,s.expert_id) for s in retracted if s.provider_gpu==rank}
-                    remaining=[b for b in bindings[rank] if (b.layer,b.expert_id) not in removed]
-                    bind(rank,remaining)
-                    bindings[rank]=remaining
-                for key in list(allocated):
-                    if key not in desired_keys: del allocated[key]
+                previous_allocated=dict(allocated)
                 try:
+                    # Restore before removing provider references. No request can
+                    # enter this serial harness during a publication transaction.
+                    for s in retracted:
+                        bind(s.requester_gpu,[*bindings[s.requester_gpu],lookup[(s.layer_idx,s.expert_id)]])
+                        bindings[s.requester_gpu].append(lookup[(s.layer_idx,s.expert_id)])
+                    for rank in {s.provider_gpu for s in retracted}:
+                        removed={(s.layer_idx,s.expert_id) for s in retracted if s.provider_gpu==rank}
+                        remaining=[b for b in bindings[rank] if (b.layer,b.expert_id) not in removed]
+                        bind(rank,remaining)
+                        bindings[rank]=remaining
                     for s in pending:
                         rank=s.provider_gpu;key=(s.layer_idx,s.expert_id,rank)
                         used={slot for (_,_,r),(slot,_) in allocated.items() if r==rank}
@@ -162,6 +161,10 @@ def main():
                         slot.end.synchronize()
                         timeline.mark(operation,"weights_copy_end",cuda_copy_ms=slot.start.elapsed_time(slot.end),host_begin_ns=begin["t_ns"])
                         allocated[key]=(slot_id,ExpertWeightBinding(s.layer_idx,s.expert_id,slot.gate_up,slot.down))
+                    # Retired slots cannot be reused during this transaction:
+                    # rollback bindings still refer to their previous matrix bytes.
+                    for key in list(allocated):
+                        if key not in desired_keys: del allocated[key]
                     hidden_keys={(s.layer_idx,s.expert_id) for s in target}
                     desired={r:[b for b in base[r] if (b.layer,b.expert_id) not in hidden_keys] for r in range(world)}
                     for (_,_,rank),(_,b) in allocated.items(): desired[rank].append(b)
@@ -175,6 +178,7 @@ def main():
                 except BaseException:
                     for rank in range(world): bind(rank,previous[rank])
                     bindings.update(previous)
+                    allocated.clear();allocated.update(previous_allocated)
                     raise
             def capture_step(label,repeat,policy):
                 clocks_before=[probe.calibrate(gpu) for gpu in a.gpus]
@@ -183,11 +187,11 @@ def main():
                 for rank in range(world): session.finish_core_profile_window(rank)
                 profiles=[profile_to_dict(session.read_core_profile(r),session.registry()) for r in range(world)]
                 traces=[[{k:int(getattr(v,k)) for k,_ in v._fields_ if not k.startswith("_")}
-                         for v in session.read_trace(r,65536)] for r in range(world)]
+                         for v in session.read_trace(r,abi.trace_capacity)] for r in range(world)]
                 clocks_after=[probe.calibrate(gpu) for gpu in a.gpus]
                 atomic_json(a.output_dir/f"step-{len(report['steps'])}-trace.json",dict(registry=session.registry(),traces=traces))
                 atomic_json(a.output_dir/f"step-{len(report['steps'])}-profile.json",dict(profiles=profiles,clocks_before=clocks_before,clocks_after=clocks_after))
-                rows=[row for rank in range(world) for row in decode_worker_intervals(traces[rank],session.registry(),rank,clocks_before[rank],clocks_after[rank])]
+                rows=[row for rank in range(world) for row in decode_worker_intervals(traces[rank],session.registry(),rank,clocks_before[rank],clocks_after[rank],trace_capacity=abi.trace_capacity)]
                 for rank in range(world):
                     recorded=sum(r["duration_ns"] for r in rows if r["rank"]==rank)
                     aggregated=sum(o["body_total_ns_estimate"] for o in profiles[rank]["worker"]["ops"].values())

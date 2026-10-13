@@ -1,6 +1,6 @@
 # Original simulation method on real GPUs
 
-The real-device runner is `tests/st/real_weights/qwen35_122b_sim_help_timeline.py`.
+The real-device runner is `python/tapid/bench/qwen35/qwen35_122b_sim_help_timeline.py`.
 Its policy adapter imports **the existing `HelpManager`**, rather than replacing
 its choices with the newer hottest-expert/EWMA controller.
 
@@ -19,7 +19,7 @@ the executable `HelpManager.step` uses the following rules:
 5. Helped keys route **exclusively** to the provider. Original base tensors
    stay allocated, while their binding/map entries are hidden.
 6. All of a requester's help sessions retract when its effective load drops
-   below `0.8 * mean`. Pending requests have a 50 ms TTL.
+   below `0.8 * mean`. The simulator has a 50 ms pending TTL; the real adapter bypasses simulated delay and pending expiry, waiting synchronously for measured copy/publication completion. It does not implement a 50 ms CUDA-copy deadline.
 
 The adapter converts actual native dispatch histograms back to their original
 primary owners, as expected by the simulation. It replaces the simulator's
@@ -95,7 +95,7 @@ python scripts/research/moe_1010/build_profile_library.py \
   --gdn-hf-operands --gdn-hf-chunk --fa-hf-operands --moe-hf-ffn \
   --cccl-include ../toolchain/cccl/nvidia/cuda_cccl/include
 
-python tests/st/real_weights/qwen35_122b_sim_help_timeline.py \
+python python/tapid/bench/qwen35/qwen35_122b_sim_help_timeline.py \
   --checkpoint ../data/Qwen3.5-122B-A10B --reference-dir ../data/reference4 \
   --lib build-real-help-timeline/libtapid_profile_py.so \
   --clock-lib ../src/build-mixed-640-b2/libmoe_clock_probe.so \
@@ -103,7 +103,7 @@ python tests/st/real_weights/qwen35_122b_sim_help_timeline.py \
   --layers 4 --tokens 64 --pool-slots 16 --help-steps 4 --repeats 2 \
   --output-dir ../data/results/new-real-help-timeline
 
-python scripts/research/moe_1010/plot_worker_timeline.py \
+python python/tapid/bench/qwen35/plot_worker_timeline.py \
   --results ../data/results/new-real-help-timeline \
   --output ../data/results/new-real-help-timeline/figures
 ```
@@ -111,7 +111,7 @@ python scripts/research/moe_1010/plot_worker_timeline.py \
 The plotter needs Matplotlib. Select the arithmetic candidate from the pinned
 run/build report; a successful help/EP gate is separate from full48 precision.
 The grouped-expert arithmetic option selects `EP_SUM_PREFIX=8` automatically.
-See [the precision method and backend diagnosis](PRECISION_20261013.md).
+See [the precision method and backend diagnosis](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/PRECISION_20261013.md).
 
 ## Eight-card validation handoff
 
@@ -141,49 +141,4 @@ ranks plus one helper** on three of the allocated GPUs. Each layer has 128
 primary experts per base rank; the helper's global pool is 16 entries.
 Applying the original policy to tonight's measured counts gives loads
 `[1061, 987, 0]` and an overload threshold of `1024`, so it requests help.
-This is a CPU policy prediction, not a three-card execution result.
-The [prediction report](evidence/night_20261012/eight-card-policy-prediction-v12.json)
-replays the original manager against final v12 native baseline histograms.
-
-The same measured counts with four base ranks plus one helper give
-`[568, 522, 493, 465, 0]`, below the `614.4` threshold. That workload correctly
-requests no help. Larger base groups require a different real workload and a
-matching independently generated reference to demonstrate a hotspot. Do not
-lower the threshold or fabricate counts to make the demo trigger.
-
-```sh
-python tests/st/real_weights/qwen35_122b_sim_help_timeline.py \
-  --gpus 0 1 2 --base-ranks 2 --layers 4 --tokens 64 \
-  --pool-slots 16 --help-steps 4 --repeats 2 \
-  --checkpoint ../data/Qwen3.5-122B-A10B --reference-dir ../data/reference4 \
-  --lib build-real-help-timeline/libtapid_profile_py.so \
-  --clock-lib ../src/build-mixed-640-b2/libmoe_clock_probe.so \
-  --output-dir ../data/results/new-two-plus-one-help
-```
-
-For T1024/full48, first build a separate rows=10240 library and measure HBM
-fit on every rank. Do not enable dense per-job timeline on a small ring for
-long-sequence full48; use aggregate profiling or a larger dedicated capture.
-Then run `qwen35_122b_full48.py --gpus 0 1 2 3 4 5 6 7` with the pinned
-48-layer reference and two repeats per origin. Resident EP8 remains pending
-even after a streamed one-card numerical gate passes.
-
-Use four token buffers for the eight-rank long build rather than the current
-single-card B15 diagnosis build. With work-slabs=9 and recv-ring-depth=1,
-the fixed pool uses `(2*4 + 9 + 8*1)` carrier blocks per rank. Add actual
-dense/shared/routed weights, module memory, and allocator headroom before
-launching. Eight-card full48 is not established by the streamed single-card
-diagnosis.
-
-```sh
-python scripts/research/moe_1010/build_profile_library.py \
-  --build-dir build-ep8-long --workers 80 --max-devices 8 \
-  --max-tokens 10240 --token-buffers 4 --router-accum 5 \
-  --gdn-hf-operands --gdn-hf-chunk --fa-hf-operands --moe-hf-ffn \
-  --cccl-include ../toolchain/cccl/nvidia/cuda_cccl/include
-python tests/st/real_weights/qwen35_122b_full48.py \
-  --gpus 0 1 2 3 4 5 6 7 --checkpoint ../data/Qwen3.5-122B-A10B \
-  --reference-dir ../data/reference48 --lib build-ep8-long/libtapid_profile_py.so \
-  --token-lengths 4,32,64,1024 --repeats 2 --work-slabs 9 --recv-ring-depth 1 \
-  --report-path ../data/results/new-full48-ep8.json
-```
+No eight-card execution is validated by this two-card evidence. The target-server run must collect its own policy decisions, copies, owner tables, helper execution and numerical gates. No untracked CPU prediction artifact is used as acceptance evidence.
