@@ -900,3 +900,7 @@ ep-replica-host-test:
 moe-clock-probe:
 	@mkdir -p $(BUILD_DIR)
 	$(NVCC) -std=c++17 -arch=$(ARCH) -shared -Xcompiler -fPIC tools/moe_clock_probe.cu -o $(BUILD_DIR)/libmoe_clock.so
+
+ifeq ($(MOE_HF_FFN),1)
+  $(info MOE_HF_FFN=1: opt-in arithmetic calibrated for sm80 / Torch 2.6 FP32; revalidate accuracy and cost on other platforms.)
+endif
