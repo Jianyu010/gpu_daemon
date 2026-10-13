@@ -1,0 +1,12 @@
+{
+  "passed": true,
+  "phase": "report-regeneration",
+  "gpu_execution": false,
+  "accuracy_variants": 14,
+  "endpoint_rows": 3778,
+  "timing_cases": 72,
+  "archives": {
+    "reports.tar.gz": "255b590ec68960c4299ec2cedb34bc29e7f84dbda961834a0a6ee154277f08fd",
+    "supplement_reports.tar.gz": "3720d8177aa2e0d00214269ca0013dae0f75945f9a29772b302a85ce1cc704f4"
+  }
+}

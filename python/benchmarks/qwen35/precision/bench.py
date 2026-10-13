@@ -54,7 +54,7 @@ def child(name,round_no):
         'gdn_layer0':Pipeline([Node('qwen35_122b_gdn_mixer',0)],abi),
         'attention_layer3':Pipeline([Node('qwen35_122b_fa_mixer',3)],abi)}
     report=dict(schema='tapid.moe.prefill_ablation_performance.v1',phase='prefill',variant=name,round=round_no,
-        physical_gpu=3,worker_count=80,library_sha256=sha(lib),flags=VARIANTS[name],
+        physical_gpu=__import__("settings").GPU_LABEL,worker_count=80,library_sha256=sha(lib),flags=VARIANTS[name],
         reference_manifest_sha256=sha(REFERENCE/'manifest.json'),gpu_state_before=before,
         semantics='fresh process per variant/round; weights/runtime setup excluded; fixed prefill input; unprofiled submit-to-fetch host wall; separate all-job WorkerOP capture; four real layers only, not full48 latency',
         isolated_mixer_semantics='GDN uses identical HF embedding; attention uses identical saved HF L2 output ONLY for microbench, not for full-model precision propagation',

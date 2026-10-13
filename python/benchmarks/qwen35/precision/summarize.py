@@ -15,7 +15,8 @@ def pct(values, fraction):
 
 def summarize():
     summary=dict(schema='tapid.precision_ablation.summary.v1',phase='prefill',
-        platform='one A800 80GB PCIe, physical GPU3',accuracy={},performance={},
+        platform=(json.loads((OUT/'summary.json').read_text())['platform'] if (OUT/'summary.json').is_file()
+                  else __import__('settings').GPU_LABEL),accuracy={},performance={},
         full48_latency_measured=False,eight_gpu_execution=False)
     for name in VARIANTS:
         path=OUT/'accuracy'/name/'report.json'

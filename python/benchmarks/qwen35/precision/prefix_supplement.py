@@ -34,15 +34,12 @@ def prepare_build():
 def run():
     # Wait for the main performance round to finish before compiling; CPU
     # compilation must not overlap the measured resident prefill timings.
-    while True:
-        path=MAIN_OUT/'benchmark_suite.json'
-        if path.exists() and json.loads(path.read_text()).get('passed'):break
-        if (MAIN_OUT/'status.json').exists() and json.loads((MAIN_OUT/'status.json').read_text())['status']=='failed':
-            raise RuntimeError('main supplement failed')
-        time.sleep(10)
+    path=MAIN_OUT/'status.json'
+    if not path.exists() or json.loads(path.read_text()).get('status')!='completed':
+        raise RuntimeError('complete the main supplement before the prefix-only stage')
     prepare_build()
     os.environ.update(shared.ENV)
-    with (shared.ORIGINAL_OUT.parent/'precision_ablation_gpu3.lock').open('w') as lock:
+    with shared.LOCK.open('w') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         assert json.loads((MAIN_OUT/'status.json').read_text())['status']=='completed'
         ablate.save(OUT/'status.json',dict(status='running',phase='prefill',stage='native_performance'))

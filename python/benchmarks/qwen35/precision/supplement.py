@@ -19,7 +19,7 @@ import bench_native
 ORIGINAL_OUT=ablate.OUT
 ORIGINAL_SRC=ablate.SRC
 OUT=ORIGINAL_OUT/'supplement'
-SRC=ablate.BASE/'src-precision-ablation-supplement-20261013'
+SRC=ablate.BASE/'sources/supplement'
 EXISTING=('full','no_gdn_operands','no_gdn_chunk','no_gdn','no_attention','no_expert_ffn','no_combine')
 NEW={
     'full_patch_control':dict(ablate.flags(),ABLATION_TOPK_TIES=1),
@@ -27,10 +27,8 @@ NEW={
     'no_topk_ties':dict(ablate.flags(),ABLATION_TOPK_TIES=0),
 }
 VARIANTS={**{n:ablate.VARIANTS[n] for n in EXISTING},**NEW}
-ENV=dict(os.environ,CUDA_VISIBLE_DEVICES='GPU-a5cde4be-5c7b-eaf0-a2a6-3602e57d808d',
-    CUDA_DEVICE_ORDER='PCI_BUS_ID',CUDA_MODULE_LOADING='EAGER',OMP_NUM_THREADS='4',MKL_NUM_THREADS='4',
-    PYTHONDONTWRITEBYTECODE='1',LD_PRELOAD='/usr/lib/x86_64-linux-gnu/libstdc++.so.6')
-ENV.pop('PYTORCH_CUDA_ALLOC_CONF',None)
+from settings import gpu_environment, LOCK
+ENV=gpu_environment()
 
 def setup():
     assert not OUT.exists() and not SRC.exists(),'do not overwrite an experiment'
@@ -114,7 +112,7 @@ def run():
     os.environ.update(ENV)
     os.environ.pop('PYTORCH_CUDA_ALLOC_CONF',None)
     OUT.mkdir(parents=True,exist_ok=True)
-    with (ORIGINAL_OUT.parent/'precision_ablation_gpu3.lock').open('w') as lock:
+    with LOCK.open('w') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         assert json.loads((ORIGINAL_OUT/'native_latency_status.json').read_text())['status']=='completed'
         ablate.save(OUT/'status.json',dict(status='running',phase='prefill',stage='native_performance'))

@@ -6,22 +6,18 @@ from pathlib import Path
 from ablate import OUT,PY,VARIANTS,save
 
 root=Path(__file__).resolve().parent
-env=dict(os.environ,CUDA_VISIBLE_DEVICES='GPU-a5cde4be-5c7b-eaf0-a2a6-3602e57d808d',
-    CUDA_DEVICE_ORDER='PCI_BUS_ID',CUDA_MODULE_LOADING='EAGER',OMP_NUM_THREADS='4',MKL_NUM_THREADS='4',
-    PYTHONDONTWRITEBYTECODE='1',LD_PRELOAD='/usr/lib/x86_64-linux-gnu/libstdc++.so.6')
-env.pop('PYTORCH_CUDA_ALLOC_CONF',None)
+from settings import gpu_environment, LOCK
+env=gpu_environment()
 report=dict(schema='tapid.precision_ablation.suite.v1',phase='prefill',status='waiting_for_control',completed_accuracy=[])
 save(OUT/'suite.json',report)
-with (OUT.parent/'precision_ablation_gpu3.lock').open('w') as lock:
+with LOCK.open('w') as lock:
     fcntl.flock(lock,fcntl.LOCK_EX)
     control=json.loads((OUT/'full_control/report.json').read_text())
     assert control['status']=='completed' and control['passed'],'full PR control did not pass'
     report['control_full48_passed']=True
     for name in VARIANTS:
-        while not (OUT/'builds'/name/'libtapid_profile_py.build.json').exists():
-            failures=list((OUT/'builds').glob('*/failure.json'))
-            if failures:raise RuntimeError('build failed: '+str(failures))
-            time.sleep(5)
+        if not (OUT/'builds'/name/'libtapid_profile_py.build.json').exists():
+            raise RuntimeError('build is not complete: '+name+'; run the build stage first')
         report.update(status='accuracy_running',current_variant=name)
         save(OUT/'suite.json',report)
         print('RUN ACCURACY',name,flush=True)

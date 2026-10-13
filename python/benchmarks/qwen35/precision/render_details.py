@@ -62,7 +62,7 @@ def main():
                 off_four_layer_numerical_passed=f['numerical_passed'],on_four_layer_numerical_passed=n['numerical_passed']))
     (out/'pr_performance_effects.json').write_text(json.dumps(rows,indent=2)+'\n')
     lines=['# Detailed precision PR validation','',
-        'October 13, 2026 (Asia/Shanghai). Measured on one real A800 80GB PCIe, physical GPU3. Prefill only.',
+        f"Measurement platform: {s['platform']}. Prefill only; source-pinned experiment.",
         '', '## Read the results correctly', '',
         'The complete implementation is frozen at delivery head `'+s['pr_head']+'`. This report measures feature ablations of that implementation, not every intermediate PR branch. Each before/after implementation change is explained below and its exact Git diff is supplied. All GPU tests use the real pinned Qwen3.5-122B-A10B weights and the saved HF FP32 oracle; activations stay FP32, checkpoint BF16 values are widened exactly, and TF32 is disabled.',
         '', 'The numerical acceptance criterion is finiteness, the original per-element `abs(native - HF) <= 0.01 + 0.01 * abs(HF)` at every executed layer and final norm, and byte-identical repeats. Expert-set/order matching and exact HF byte identity are additional observations. Relative RMS is `||native - HF||2 / ||HF||2`; it is not a percentage drop in language-model accuracy.',
@@ -135,7 +135,7 @@ def main():
             else:lines.append(f'| {LABELS.get(name,name)} | {t} | {count}/48 | Partial; not executed | — | — | — |')
     lines += ['', 'A final-norm PASS in this table does not override a prior layer failure. All-layer numerical gate status is reported separately in table 1.',
         '', '## 7. Implementation before and after', '',
-        (out/'PR_IMPLEMENTATION_GUIDE.md').read_text().split('\n',1)[1].replace('\n## ','\n### '),
+        (Path(__file__).resolve().parents[4]/'docs/research/moe_1010/precision_pr_validation_20261013/PR_IMPLEMENTATION_GUIDE.md').read_text().split('\n',1)[1].replace('\n## ','\n### '),
         '', '## 8. Reproduction and evidence', '',
         '- [Original experiment protocol](EXPERIMENT.md)',
         '- [Original complete measured summary](summary.json)',
@@ -147,7 +147,7 @@ def main():
         '- [Supplemental raw reports, builds and logs](supplement_reports.tar.gz)',
         '- [Source/commit index](pr_source_index.json)',
         '', 'Supplemental source, build flags, library hashes, log hashes, oracle manifest hash and each result digest are sealed in the archives. `supplement.py` adds only an independent tie-call switch in a private source copy; `prefix_supplement.py` measures prefix-only removal using that same source. Existing FFN/combine/GDN/attention libraries are reused by their exact sealed hashes. Each native child verifies its own matching source manifest.',
-        '', 'Server evidence root: `/datapool/BESTTOOLBOX/gpu-daemon/data/results/precision_ablation_20261013/`. Large raw F32 activations and shared libraries remain there; the downloadable reports retain their hashes. Model weights are not packaged. All GPU stages use the physical GPU3 UUID and the same serialized GPU lock. No posted precision implementation or native source is changed; only documentation is updated with these results.',
+        '', f'Evidence input root: `{a.input.parent}`. Large F32 activations and shared libraries remain on the measurement server; raw reports retain their hashes. The checked-in experiment keeps its original source/library seals. See README.md for maintained script paths and PR_REVIEW_20261013.md for separate repair validation.', ''
         '', 'Not measured: eight-A100 execution, full48 resident latency, decode, generated-token quality, production throughput, a cumulative benchmark of every intermediate PR head, or a separately isolated latency for every elementary expression inside a grouped patch. One saved fixture is used per input length; the four lengths do not represent every prompt, expert-span distribution or backend selection. The before/after source table is exhaustive at the described feature level; numerical and performance attribution is limited to the listed ablations.']
     (out/'PRECISION_PR_DETAILS.md').write_text('\n'.join(lines)+'\n')
     plots(s,rows,out)

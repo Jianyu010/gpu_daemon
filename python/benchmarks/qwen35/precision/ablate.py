@@ -12,14 +12,8 @@ import subprocess
 import sys
 import time
 
-BASE = Path('/datapool/BESTTOOLBOX/gpu-daemon')
-SRC = BASE/'src-precision-ablation-variants-20261013'
-OUT = BASE/'data/results/precision_ablation_20261013'
-PY = BASE/'.conda/bin/python'
-CCCL = BASE/'toolchain/cccl/nvidia/cuda_cccl/include'
-CHECKPOINT = BASE/'data/Qwen3.5-122B-A10B'
-REFERENCE = BASE/'data/reference48'
-CONTROL = '7cb27b743abe75ab74adb41277d2276c0af60ce3'
+from settings import (BASE,SRC,OUT,PY,CCCL,CHECKPOINT,REFERENCE,CONTROL,CUDA_HOME,
+                      ARCH,GPU,GPU_LABEL)
 
 def flags(g=1,c=1,a=1,m=1,e=1,o=1,p=8,r=5):
     return dict(GDN_HF_OPERANDS=g,GDN_HF_CHUNK=c,FA_HF_OPERANDS=a,MOE_HF_FFN=m,
@@ -75,13 +69,13 @@ def patch_source():
     (OUT/'ablation_switches.patch').write_text(''.join(changes))
     native=source_manifest(SRC,build_only=True)
     save(OUT/'experiment.json',dict(phase='prefill',pr_head=CONTROL,original_native_source=original,
-        experimental_native_source=native,variants=VARIANTS,physical_gpu=3,
-        gpu_uuid='GPU-a5cde4be-5c7b-eaf0-a2a6-3602e57d808d',atol=.01,rtol=.01,
+        experimental_native_source=native,variants=VARIANTS,physical_gpu=GPU_LABEL,
+        gpu_uuid=GPU,atol=.01,rtol=.01,
         semantics='current functional/runtime stack held fixed; router5 retained unless explicitly router0; independent switches isolate ordinal/combine and expert kernels; no golden IDs or HF intermediate outputs supplied to native propagation'))
     print('Prepared independent ablation switches',native['sha256'],flush=True)
 
 def build(name):
-    f=dict(MODEL='qwen3_5_122b_moe',ARCH='sm_80',WORKERS=80,MAX_DEVICES=8,MAX_TOKENS=10240,
+    f=dict(MODEL='qwen3_5_122b_moe',ARCH=ARCH,WORKERS=80,MAX_DEVICES=8,MAX_TOKENS=10240,
         TOKEN_BUFFERS=15,GDN_ACCUM=0,WORKER_TIMELINE=0,EP_ROUTE_DEBUG=0,CCCL_INCLUDE=str(CCCL),**VARIANTS[name])
     directory=OUT/'builds'/name
     if directory.exists():raise FileExistsError(directory)
@@ -90,7 +84,7 @@ def build(name):
     command=['make','-j4',*[f'{k}={v}' for k,v in f.items()],'tapid-profile-pyshim']
     before=modules()(SRC,build_only=True)
     start=time.monotonic()
-    env=dict(os.environ,PATH='/usr/local/cuda-12.6/bin:'+os.environ['PATH'],CUDA_HOME='/usr/local/cuda-12.6')
+    env=dict(os.environ,PATH=str(CUDA_HOME/'bin')+os.pathsep+os.environ['PATH'],CUDA_HOME=str(CUDA_HOME))
     with (directory/'build.log').open('w') as log:
         result=subprocess.run(command,cwd=SRC,env=env,stdout=log,stderr=subprocess.STDOUT)
     if result.returncode:

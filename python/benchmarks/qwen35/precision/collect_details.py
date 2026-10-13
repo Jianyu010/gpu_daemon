@@ -132,8 +132,11 @@ def bundle():
             for p in root.rglob('*'):
                 if p.is_file() and p.suffix in ('.json','.log','.patch') and 'o-profilepy' not in p.parts:
                     t.add(p,arcname=p.relative_to(OUT).as_posix(),recursive=False)
-        for name in ('supplement.py','run_supplement.sh','prefix_supplement.py','collect_details.py','supplement_all.log','prefix_supplement.log'):
-            p=OUT/name;t.add(p,arcname=name,recursive=False)
+        for p in Path(__file__).parent.glob('*.py'):
+            t.add(p,arcname='reproduction_scripts/'+p.name,recursive=False)
+        for name in ('supplement_all.log','prefix_supplement.log'):
+            p=OUT/name
+            if p.is_file():t.add(p,arcname=name,recursive=False)
     (OUT/(archive.name+'.sha256')).write_text(sha(archive)+'  '+archive.name+'\n')
     print(archive)
 
