@@ -29,7 +29,8 @@ __global__ void SmallOrders(const float* x,const float* w,float* out,int rows,in
 }
 extern "C" int small_orders(const float* x,const float* w,float* out,int rows,int columns,
     int lanes,int unroll,int layout,int separate,int independent,int merge,int descending,void* stream) {
-    if(lanes*unroll>128 || columns<1 || rows<1)return cudaErrorInvalidValue;
+    if(lanes<1 || lanes>32 || unroll<1 || unroll>128/lanes ||
+       (lanes&(lanes-1)) || (unroll&(unroll-1)) || columns<1 || rows<1)return cudaErrorInvalidValue;
     SmallOrders<<<(rows*columns+127)/128,128,0,(cudaStream_t)stream>>>(x,w,out,rows,columns,lanes,unroll,layout,separate,independent,merge,descending);
     return cudaGetLastError();
 }

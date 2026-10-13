@@ -110,7 +110,7 @@ __device__ bool QkNormRopeBody(tapid::TileCtx& ctx)
             const uint32_t head_beg = is_q ? (h * HD) : (K_OFF + (h - NQ) * HD);
             float sq = 0.0f;
 #if defined(TAPID_FA_HF_OPERANDS) && TAPID_FA_HF_OPERANDS
-            if(HD>128u && HD%4u==0u) {
+            if(HD>128u && HD%128u==0u) {
                 float values[4]={};
                 for(uint32_t base=4u*lane;base<HD;base+=128u)
                     for(uint32_t j=0;j<4u;j++) {

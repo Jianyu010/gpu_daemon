@@ -3,8 +3,13 @@
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include "models/workerop/common/hf_projection.cuh"
+#include "models/model_assembly/qwen3_5_122b_moe/model_spec.cuh"
 
 namespace qwen35_122b::accuracy {
+static_assert(kHidden == 3072u && kMoeIntermediate == 1024u,
+              "HF FFN reduction table is calibrated for hidden=3072, intermediate=1024");
+static_assert(tapid::capacity::kThreadsPerWorker == 256u,
+              "HF FFN tile arithmetic requires 256 worker threads");
 struct Reduction {uint32_t chunk; bool streams4; bool vector;};
 // Shape-only diagnostic policy measured with the pinned sm80 / Torch 2.6.0
 // FP32 reference. Public CUDA launch parameters were recorded for every
