@@ -5,13 +5,44 @@ BUILD_DIR := build
 
 ARCH ?= sm_80
 DEBUG ?= 0
+# ABI capacities: rebuild all targets when changing these values. A800 (108 SMs)
+# needs WORKERS <= 100; RTX 3090 (82 SMs) needs WORKERS <= 74.
+MAX_DEVICES ?= 8
+# The deployment profile supplies defaults; explicit capacity knobs still win.
+PROFILE ?=
+N_WORKERS ?=
+ifeq ($(PROFILE),a100)
+  WORKERS ?= $(if $(N_WORKERS),$(N_WORKERS),99)
+  MAX_TOKENS ?= 2560
+  TOKEN_BUFFERS ?= 8
+else
+  WORKERS ?= 120
+  MAX_TOKENS ?= 10240
+  TOKEN_BUFFERS ?= 16
+endif
 # Model-side source tree (Phase 3): models/workerop/{common,$(MODEL)}/*.cu and
 # models/sop/{common,$(MODEL)}/*.cu. MODEL selects which per-model directory
 # the *_WORKEROP_SRCS/*_SOP_SRCS wildcards below pick up; models/*/common/ is
 # always linked regardless of MODEL.
 MODEL ?= qwen3_6_27b_dense
+GDN_ACCUM ?= 0
+GDN_HF_OPERANDS ?= 0
+GDN_HF_CHUNK ?= 0
+FA_HF_OPERANDS ?= 0
+MOE_HF_FFN ?= 0
+EP_SUM_PREFIX ?= $(if $(filter qwen3_5_122b_moe,$(MODEL)),$(if $(filter 1,$(MOE_HF_FFN)),8,0),0)
+ROUTER_ACCUM ?= 5
+EP_ROUTE_DEBUG ?= 0
+WORKER_TIMELINE ?= 0
+ifeq ($(MODEL),qwen3_5_122b_moe)
+  CAPACITY_FLAGS_EXTRA := -DTAPID_GDN_ACCUMULATION=$(GDN_ACCUM) -DTAPID_ROUTER_ACCUMULATION=$(ROUTER_ACCUM) -DTAPID_GDN_HF_OPERANDS=$(GDN_HF_OPERANDS) -DTAPID_GDN_HF_CHUNK=$(GDN_HF_CHUNK) -DTAPID_FA_HF_OPERANDS=$(FA_HF_OPERANDS) -DTAPID_MOE_HF_FFN=$(MOE_HF_FFN)
+endif
+ifeq ($(WORKER_TIMELINE),1)
+  CAPACITY_FLAGS_EXTRA += -DTAPID_TEST_WORKER_TIMELINE
+endif
 
-INC_FLAGS := -I$(INC_DIR) -I.
+CCCL_INCLUDE ?=
+INC_FLAGS := $(if $(CCCL_INCLUDE),-I$(CCCL_INCLUDE)) -I$(INC_DIR) -I.
 STD_FLAGS := -std=c++17
 ARCH_FLAGS := -arch=$(ARCH)
 RDC_FLAGS := -rdc=true
@@ -23,30 +54,19 @@ else
 endif
 
 WARN_FLAGS :=
-
-# Deployment capacity profile: the core defaults in
-# capacity.cuh / config.cuh are the dev envelope measured on gpu_node. A
-# co-resident deployment (A100 80GB running beside the vLLM weight arena, where
-# the persistent launch needs the free-HBM headroom) overrides them HERE, as -D
-# via the profile, never by editing core headers:
-#   make tapid-pyshim ARCH=sm_80 PROFILE=a100
-#   make tapid-pyshim ARCH=sm_80 PROFILE=a100 N_WORKERS=98   (single-knob trim)
-# Everything defaults to core values when PROFILE is unset.
-PROFILE ?=
-# pyshim work-slab count: 4 in the normal configuration; the a100 profile
-# overrides below (see SETFLAGS_pyshim).
+CAPACITY_FLAGS := -DTAPID_MAX_DEVICES=$(MAX_DEVICES) -DTAPID_WORKERS=$(WORKERS) -DTAPID_MAX_TOKENS=$(MAX_TOKENS) -DTAPID_TOKEN_BUFFERS=$(TOKEN_BUFFERS) -DTAPID_EP_SUM_PREFIX=$(EP_SUM_PREFIX) $(CAPACITY_FLAGS_EXTRA)
+ifeq ($(EP_ROUTE_DEBUG),1)
+  CAPACITY_FLAGS += -DTAPID_EP_ROUTE_DEBUG
+endif
+# Upstream A100 deployment profile and aliases remain supported. N_WORKERS
+# trims its worker default; WORKERS/MAX_TOKENS/TOKEN_BUFFERS explicitly override
+# profile defaults, keeping every ABI participant on the same capacity values.
 PYSHIM_SLABS ?= 4
-N_WORKERS ?=
 ifeq ($(PROFILE),a100)
   PYSHIM_SLABS := 16
-  ifeq ($(N_WORKERS),)
-    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=99 -DTAPID_MAX_TOKENS=2560 -DTAPID_N_TOKEN_BUFFER=8 -DTAPID_N_WORK_SLABS=16
-  else
-    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=$(N_WORKERS) -DTAPID_MAX_TOKENS=2560 -DTAPID_N_TOKEN_BUFFER=8 -DTAPID_N_WORK_SLABS=16
-  endif
+  PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=$(WORKERS) -DTAPID_N_TOKEN_BUFFER=$(TOKEN_BUFFERS) -DTAPID_N_WORK_SLABS=16
 endif
-
-NVCC_FLAGS := $(INC_FLAGS) $(STD_FLAGS) $(OPT_FLAGS) $(ARCH_FLAGS) $(RDC_FLAGS) $(WARN_FLAGS) $(PROFILE_FLAGS)
+NVCC_FLAGS := $(INC_FLAGS) $(STD_FLAGS) $(OPT_FLAGS) $(ARCH_FLAGS) $(RDC_FLAGS) $(WARN_FLAGS) $(CAPACITY_FLAGS) $(PROFILE_FLAGS)
 
 # Header dependency tracking. Without it a header-only change (config.cuh caps,
 # a struct field) rebuilds NOTHING, so the next `make` links objects that disagree
@@ -348,7 +368,7 @@ GRAPH_RUNTIME_TEST_TARGET := $(BUILD_DIR)/graph_runtime_test
 OP_BODY_BENCH_TARGET := $(BUILD_DIR)/op_body_bench
 OP_BODY_CATALOG_TEST_TARGET := $(BUILD_DIR)/op_body_catalog_test
 
-.PHONY: all clean parallel-strategies-test op-body-bench op-body-catalog-test phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test expert-weights-test expert-placement-test pipeline-test sop-test workerop-test runtime-shape-test group-runtime-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test qwen35-model-contract-test qwen35-sop-registration-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order test-dynamic-production-cutover test-rectangle-worker-contract test-core-model-boundary test-phase1c5-rowreduce-contract test-phase1c6-node-ids-contract test-ring-capacity-contract test-python-unit result-store-test
+.PHONY: all clean parallel-strategies-test result-store-test op-body-bench op-body-catalog-test phase3-e2e phase4-e2e coord-e2e coord-registry-test tapid ipc-e2e expert-ffn-test datablock-test expert-weights-test expert-placement-test pipeline-test sop-test workerop-test runtime-shape-test group-runtime-test wheel-e2e-test movement-e2e-test sdk-test sdk-boundary-lint denseweight-gpu-test graph-builder-test graph-runtime-test test-phase5a-step5-source-contracts test-phase5a-step4p5-source-contracts test-contracts test-device-agent-contracts test-decoder-contracts test-host-command-contracts test-daemon-layout test-jobissuer-pipeline-source test-command-exercise-source test-phase3-e2e-source test-phase3c-source-contracts test-phase5a-step2-source-contracts test-phase5a-step3-source-contracts test-phase5a-step4-source-contracts test-phase4-contracts test-phase4b-shutdown-contracts docker-test docker-shell phase5a-step6p5-test phase5b-step1-model-format-test qwen27b-kernel-test qwen35-model-contract-test qwen35-sop-registration-test sop-gate-test tapid-pyshim tapid-profile-pyshim core-profile-test test-phase5a-step6p5-source-contracts test-tile-strategy-host-contract test-graph-completion-order test-dynamic-production-cutover test-rectangle-worker-contract test-core-model-boundary test-phase1c5-rowreduce-contract test-phase1c6-node-ids-contract test-ring-capacity-contract test-python-unit
 
 all: $(TARGET)
 phase3-e2e: $(PHASE3_E2E_TARGET)

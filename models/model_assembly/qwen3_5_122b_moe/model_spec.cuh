@@ -135,9 +135,11 @@ static_assert(kNumExperts == MAX_EXPERTS_PER_LAYER,
 static_assert(kCarrierSlots * ROUTED_SLOT_WORDS + kCarrierPayloads * kHidden ==
                   kCarrierWidth,
               "carrier width arithmetic");
-// 1024 tokens x 10 contributions == kMaxTokens under single-card {dev0}.
-static_assert(tapid::capacity::kMaxTokens == 10240u,
-              "G2.1 1024-token x 10 contributions assumes kMaxTokens=10240");
+// Core capacity includes the slot-ordered combine's ten rows per input token.
+// Reduced-capacity builds are useful for small GPUs. Runners must require
+// input_tokens * kCarrierSlots <= kMaxTokens before starting a request.
+static_assert(tapid::capacity::kMaxTokens >= kCarrierSlots,
+              "core capacity must hold at least one routed token's contributions");
 
 }  // namespace qwen35_122b
 

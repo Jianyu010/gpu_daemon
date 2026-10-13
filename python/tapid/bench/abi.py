@@ -46,7 +46,8 @@ from pathlib import Path
     MAX_RECV_RING_DEPTH_CAP,
     SZ_PARALLEL_PLAN,
     SZ_EXPERT_WEIGHT_SPEC,
-) = range(25)
+    N_ROWS_BUFFER,
+) = range(26)
 
 SECTION_REPEAT = 1
 SECTION_FLAT = 2
