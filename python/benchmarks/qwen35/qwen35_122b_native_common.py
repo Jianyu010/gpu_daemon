@@ -116,4 +116,3 @@ def load_summary(profiles, workers):
                    for p in profiles]
     return dict(worker_body_occupancy(profiles, workers),
                 expert_worker_body_ns=expert_loads, imbalance=imbalance(expert_loads))
-
