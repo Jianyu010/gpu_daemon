@@ -1309,6 +1309,23 @@ void DeviceAgent::UploadDeviceConfig(const DeviceConfig& cfg)
 }
 
 #ifdef TAPID_TEST_CORE_PROFILE
+namespace {
+__global__ void MarkCoreProfileWindow(CoreProfile* profile, bool finish)
+{
+    if (threadIdx.x != 0 || blockIdx.x != 0 ||
+        profile->mode.load(cuda::memory_order_relaxed) !=
+            (uint32_t)CoreProfileMode::Window) return;
+    const uint64_t now = TapidGlobalClockNs();
+    if (finish) {
+        if (profile->capture_start_ns != 0u && profile->capture_end_ns == 0u)
+            profile->capture_end_ns = now;
+    } else {
+        profile->capture_start_ns = now;
+    }
+    __threadfence();
+}
+}  // namespace
+
 void DeviceAgent::ResetCoreProfile(CoreProfileMode mode)
 {
     CUDA_CHECK(cudaSetDevice(gpu_));
@@ -1342,6 +1359,11 @@ void DeviceAgent::ResetCoreProfile(CoreProfileMode mode)
         CUDA_CHECK(cudaMemcpy(
             reinterpret_cast<char*>(d_core_profile_) + offsetof(CoreProfile, mode),
             &mode_value, sizeof(mode_value), cudaMemcpyHostToDevice));
+        if (mode == CoreProfileMode::Window) {
+            MarkCoreProfileWindow<<<1, 1>>>(d_core_profile_, false);
+            CUDA_CHECK(cudaGetLastError());
+            CUDA_CHECK(cudaStreamSynchronize(nullptr));
+        }
         return;
     }
 
@@ -1356,6 +1378,21 @@ void DeviceAgent::ResetCoreProfile(CoreProfileMode mode)
         reinterpret_cast<char*>(d_core_profile_) + offsetof(CoreProfile, mode),
         &mode_value, sizeof(mode_value), cudaMemcpyHostToDevice,
         core_profile_stream_));
+    CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
+    if (mode == CoreProfileMode::Window) {
+        MarkCoreProfileWindow<<<1, 1, 0, core_profile_stream_>>>(d_core_profile_, false);
+        CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
+    }
+}
+
+void DeviceAgent::FinishCoreProfileWindow()
+{
+    // Call only after all submitted requests have been fetched/drained. This
+    // nonblocking stream remains runnable beside the persistent workers.
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    MarkCoreProfileWindow<<<1, 1, 0, core_profile_stream_>>>(d_core_profile_, true);
+    CUDA_CHECK(cudaGetLastError());
     CUDA_CHECK(cudaStreamSynchronize(core_profile_stream_));
 }
 

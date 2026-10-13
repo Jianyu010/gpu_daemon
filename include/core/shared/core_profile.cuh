@@ -12,7 +12,7 @@
 
 struct ScoreBoard;
 
-static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 5u;
+static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 6u;
 static constexpr uint32_t CORE_PROFILE_FUNC_CAPACITY = 256u;
 static constexpr uint32_t CORE_PROFILE_EVENT_CAPACITY = 8192u;
 static constexpr uint32_t CORE_PROFILE_SCOREBOARD_MAP_CAPACITY = 64u;
@@ -28,6 +28,9 @@ enum class CoreProfileMode : uint32_t {
     Off = 0,
     Aggregate = 1,
     SampledEvents = 2,
+    // Explicit host-controlled window: includes idle helper time and multiple
+    // requests. Terminal publication must not close this capture.
+    Window = 3,
 };
 
 enum class CoreWorkerState : uint8_t {
@@ -524,6 +527,11 @@ struct CoreProfile {
     CoreScoreboardMapEntry scoreboard_map[CORE_PROFILE_SCOREBOARD_MAP_CAPACITY];
     CoreScoreboardProfile scoreboards[N_TOKEN_BUFFER];
     CoreProfileEventRing events;
+    // Profile-only EP telemetry, indexed by (layer, expert), including shared.
+    // Recorded from actual dispatch slots and dynamic expert rectangles.
+    uint64_t routed_tokens[MAX_LAYERS][MAX_EXPERTS_PER_LAYER + 1u]{};
+    uint64_t expert_jobs[MAX_LAYERS][MAX_EXPERTS_PER_LAYER + 1u]{};
+    uint64_t expert_body_ns[MAX_LAYERS][MAX_EXPERTS_PER_LAYER + 1u]{};
 };
 
 __device__ __forceinline__ bool CoreProfileEnabled(const CoreProfile* profile)

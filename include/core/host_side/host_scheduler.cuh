@@ -265,6 +265,7 @@ public:
 #ifdef TAPID_TEST_CORE_PROFILE
     void ReadAgentCoreProfile(int logical_id, CoreProfile& out) const;
     void ResetAgentCoreProfile(int logical_id, CoreProfileMode mode);
+    void FinishAgentCoreProfileWindow(int logical_id);
 #endif
 
 #ifdef TAPID_TEST_COORD

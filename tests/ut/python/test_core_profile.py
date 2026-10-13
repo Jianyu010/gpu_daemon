@@ -18,11 +18,22 @@ from tapid.bench.core_profile import (
     queue_summary,
     useful_concurrency,
     write_profile_json,
+    expert_telemetry,
 )
 
 
 def _agg(count=0, total_ns=0, min_ns=0, max_ns=0):
     return NS(count=count, total_ns=total_ns, min_ns=min_ns, max_ns=max_ns)
+
+
+def test_ep_telemetry_preserves_exact_counts_and_shared_expert():
+    profile = NS(routed_tokens=[[8, 0, 2], [0, 0, 0]],
+                 expert_jobs=[[3, 0, 5], [0, 0, 0]],
+                 expert_body_ns=[[700, 0, 250], [0, 0, 0]])
+    assert expert_telemetry(profile) == {"0": {
+        "0": {"routed_tokens": 8, "jobs": 3, "body_ns": 700},
+        "2": {"routed_tokens": 2, "jobs": 5, "body_ns": 250}}}
+    assert expert_telemetry(NS()) == {}
 
 
 def _synthetic_profile():

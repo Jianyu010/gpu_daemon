@@ -280,6 +280,7 @@ public:
 #ifdef TAPID_TEST_CORE_PROFILE
     CoreProfile* GetDeviceCoreProfile() const { return d_core_profile_; }
     void ResetCoreProfile(CoreProfileMode mode);
+    void FinishCoreProfileWindow();
     void ReadCoreProfile(CoreProfile& out) const;
 #endif
 
