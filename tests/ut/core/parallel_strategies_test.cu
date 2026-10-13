@@ -354,9 +354,13 @@ void TestValidateAndMasks()
           ValidatePlan(q, caps4, 4u).err == ValidateErr::Ok);
     Check("validate: TP4 gather arity is four",
           GatherArityFor(q, kCoreTpSumKind, 0u) == 4u);
-    q.tp_degree = 5u;
-    Check("validate: TP5 rejected beyond the gather capacity",
+    q.tp_degree = (uint8_t)(MAX_GATHER_INPUTS + 1u);
+    Check("validate: degree above compiled gather capacity is rejected",
           ValidatePlan(q, caps4, 4u).err == ValidateErr::TpDegreeUnsupported);
+    q.tp_degree = (uint8_t)MAX_GATHER_INPUTS;
+    q.tp_group = (uint8_t)((1u << MAX_GATHER_INPUTS) - 1u);
+    Check("validate: compiled gather limit is accepted with a matching group",
+          ValidatePlan(q, LaunchCaps{MAX_DEVICES, 16u, 8u}, 4u).err == ValidateErr::Ok);
     q = MakeDefaultPlan();
     q.pp_stages = 2u;
     q.pp_group = 0x3u;
