@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 
 #include "core/shared/auxiliary.cuh"
 #include "core/device_side/daemon/coordinate_daemons.cuh"
@@ -279,22 +280,9 @@ bool DeviceAgent::Initialize()
     return true;
 }
 
-void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
+void DeviceAgent::PrepareKernels()
 {
-    // daemon_kernel<<<2, 128, 0, ds>>>(
-    //     d_sb_, N_TOKEN_BUFFER,
-    //     d_tib_, N_TOKEN_BUFFER,
-    //     d_tob_, N_TOKEN_BUFFER,
-    //     d_ds_,
-    //     d_stopFlag_
-    // );
-
-    // dim3 worker_block(16, 16);
-    // worker_kernel<<<N_WORKERS_PER_DEVICE, worker_block, 0, ws>>>(
-    //     d_wsb_, d_expMapLocal_, d_stopFlag_
-    // );
-
-    dim3 worker_block(N_THREADS_PER_WORKER, 1, 1);
+    CUDA_CHECK(cudaSetDevice(gpu_));
     // Block layout: 0=JobIssuer,
     //               1=CoordRequester, 2=CoordRequestTracker,
     //               3=CoordProvider,  4=CoordGrantTracker,
@@ -319,6 +307,11 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
         (const void*)omni_entry,
         cudaFuncAttributeMaxDynamicSharedMemorySize,
         (int)tapid::capacity::kWorkerSmemBytes));
+    // CUDA lazy module/data loading may synchronize a context. Do this on ALL
+    // devices before any peer persistent kernel is resident, so preparation of
+    // the next device cannot wait for a kernel that intentionally never ends.
+    cudaFuncAttributes attributes{};
+    CUDA_CHECK(cudaFuncGetAttributes(&attributes, omni_entry));
     // Per-device residency guard: the persistent omni kernel consumes one CTA
     // per SM at its current register footprint, and the grid must leave SMs
     // idle or the extra CTAs never start and the kernel deadlocks (see
@@ -346,8 +339,31 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
                 omni_sm_count, (size_t)N_OMNI_LAUNCH_SM_HEADROOM);
         exit(1);
     }
+}
+
+void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
+{
+    (void)ws;
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    size_t free_bytes = 0, total_bytes = 0, stack_bytes = 0;
+    CUDA_CHECK(cudaMemGetInfo(&free_bytes, &total_bytes));
+    CUDA_CHECK(cudaDeviceGetLimit(&stack_bytes, cudaLimitStackSize));
+    cudaFuncAttributes attributes{};
+    CUDA_CHECK(cudaFuncGetAttributes(&attributes, omni_entry));
+    dim3 worker_block(N_THREADS_PER_WORKER, 1, 1);
     omni_entry<<<N_WORKERS_PER_DEVICE + N_DAEMON_BLOCKS, worker_block,
                  tapid::capacity::kWorkerSmemBytes, ds>>>();
+    const cudaError_t launch_error = cudaGetLastError();
+    if (launch_error != cudaSuccess) {
+        // Throw through the shim so Session.close stops peers already launched.
+        // exit() can hang in CUDA teardown while a peer kernel remains resident.
+        fprintf(stderr, "[Scheduler] omni launch failed on physical gpu %d: %s; "
+                        "free=%zu total=%zu stack_limit=%zu local_per_thread=%zu\n",
+                gpu_, cudaGetErrorString(launch_error), free_bytes, total_bytes,
+                stack_bytes, attributes.localSizeBytes);
+        throw std::runtime_error(std::string("omni_entry launch on gpu ") +
+                                 std::to_string(gpu_) + ": " + cudaGetErrorString(launch_error));
+    }
 }
 
 void DeviceAgent::CheckInputBufferStatus()

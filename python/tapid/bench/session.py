@@ -238,7 +238,14 @@ class Session:
 
     def launch(self) -> "Session":
         self._require_open()
-        self._check(self._lib.tapid_launch(self._handle))
+        code = self._lib.tapid_launch(self._handle)
+        if code != 0:
+            # A multi-device launch may have started earlier peers before a
+            # later device failed. Stop them before releasing borrowed tensors
+            # or allowing callers to try launching this session again.
+            message = self.abi.last_error()
+            self.close()
+            raise TapidError(message)
         self._launched = True
         return self
 
