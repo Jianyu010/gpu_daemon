@@ -56,6 +56,32 @@ __device__ __forceinline__ void RmsNormRowF32(
     constexpr unsigned kFull = 0xFFFFFFFFu;
     constexpr uint32_t U = kLaneLoadDepth;
     const uint32_t step = (uint32_t)warpSize;
+#if defined(TAPID_ROUTER_ACCUMULATION) && TAPID_ROUTER_ACCUMULATION >= 3
+    // MoE reference-arithmetic candidate: PyTorch's contiguous FP32 reduction
+    // vectorizes widths >128 into four independent accumulators per lane,
+    // then combines in source order and shuffles at offsets 1,2,4,8,16.
+    // Match pow(2), mean and multiply rounding explicitly. Other model builds
+    // and unsupported vector widths retain their original arithmetic.
+    if(N>128u && N%4u==0u) {
+        float values[4]={};
+        for(uint32_t base=4u*lane;base<N;base+=128u) {
+            #pragma unroll
+            for(uint32_t i=0;i<4u;i++) {
+                float value=x[xrow+base+i];
+                values[i]=__fadd_rn(values[i],__fmul_rn(value,value));
+            }
+        }
+        float total=__fadd_rn(__fadd_rn(__fadd_rn(values[0],values[1]),values[2]),values[3]);
+        #pragma unroll
+        for(uint32_t offset=1u;offset<32u;offset*=2u)
+            total=__fadd_rn(total,__shfl_down_sync(kFull,total,offset));
+        total=__shfl_sync(kFull,total,0);
+        float inv=rsqrtf(__fadd_rn(__fmul_rn(total,__fdiv_rn(1.0f,(float)N)),eps));
+        for(uint32_t col=lane;col<N;col+=32u)
+            y[yrow+col]=__fmul_rn(__fmul_rn(x[xrow+col],inv),LoadScale(scale,col));
+        return;
+    }
+#endif
     float sq = 0.0f;
     uint32_t c = lane;
     for (; c + (U - 1u) * step < N; c += U * step) {

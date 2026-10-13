@@ -44,6 +44,42 @@ __device__ bool GdnGateNormBody(tapid::TileCtx& ctx)
         (has_tail ? (uint32_t)input[K - 1u] : qwen27b::kLinValueHeadDim);
     if (V_DIM != NV * DV || K < 2u * V_DIM) return false;
 
+#if defined(TAPID_ROUTER_ACCUMULATION) && TAPID_ROUTER_ACCUMULATION >= 5
+    // The HF 128-wide per-head mean is not vectorized along input. Each lane
+    // has four independent squared values, a source-order combine and ascending
+    // shuffles. HF then multiplies by rsqrt and computes SiLU as z/(1+exp(-z));
+    // s/sqrt followed by z*reciprocal is only equivalent over real numbers.
+    if(DV==128u && ctx.in_dtype==DType::F32 && ctx.out_dtype==DType::F32 &&
+       ctx.col_beg%DV==0u && ctx.col_end%DV==0u && ctx.tl.stride%32u==0u) {
+        const uint32_t lane=ctx.tl.linear_id%32u,warp=ctx.tl.linear_id/32u;
+        const uint32_t warps=ctx.tl.stride/32u,heads=n_cols/DV;
+        for(uint32_t item=warp;item<n_rows*heads;item+=warps) {
+            const uint32_t row=ctx.row_beg+item/heads;
+            const uint32_t base=ctx.col_beg+(item%heads)*DV;
+            float value[4];
+            #pragma unroll
+            for(uint32_t i=0;i<4u;i++) {
+                float x=input[(uint64_t)row*ctx.in_stride+base+lane+32u*i];
+                value[i]=__fmul_rn(x,x);
+            }
+            float sum=__fadd_rn(__fadd_rn(__fadd_rn(value[0],value[1]),value[2]),value[3]);
+            #pragma unroll
+            for(uint32_t off=1u;off<32u;off*=2u)sum=__fadd_rn(sum,__shfl_down_sync(0xffffffffu,sum,off));
+            sum=__shfl_sync(0xffffffffu,sum,0);
+            const float inv=rsqrtf(__fadd_rn(__fmul_rn(sum,1.0f/128.0f),EPS));
+            #pragma unroll
+            for(uint32_t i=0;i<4u;i++) {
+                const uint32_t col=base+lane+32u*i;
+                float z=input[(uint64_t)row*ctx.in_stride+V_DIM+col];
+                float normalized=__fmul_rn(input[(uint64_t)row*ctx.in_stride+col],inv);
+                float silu=__fdiv_rn(z,__fadd_rn(1.0f,expf(-z)));
+                output[(uint64_t)row*ctx.out_stride+col]=__fmul_rn(__fmul_rn(scale[col%DV],normalized),silu);
+            }
+        }
+        return true;
+    }
+#endif
+
     for (uint32_t k = ctx.tl.linear_id; k < n_rows * n_cols; k += ctx.tl.stride) {
         const uint32_t r = ctx.row_beg + k / n_cols;
         const uint32_t c = ctx.col_beg + k % n_cols;

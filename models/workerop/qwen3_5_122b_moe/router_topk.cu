@@ -15,15 +15,19 @@
 //
 // Kernel-developer surface: public tapid/*.cuh + the frozen 122B contract header.
 //
-// One thread per row (streaming top-8 by logit, no cross-thread coordination).
-// x_norm is written to payload 0 then re-read from L2 for the two GEMM passes,
-// which keeps per-row register/smem footprint O(1). Correctness-first; the
-// router GEMM (3072x256) is small enough that this is fine at prefill batch sizes.
+// The reference arithmetic candidate uses one warp per row. The legacy
+// one-thread FP64 candidate is retained for controlled comparisons.
 
 #include <math_constants.h>
 
 #include "tapid/worker_op.cuh"
 #include "models/model_assembly/qwen3_5_122b_moe/model_spec.cuh"
+
+#ifndef TAPID_ROUTER_ACCUMULATION
+#define TAPID_ROUTER_ACCUMULATION 5
+#endif
+static_assert(TAPID_ROUTER_ACCUMULATION>=0 && TAPID_ROUTER_ACCUMULATION<=6,
+              "router accumulation: 0 FP64, 1 FP32 slices, 2 HF probability/order, 3 HF mixer norm, 4 exact HF splits, 5 HF gated norm");
 
 namespace {
 
@@ -119,15 +123,162 @@ __device__ __forceinline__ void RouterTopkRow(
 }
 
 template <typename TWN, typename TWP>
+__device__ __forceinline__ void RouterTopkWarp(
+    const float* h1,uint64_t hrow,const TWN* nw,const TWP* rw,const TWP* sw,
+    float* out,uint64_t orow,uint32_t lane,float* logits)
+{
+    // Match the contiguous HF FP32 mean: four independent vector lanes,
+    // left-to-right combine, then ascending warp shuffles. Explicit rounding
+    // keeps pow(2) separate from the sum and prevents a fused multiply-add.
+    float accum[4]={};
+    for(uint32_t base=4u*lane;base<kHidden;base+=128u) {
+        #pragma unroll
+        for(uint32_t i=0;i<4u;i++) {
+            float v=h1[hrow+base+i];
+            accum[i]=__fadd_rn(accum[i],__fmul_rn(v,v));
+        }
+    }
+    float sum=__fadd_rn(__fadd_rn(__fadd_rn(accum[0],accum[1]),accum[2]),accum[3]);
+    #pragma unroll
+    for(uint32_t delta=1;delta<32;delta*=2u)
+        sum=__fadd_rn(sum,__shfl_down_sync(0xffffffffu,sum,delta));
+    sum=__shfl_sync(0xffffffffu,sum,0);
+    const float inv=rsqrtf(__fadd_rn(__fmul_rn(sum,1.0f/(float)kHidden),kRmsNormEps));
+    for(uint32_t c=lane;c<kHidden;c+=32u) {
+        out[orow+c]=__fmul_rn(__fmul_rn(h1[hrow+c],inv),LoadW(nw,c));
+        out[orow+kHidden+c]=h1[hrow+c];
+    }
+    __syncwarp();
+    // The pinned A800 HF T1024 FP32 GEMM uses five K slices of ceil(K/5),
+    // WITHOUT vector alignment rounding (3072 -> 615, not 616 or 640).
+    // Public launch-parameter inspection confirms this, and the standalone
+    // generic reduction reproduces all 48 saved layer logits bitwise.
+    // Keep the previous aligned candidate for explicit controlled comparisons.
+    // This is a generic reduction over the model width, independent of token
+    // contents, checkpoint layer, logits or selected expert IDs.
+    constexpr uint32_t slice=TAPID_ROUTER_ACCUMULATION>=4 ?
+        (kHidden+4u)/5u : ((kHidden+4u)/5u+31u)/32u*32u;
+    for(uint32_t e=lane;e<kNumExperts;e+=32u) {
+        const TWP* we=rw+(uint64_t)e*kHidden;
+        float dot=0;
+#if TAPID_ROUTER_ACCUMULATION == 6
+        // Diagnostic: retain HF normalization/probability arithmetic while
+        // evaluating the projection in FP64, without reference route inputs.
+        double precise = 0.0;
+        for(uint32_t c=0;c<kHidden;c++)
+            precise += (double)out[orow+c] * (double)LoadW(we,c);
+        dot = (float)precise;
+#else
+        for(uint32_t begin=0;begin<kHidden;begin+=slice) {
+            float partial=0;
+            for(uint32_t c=begin;c<kHidden&&c<begin+slice;c++)
+                partial=__fmaf_rn(out[orow+c],LoadW(we,c),partial);
+            dot=__fadd_rn(dot,partial);
+        }
+#endif
+        logits[e]=dot;
+    }
+    __syncwarp();
+#if TAPID_ROUTER_ACCUMULATION >= 2
+    // HF forms probabilities over every expert before selecting and renormalizing
+    // the top eight. The warp reduction order follows PersistentSoftmax.cuh;
+    // renormalizing exp(top8) alone is equivalent over reals, but not over FP32.
+    float maximum=-CUDART_INF_F;
+    for(uint32_t e=lane;e<kNumExperts;e+=32u)maximum=fmaxf(maximum,logits[e]);
+    #pragma unroll
+    for(uint32_t d=16u;d;d/=2u)maximum=fmaxf(maximum,__shfl_xor_sync(0xffffffffu,maximum,d));
+    float p[8];float total=0;
+    #pragma unroll
+    for(uint32_t i=0;i<8u;i++) {
+        p[i]=expf(__fsub_rn(logits[lane+32u*i],maximum));
+        total=__fadd_rn(total,p[i]);
+    }
+    #pragma unroll
+    for(uint32_t d=16u;d;d/=2u)total=__fadd_rn(total,__shfl_xor_sync(0xffffffffu,total,d));
+    #pragma unroll
+    for(uint32_t i=0;i<8u;i++)logits[lane+32u*i]=__fdiv_rn(p[i],total);
+    __syncwarp();
+#endif
+    float hf_shared=0.0f;
+#if defined(TAPID_MOE_HF_FFN) && TAPID_MOE_HF_FFN
+    for(uint32_t c=lane;c<kHidden;c+=32u)
+        hf_shared=__fmaf_rn(out[orow+c],LoadW(sw,c),hf_shared);
+    #pragma unroll
+    for(uint32_t d=16u;d;d/=2u)hf_shared=__fadd_rn(hf_shared,__shfl_down_sync(0xffffffffu,hf_shared,d));
+#endif
+    if(lane==0) {
+        float top_val[kTopK];uint32_t top_id[kTopK];
+        #pragma unroll
+        for(uint32_t i=0;i<kTopK;i++){top_val[i]=-CUDART_INF_F;top_id[i]=0;}
+        for(uint32_t e=0;e<kNumExperts;e++)TopKInsert(logits[e],e,top_val,top_id);
+#if TAPID_ROUTER_ACCUMULATION >= 2
+        // The HF sum over eight contiguous values reduces across eight lanes:
+        // shfl_down offsets 1,2,4. Preserve this tree, not a serial sum.
+        float v[kTopK];
+        #pragma unroll
+        for(uint32_t i=0;i<kTopK;i++)v[i]=top_val[i];
+        #pragma unroll
+        for(uint32_t stride=1;stride<kTopK;stride*=2u) {
+            #pragma unroll
+            for(uint32_t i=0;i<kTopK;i+=2u*stride)v[i]=__fadd_rn(v[i],v[i+stride]);
+        }
+        #pragma unroll
+        for(uint32_t i=0;i<kTopK;i++)top_val[i]=__fdiv_rn(top_val[i],v[0]);
+        // The fallback HF loop adds ascending expert IDs. The full model's
+        // grouped_mm backend instead sums in original top-k probability order;
+        // the matching build preserves these ordinals for a strided prefix sum.
+#if !defined(TAPID_MOE_HF_FFN) || !TAPID_MOE_HF_FFN
+        for(uint32_t i=1;i<kTopK;i++) {
+            uint32_t id=top_id[i];float weight=top_val[i];uint32_t j=i;
+            while(j && top_id[j-1u]>id) {
+                top_id[j]=top_id[j-1u];top_val[j]=top_val[j-1u];j--;
+            }
+            top_id[j]=id;top_val[j]=weight;
+        }
+#endif
+        const uint32_t payload=kCarrierPayloads*kHidden;
+        #pragma unroll
+        for(uint32_t i=0;i<kTopK;i++)WriteRouteSlot(out+orow,RoutedSlotCol(payload,i),top_id[i],top_val[i],0u);
+#else
+        float denom=0;
+        #pragma unroll
+        for(uint32_t i=0;i<kTopK;i++)denom+=expf(top_val[i]-top_val[0]);
+        const uint32_t payload=kCarrierPayloads*kHidden;
+        #pragma unroll
+        for(uint32_t i=0;i<kTopK;i++)WriteRouteSlot(out+orow,RoutedSlotCol(payload,i),
+            top_id[i],expf(top_val[i]-top_val[0])/denom,0u);
+#endif
+        float shared=0;
+#if defined(TAPID_MOE_HF_FFN) && TAPID_MOE_HF_FFN
+        shared=hf_shared;
+#else
+        for(uint32_t c=0;c<kHidden;c++)shared+=out[orow+c]*LoadW(sw,c);
+#endif
+        WriteRouteSlot(out+orow,RoutedSlotCol(payload,kSharedSlot),SHARED_EXPERT_ID,
+            1.0f/(1.0f+expf(-shared)),0u);
+        WriteRouteSlot(out+orow,RoutedSlotCol(payload,kResidualSlot),EXPERT_SELF,1.0f,1u);
+    }
+    __syncwarp();
+}
+
+template <typename TWN, typename TWP>
 __device__ __forceinline__ void RouterTopkRows(
     const float* h1, uint32_t in_stride, uint32_t row_beg, uint32_t row_end,
     uint32_t tid, uint32_t stride, const TWN* nw, const TWP* rw, const TWP* sw,
     float* out, uint32_t out_stride)
 {
+#if TAPID_ROUTER_ACCUMULATION >= 1
+    extern __shared__ float router_smem[];
+    const uint32_t warp=tid/32u,lane=tid%32u;
+    for(uint32_t row=row_beg+warp;row<row_end;row+=stride/32u)
+        RouterTopkWarp(h1,(uint64_t)row*in_stride,nw,rw,sw,out,(uint64_t)row*out_stride,
+                      lane,router_smem+warp*kNumExperts);
+#else
     for (uint32_t row = row_beg + tid; row < row_end; row += stride) {
         RouterTopkRow(h1, (uint64_t)row * in_stride, in_stride,
                       nw, rw, sw, out, (uint64_t)row * out_stride, out_stride);
     }
+#endif
 }
 
 __device__ bool RouterTopkBody(tapid::TileCtx& ctx)
@@ -195,7 +346,9 @@ __device__ bool RouterTopkBody(tapid::TileCtx& ctx)
 constexpr tapid::KernelDescriptor ROUTER_TOPK_DESC{
     1u, 3u, StageDependency::RowStripe, tapid::KernelDimRule::GemmLike,
     tapid::WeightLayoutRule::StagePacked, tapid::WeightExtentRule::OpDefined,
-    StageShape::RowReduce, 0u,
+    StageShape::RowReduce,
+    /*smem_bytes=*/TAPID_ROUTER_ACCUMULATION == 1
+        ? (tapid::capacity::kThreadsPerWorker / 32u) * kNumExperts * sizeof(float) : 0u,
     /*max_job_rows=*/0u, /*max_job_cols=*/0u, /*max_job_elems=*/0u};
 
 REGISTER_WORKER_OP(qwen35_122b_router_topk, qwen35_122b::op::RouterTopk,
