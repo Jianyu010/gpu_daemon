@@ -7,7 +7,7 @@ import torch
 from models.model_assembly.qwen3_5_122b_moe import placement
 
 ROOT = Path(__file__).resolve().parents[3]
-PATH = ROOT / "tests/st/real_weights/qwen35_122b_full48_afd1a3f.py"
+PATH = ROOT / "python/tapid/bench/qwen35/qwen35_122b_full48_afd1a3f.py"
 spec = importlib.util.spec_from_file_location("afd_full48_1a3f", PATH)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)

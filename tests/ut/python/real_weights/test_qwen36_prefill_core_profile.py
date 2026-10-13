@@ -75,7 +75,7 @@ def test_trace_dict_reports_ring_wrap_status():
             "batch_id": 6, "clock_ns": 100, "sm_clock": 200,
         })(),
     ]
-    trace = profiler._trace_dict(records)
+    trace = profiler._trace_dict(records, 4096)
     assert trace["wrapped"] is True
     assert trace["overwritten_records"] == 4096
     assert trace["dropped"] == trace["overwritten_records"]
