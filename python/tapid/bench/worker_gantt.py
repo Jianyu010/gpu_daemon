@@ -51,6 +51,14 @@ _WORKER_GANTT_OP_COLORS = {
 }
 _WORKER_GANTT_OTHER = "#898781"
 
+# Above this many intervals the exact one-rect-per-interval render is replaced
+# by a grid merge (see _grid_merge_bars). The cutoff is about readability as
+# much as render cost: at 9.5M intervals a ~1500px-wide chart would stack
+# ~6000 bars per pixel, and matplotlib would burn minutes building quads that
+# overdraw to a solid block anyway.
+_GANTT_GRID_MERGE_LIMIT = 2_000_000
+_GANTT_MERGE_BINS = 1200  # horizontal resolution of the merged render
+
 
 def worker_busy_stats(intervals: list[dict]) -> dict:
     """Per-worker busy percentage + per-op totals over the observed span.
@@ -106,6 +114,42 @@ def format_busy_table(stats: dict) -> str:
     return "\n".join(lines)
 
 
+def _grid_merge_bars(intervals: list[dict], t0_ns: int, span_ns: int) -> dict:
+    """Downsample intervals into (worker x time-bin) rects, dominant-op colored.
+
+    Each interval's busy ns is spread uniformly over the bins it touches; every
+    non-empty (worker, bin) then becomes ONE rectangle colored by the op with
+    the most ns in that cell. At most _GANTT_MERGE_BINS x n_workers quads come
+    out (vs one per interval), so a fully-captured worst cell renders in
+    seconds. Stats tables are computed from the FULL interval list elsewhere —
+    this only shapes the picture.
+    """
+    bin_ns = max(span_ns // _GANTT_MERGE_BINS, 1)
+    acc: dict[tuple[int, int], dict[str, int]] = {}
+    for iv in intervals:
+        s = iv["start_ns"] - t0_ns
+        e = max(iv["end_ns"] - t0_ns, s + 1)
+        name = iv["func_name"]
+        w = iv["worker"]
+        b0 = int(s // bin_ns)
+        # half-open [s, e): the last OCCUPIED ns is e-1, so an interval ending
+        # exactly on a bin boundary never claims the next bin.
+        b1 = int((e - 1) // bin_ns)
+        per_cell = (e - s) // (b1 - b0 + 1)  # bins TOUCHED, not span/bin_ns
+        for b in range(b0, b1 + 1):
+            ops = acc.get((w, b))
+            if ops is None:
+                acc[(w, b)] = {name: per_cell}
+            else:
+                ops[name] = ops.get(name, 0) + per_cell
+    by_op: dict[str, list[tuple[float, float, float]]] = {}
+    for (w, b), ops in acc.items():
+        name = max(ops, key=ops.get)
+        by_op.setdefault(name, []).append(
+            (b * bin_ns / 1e6, bin_ns / 1e6, w))
+    return by_op
+
+
 def try_render_worker_gantt(intervals: list[dict], t0_ns: int, path, title: str):
     """One coloured rectangle per interval; x = ms, y = worker.
 
@@ -118,7 +162,9 @@ def try_render_worker_gantt(intervals: list[dict], t0_ns: int, path, title: str)
     intervals), and savefig deliberately does NOT use bbox_inches="tight" —
     that flag renders the whole figure a second time. The legend's margin is
     reserved up front with subplots_adjust instead, so the figure renders
-    exactly once.
+    exactly once. Captions above _GANTT_GRID_MERGE_LIMIT intervals switch to
+    the grid-merged render (one rect per worker x time-bin, dominant-op
+    colored) — stats tables still see the full interval list.
     """
     if not intervals:
         return None
@@ -145,12 +191,19 @@ def try_render_worker_gantt(intervals: list[dict], t0_ns: int, path, title: str)
     n_workers = max(iv["worker"] for iv in intervals) + 1
 
     # Group bars by color: one PolyCollection per op — the draw cost becomes
-    # ~len(funcs) artists instead of ~len(intervals).
-    by_op: dict[str, list[tuple[float, float, float]]] = {}
-    for iv in intervals:
-        x0 = (iv["start_ns"] - t0_ns) / 1e6
-        w = max((iv["end_ns"] - iv["start_ns"]) / 1e6, 0.005)
-        by_op.setdefault(iv["func_name"], []).append((x0, w, iv["worker"]))
+    # ~len(funcs) artists instead of ~len(intervals). Huge captures take the
+    # grid-merge path instead: one bin-sized rect per (worker, bin), colored by
+    # the dominant op in that cell.
+    if len(intervals) > _GANTT_GRID_MERGE_LIMIT:
+        by_op = _grid_merge_bars(intervals, t0_ns,
+                                 max(iv["end_ns"] for iv in intervals) - t0_ns)
+        title += f" (grid-merged {len(intervals):,} intervals)"
+    else:
+        by_op = {}
+        for iv in intervals:
+            x0 = (iv["start_ns"] - t0_ns) / 1e6
+            w = max((iv["end_ns"] - iv["start_ns"]) / 1e6, 0.005)
+            by_op.setdefault(iv["func_name"], []).append((x0, w, iv["worker"]))
 
     fig, ax = plt.subplots(figsize=(14, 10))
     for name in funcs:

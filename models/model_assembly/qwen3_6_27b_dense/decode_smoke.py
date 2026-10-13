@@ -301,24 +301,24 @@ def worker_load_report(session: TapidVllmSession, out_dir, stem: str,
               "TAPID_TEST_PIPELINE_TRACE, and did any job run?", flush=True)
         return None
     # Big-cell guard: a fully-captured in1024 x 8 cell carries millions of
-    # intervals — the intervals array alone would be a multi-hundred-MB JSON
-    # and the Gantt a minutes-long render. Above the limit, keep the stats
-    # (JSON still feeds summary.csv/md) and skip the interval array + Gantt.
+    # intervals — the raw intervals array alone would be a multi-hundred-MB
+    # JSON. Above the limit the JSON keeps stats only (it still feeds
+    # summary.csv/md); the Gantt always renders — worker_gantt grid-merges
+    # huge captures instead of drawing one rect per interval.
     _FULL_DUMP_INTERVAL_LIMIT = 2_000_000
     full_dump = len(intervals) <= _FULL_DUMP_INTERVAL_LIMIT
     if not full_dump:
         print(f"\nworker-load: {len(intervals)} intervals > "
-              f"{_FULL_DUMP_INTERVAL_LIMIT} — writing stats-only JSON, "
-              f"skipping the Gantt PNG", flush=True)
+              f"{_FULL_DUMP_INTERVAL_LIMIT} — JSON keeps stats only; "
+              f"the Gantt renders from grid-merged bars", flush=True)
     t0_ns = min(iv["start_ns"] for iv in intervals)
     stats = worker_busy_stats(intervals)
     print("\nworker-load (prefill + decode, whole flow):\n"
           + format_busy_table(stats), flush=True)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    gantt = (try_render_worker_gantt(intervals, t0_ns, out_dir / f"{stem}.png",
-                                     title)
-             if full_dump else None)
+    gantt = try_render_worker_gantt(intervals, t0_ns, out_dir / f"{stem}.png",
+                                    title)
     payload = {
         "baseline_ns": t0_ns,
         "span_ms": stats["span_ms"],
@@ -341,8 +341,7 @@ def worker_load_report(session: TapidVllmSession, out_dir, stem: str,
     json_path = out_dir / f"{stem}.json"
     json_path.write_text(json.dumps(payload, indent=1), encoding="utf-8")
     print(f"worker-load: {json_path}"
-          + (f" + {gantt}" if gantt
-             else ("" if not full_dump else " (matplotlib missing, no PNG)")),
+          + (f" + {gantt}" if gantt else " (matplotlib missing, no PNG)"),
           flush=True)
     return payload
 
