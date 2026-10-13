@@ -385,6 +385,9 @@ def _declare(lib: ctypes.CDLL) -> None:
             ctypes.c_void_p, ctypes.c_int, ctypes.c_uint32,
         ]
         lib.tapid_reset_core_profile.restype = ctypes.c_int
+        if hasattr(lib, "tapid_finish_core_profile_window"):
+            lib.tapid_finish_core_profile_window.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            lib.tapid_finish_core_profile_window.restype = ctypes.c_int
         lib.tapid_read_core_profile.argtypes = [
             ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint64,
         ]

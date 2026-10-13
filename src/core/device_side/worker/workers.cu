@@ -105,7 +105,8 @@ __device__ uint64_t CoreWorkerOnDispatch(
 }
 
 __device__ uint64_t CoreWorkerOnBodyComplete(
-    uint32_t worker_id, const Job& job, uint64_t body_start_ns)
+    uint32_t worker_id, const Job& job, uint64_t body_start_ns,
+    uint32_t expert_id)
 {
     CoreProfile* profile = d_config.core_profile;
     if (!CoreProfileCaptureActive(profile)) return 0u;
@@ -131,6 +132,16 @@ __device__ uint64_t CoreWorkerOnBodyComplete(
     CoreWorkerProfile& worker = profile->workers[worker_id];
     CoreWorkerOpProfile& op = worker.op[(uint8_t)job.func_type];
     CoreDurationAdd(op.body, now >= body_start_ns ? now - body_start_ns : 0u);
+    if (expert_id <= (uint32_t)MAX_EXPERTS_PER_LAYER && job.sb->input != nullptr) {
+        const uint32_t layer = job.sb->input->layer_idx;
+        if (layer < (uint32_t)MAX_LAYERS) {
+            atomicAdd(reinterpret_cast<unsigned long long*>(
+                &profile->expert_jobs[layer][expert_id]), 1ull);
+            atomicAdd(reinterpret_cast<unsigned long long*>(
+                &profile->expert_body_ns[layer][expert_id]),
+                (unsigned long long)(now >= body_start_ns ? now - body_start_ns : 0u));
+        }
+    }
     if (op.first_start_ns == 0u || body_start_ns < op.first_start_ns) {
         op.first_start_ns = body_start_ns;
     }
@@ -388,7 +399,7 @@ __device__ void PersistentCore(uint32_t worker_id)
 #ifdef TAPID_TEST_CORE_PROFILE
         if (t.linear_id == 0) {
             s_body_end_ns = CoreWorkerOnBodyComplete(
-                worker_id, s_j, s_body_start_ns);
+                worker_id, s_j, s_body_start_ns, s_dynamic_job.rect.expert_id);
         }
 #endif
         if (!all_job_done) {

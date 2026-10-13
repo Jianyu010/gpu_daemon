@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Mapping
 
 
-CORE_PROFILE_SCHEMA_VERSION = 5
+CORE_PROFILE_SCHEMA_VERSION = 6
 
 ISSUER_PHASE_NAMES = (
     "source_poll", "sink_claim", "scoreboard_claim", "plan_and_bind",
@@ -33,7 +33,7 @@ EVENT_NAMES = (
     "waitlist_became_empty", "waitlist_became_nonempty",
     "long_issuer_wait", "long_promotion_lag", "long_worker_gap",
 )
-MODE_NAMES = {0: "off", 1: "aggregate", 2: "sampled_events"}
+MODE_NAMES = {0: "off", 1: "aggregate", 2: "sampled_events", 3: "explicit_window"}
 
 
 _TRACE_NAMES = {
@@ -287,14 +287,16 @@ class CoreProfileLayout:
     max_jobs_per_stage: int
     max_completion_row_groups: int
     max_completion_col_groups: int
+    expert_layers: int = 0
+    expert_capacity: int = 0
 
     @classmethod
     def from_abi(cls, abi) -> "CoreProfileLayout":
         values = abi.core_profile_layout
         if not values:
             raise ValueError("library was built without TAPID_TEST_CORE_PROFILE")
-        if len(values) != 8:
-            raise ValueError(f"core profile layout has {len(values)} values, expected 8")
+        if len(values) not in (8, 10):
+            raise ValueError(f"core profile layout has {len(values)} values, expected 8 or 10")
         # The two general ABI caps are already validated by Abi.
         from .abi import N_TOKEN_BUFFER, MAX_PIPELINE_STAGES
         return cls(
@@ -306,6 +308,8 @@ class CoreProfileLayout:
             max_jobs_per_stage=values[5],
             max_completion_row_groups=values[6],
             max_completion_col_groups=values[7],
+            expert_layers=values[8] if len(values) > 8 else 0,
+            expert_capacity=values[9] if len(values) > 8 else 0,
         )
 
 
@@ -447,7 +451,9 @@ def make_core_profile_type(layout: CoreProfileLayout):
             ("scoreboard_map", ScoreboardMapEntry * layout.scoreboard_map_capacity),
             ("scoreboards", ScoreboardProfile * layout.n_token_buffer),
             ("events", EventRing),
-        ]
+        ] + ([(name, (ctypes.c_uint64 * layout.expert_capacity) * layout.expert_layers)
+              for name in ("routed_tokens", "expert_jobs", "expert_body_ns")]
+             if layout.schema_version >= 6 else [])
 
     CoreProfile.layout = layout
     return CoreProfile
@@ -664,9 +670,26 @@ def _events(profile) -> dict:
     return {"written": written, "dropped": int(profile.events.dropped), "records": records}
 
 
+def expert_telemetry(profile):
+    """Sparse counts from actual EP dispatch and expert WorkerOP bodies."""
+    routed = getattr(profile, "routed_tokens", ())
+    jobs = getattr(profile, "expert_jobs", ())
+    bodies = getattr(profile, "expert_body_ns", ())
+    result = {}
+    for layer, counts in enumerate(routed):
+        row = {}
+        for expert, count in enumerate(counts):
+            n, j, body = int(count), int(jobs[layer][expert]), int(bodies[layer][expert])
+            if n or j or body:
+                row[str(expert)] = dict(routed_tokens=n, jobs=j, body_ns=body)
+        if row:
+            result[str(layer)] = row
+    return result
+
+
 def profile_to_dict(profile, registry_names=None, wall_seconds=None, tokens=None) -> dict:
     schema = int(profile.schema_version)
-    if schema != CORE_PROFILE_SCHEMA_VERSION:
+    if schema not in (5, CORE_PROFILE_SCHEMA_VERSION):
         raise ValueError(f"unsupported core profile schema {schema}")
     names = _func_names(registry_names)
     issuer_functions = {}
@@ -692,6 +715,7 @@ def profile_to_dict(profile, registry_names=None, wall_seconds=None, tokens=None
         "capture_start_ns": int(profile.capture_start_ns),
         "capture_end_ns": int(profile.capture_end_ns),
         "capture_span_ns": max(0, int(profile.capture_end_ns) - int(profile.capture_start_ns)),
+        "expert_telemetry": expert_telemetry(profile),
         "issuer": {
             "phases": {name: duration_summary(profile.issuer.phase[i])
                        for i, name in enumerate(ISSUER_PHASE_NAMES)},

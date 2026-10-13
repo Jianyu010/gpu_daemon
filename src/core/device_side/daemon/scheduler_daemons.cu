@@ -4121,7 +4121,9 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     CoreDurationAdd(
                         d_config.core_profile->sbw.cleanup,
                         now - profile_cleanup_start_ns);
-                    if (cleaning_terminal_output) {
+                    if (cleaning_terminal_output &&
+                        d_config.core_profile->mode.load(cuda::memory_order_relaxed) !=
+                            (uint32_t)CoreProfileMode::Window) {
                         // Close any open all-workers-idle interval at the
                         // capture boundary so the post-round machine does
                         // not lose the trailing idle period.

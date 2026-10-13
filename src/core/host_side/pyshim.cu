@@ -931,6 +931,8 @@ int tapid_core_profile_layout(uint32_t* out, size_t n)
         (uint32_t)MAX_JOBS_PER_STAGE,
         (uint32_t)MAX_COMPLETION_ROW_GROUPS,
         (uint32_t)MAX_COMPLETION_COL_GROUPS,
+        (uint32_t)MAX_LAYERS,
+        (uint32_t)MAX_EXPERTS_PER_LAYER + 1u,
     };
     const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
     if (out == nullptr) return count;
@@ -947,11 +949,27 @@ int tapid_reset_core_profile(TapidSession* s, int logical_id, uint32_t mode)
             return TAPID_ERR_ARG;
         }
         if (logical_id < 0 || (uint32_t)logical_id >= s->n_devices ||
-            mode > (uint32_t)CoreProfileMode::SampledEvents) {
+            mode > (uint32_t)CoreProfileMode::Window) {
             SetError("tapid_reset_core_profile: invalid device or mode");
             return TAPID_ERR_ARG;
         }
         s->sched.ResetAgentCoreProfile(logical_id, (CoreProfileMode)mode);
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+int tapid_finish_core_profile_window(TapidSession* s, int logical_id)
+{
+    try {
+        if (s == nullptr || logical_id < 0 || (uint32_t)logical_id >= s->n_devices) {
+            SetError("tapid_finish_core_profile_window: invalid session or device");
+            return TAPID_ERR_ARG;
+        }
+        s->sched.FinishAgentCoreProfileWindow(logical_id);
         ClearError();
         return TAPID_OK;
     } catch (const std::exception& e) {

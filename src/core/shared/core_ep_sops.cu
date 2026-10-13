@@ -125,6 +125,13 @@ __device__ bool CoreEpDispatchCountBody(tapid::TileCtx& ctx)
             continue;
         }
         atomicAdd(&ctx.ep_route_counts[dest * tapid::ep::kExpertBucketCount + expert], 1u);
+#ifdef TAPID_TEST_CORE_PROFILE
+        if (expert <= (uint32_t)MAX_EXPERTS_PER_LAYER &&
+            CoreProfileCaptureActive(d_config.core_profile)) {
+            atomicAdd(reinterpret_cast<unsigned long long*>(
+                &d_config.core_profile->routed_tokens[layer][expert]), 1ull);
+        }
+#endif
     }
     __syncthreads();
 #ifdef TAPID_EP_ROUTE_DEBUG

@@ -1227,6 +1227,11 @@ void HostScheduler::ResetAgentCoreProfile(int logical_id, CoreProfileMode mode)
 {
     agents_[logical_id]->ResetCoreProfile(mode);
 }
+
+void HostScheduler::FinishAgentCoreProfileWindow(int logical_id)
+{
+    agents_[logical_id]->FinishCoreProfileWindow();
+}
 #endif
 
 #ifdef TAPID_TEST_COORD

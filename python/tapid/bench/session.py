@@ -662,6 +662,23 @@ class Session:
         if rc != 0:
             raise TapidError(self.abi.last_error())
 
+    @property
+    def supports_core_profile_window(self) -> bool:
+        return hasattr(self._lib, "tapid_finish_core_profile_window")
+
+    def finish_core_profile_window(self, logical_id: int = 0) -> None:
+        """Close an explicit mode=3 window after all its requests are fetched.
+
+        The window starts at reset_core_profile(3), including idle helpers,
+        and spans any number of requests rather than the first terminal only.
+        """
+        self._require_open()
+        if not self.supports_core_profile_window:
+            raise TapidError("library does not support explicit core profile windows; rebuild")
+        rc = self._lib.tapid_finish_core_profile_window(self._handle, logical_id)
+        if rc != 0:
+            raise TapidError(self.abi.last_error())
+
     def read_core_profile_bytes(self, logical_id: int = 0) -> bytes:
         self._require_open()
         size = self.abi.core_profile_size
