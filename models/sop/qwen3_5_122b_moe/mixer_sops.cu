@@ -191,7 +191,29 @@ constexpr SOP MakeFinalNormSop()
 }
 
 constexpr SOP kGdnMixerSop = MakeGdnMixerSop();
+// Generic prefix endpoints expose actual native intermediate values for
+// arithmetic diagnosis. They never inject reference activations into a run.
+constexpr SOP MakeGdnPrefix(uint32_t count)
+{
+    SOP s = MakeGdnMixerSop();
+    s.n_stages = count;
+    s.n_pingpong = count == 1u ? 0u : (count == 2u ? 1u : 2u);
+    return s;
+}
+constexpr SOP kGdnProbe1 = MakeGdnPrefix(1u);
+constexpr SOP kGdnProbe2 = MakeGdnPrefix(2u);
+constexpr SOP kGdnProbe3 = MakeGdnPrefix(3u);
+constexpr SOP kGdnProbe4 = MakeGdnPrefix(4u);
+constexpr SOP kGdnProbe5 = MakeGdnPrefix(5u);
+constexpr SOP kGdnProbe6 = MakeGdnPrefix(6u);
 constexpr SOP kFaMixerSop = MakeFaMixerSop();
+constexpr SOP MakeFaPrefix(uint32_t count) {
+    SOP s=MakeFaMixerSop();s.n_stages=count;
+    s.n_pingpong=count==1u?0u:(count==2u?1u:2u);
+    return s;
+}
+constexpr SOP kFaProbe1=MakeFaPrefix(1u),kFaProbe2=MakeFaPrefix(2u),
+              kFaProbe3=MakeFaPrefix(3u),kFaProbe4=MakeFaPrefix(4u);
 constexpr SOP kFinalNormSop = MakeFinalNormSop();
 constexpr uint32_t kGdnProjectedWidth =
     2u * kGdnDims.nk * kGdnDims.dk + 2u * kGdnDims.nv * kGdnDims.dv +
@@ -228,3 +250,29 @@ REGISTER_SOP(qwen35_122b_final_norm, qwen35_122b::node::FinalNorm,
 REGISTER_SOP_TILING(qwen35_122b_final_norm_tiling,
                     qwen35_122b::node::FinalNorm,
                     qwen27b_sopdev::D1Tiling);
+REGISTER_SOP(qwen35_122b_probe_gdn_1, (BlockClass)88, kGdnProbe1);
+REGISTER_SOP_TILING(qwen35_122b_probe_gdn_1_tiling, (BlockClass)88,
+    qwen27b_sopdev::D1Tiling);
+REGISTER_SOP(qwen35_122b_probe_gdn_2, (BlockClass)89, kGdnProbe2);
+REGISTER_SOP_TILING(qwen35_122b_probe_gdn_2_tiling, (BlockClass)89,
+    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GdnInputTiling);
+REGISTER_SOP(qwen35_122b_probe_gdn_3, (BlockClass)90, kGdnProbe3);
+REGISTER_SOP_TILING(qwen35_122b_probe_gdn_3_tiling, (BlockClass)90,
+    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GdnInputTiling, qwen27b_sopdev::GdnConvTiling);
+REGISTER_SOP(qwen35_122b_probe_gdn_4, (BlockClass)91, kGdnProbe4);
+REGISTER_SOP_TILING(qwen35_122b_probe_gdn_4_tiling, (BlockClass)91,
+    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GdnInputTiling, qwen27b_sopdev::GdnConvTiling, qwen27b_sopdev::GdnScanPrepTiling);
+REGISTER_SOP(qwen35_122b_probe_gdn_5, (BlockClass)92, kGdnProbe5);
+REGISTER_SOP_TILING(qwen35_122b_probe_gdn_5_tiling, (BlockClass)92,
+    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GdnInputTiling, qwen27b_sopdev::GdnConvTiling, qwen27b_sopdev::GdnScanPrepTiling, qwen27b_sopdev::GdnScanTiling);
+REGISTER_SOP(qwen35_122b_probe_gdn_6, (BlockClass)93, kGdnProbe6);
+REGISTER_SOP_TILING(qwen35_122b_probe_gdn_6_tiling, (BlockClass)93,
+    qwen27b_sopdev::D1Tiling, qwen27b_sopdev::GdnInputTiling, qwen27b_sopdev::GdnConvTiling, qwen27b_sopdev::GdnScanPrepTiling, qwen27b_sopdev::GdnScanTiling, qwen27b_sopdev::GdnGateNormTiling);
+REGISTER_SOP(qwen35_122b_probe_fa_1,(BlockClass)94,kFaProbe1);
+REGISTER_SOP_TILING(qwen35_122b_probe_fa_1_tiling,(BlockClass)94,qwen27b_sopdev::D1Tiling);
+REGISTER_SOP(qwen35_122b_probe_fa_2,(BlockClass)95,kFaProbe2);
+REGISTER_SOP_TILING(qwen35_122b_probe_fa_2_tiling,(BlockClass)95,qwen27b_sopdev::D1Tiling,qwen27b_sopdev::QkvTiling);
+REGISTER_SOP(qwen35_122b_probe_fa_3,(BlockClass)96,kFaProbe3);
+REGISTER_SOP_TILING(qwen35_122b_probe_fa_3_tiling,(BlockClass)96,qwen27b_sopdev::D1Tiling,qwen27b_sopdev::QkvTiling,qwen27b_sopdev::QkNormTiling);
+REGISTER_SOP(qwen35_122b_probe_fa_4,(BlockClass)97,kFaProbe4);
+REGISTER_SOP_TILING(qwen35_122b_probe_fa_4_tiling,(BlockClass)97,qwen27b_sopdev::D1Tiling,qwen27b_sopdev::QkvTiling,qwen27b_sopdev::QkNormTiling,qwen27b_sopdev::D1Tiling);

@@ -15,6 +15,7 @@
 #include "tapid/runtime_tensor.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "gdn_prefill_e2e.cuh"
+#include "models/workerop/common/hf_gdn_chunk.cuh"
 
 namespace {
 
@@ -53,6 +54,22 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
 
     const uint32_t hv_beg = col_beg / DV;
     const uint32_t hv_end = min((col_end + DV - 1u) / DV, NV);
+
+#if defined(TAPID_GDN_HF_CHUNK) && TAPID_GDN_HF_CHUNK
+    if(DK==128u && DV==128u && ctx.in_dtype==DType::F32 && ctx.out_dtype==DType::F32 &&
+       col_beg%DV==0u && col_end%DV==0u && ctx.tl.stride==256u) {
+        extern __shared__ float smem[];
+        for(uint32_t hv=hv_beg;hv<hv_end;hv++)
+            tapid::gdn_accuracy::HfChunkScanHead(static_cast<const float*>(ctx.in_[0]),
+                static_cast<float*>(ctx.out_),M,ctx.in_stride,ctx.out_stride,hv,NK,NV,smem);
+        const uint32_t V_DIM=NV*DV,z_beg=max(col_beg,V_DIM),z_end=min(col_end,2u*V_DIM);
+        if(z_end>z_beg)for(uint32_t i=tid;i<M*(z_end-z_beg);i+=n_thr) {
+            uint32_t row=i/(z_end-z_beg),col=z_beg+i%(z_end-z_beg);
+            output[(uint64_t)row*ctx.out_stride+col]=input[(uint64_t)row*ctx.in_stride+QKV_DIM+col-V_DIM];
+        }
+        return true;
+    }
+#endif
 
     // q scale: upstream applies 1/sqrt(DK) to query
     const float q_scale = rsqrtf((float)DK);
@@ -145,7 +162,14 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
     return true;
 }
 
-constexpr tapid::KernelDescriptor GDN_SCAN_DESC = qwen27b::desc::GdnScan;
+constexpr tapid::KernelDescriptor MakeGdnScanDescriptor() {
+    auto desc=qwen27b::desc::GdnScan;
+#if defined(TAPID_GDN_HF_CHUNK) && TAPID_GDN_HF_CHUNK
+    desc.smem_bytes=tapid::gdn_accuracy::kChunkScanSharedFloats*sizeof(float);
+#endif
+    return desc;
+}
+constexpr tapid::KernelDescriptor GDN_SCAN_DESC = MakeGdnScanDescriptor();
 
 }  // namespace
 

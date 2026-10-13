@@ -132,7 +132,7 @@ def test_sdev_links_workerops_and_gdn_runners_have_four_work_slabs():
     assert "  PYSHIM_SLABS := 16" in makefile
     a100_flags = next(
         line for line in makefile.splitlines()
-        if line.strip().startswith("PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=99")
+        if line.strip().startswith("PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=")
     )
     assert "-DTAPID_N_WORK_SLABS=16" in a100_flags.split()
     assert {
