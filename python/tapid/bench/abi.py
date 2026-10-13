@@ -47,7 +47,8 @@ from pathlib import Path
     SZ_PARALLEL_PLAN,
     SZ_EXPERT_WEIGHT_SPEC,
     N_ROWS_BUFFER,
-) = range(26)
+    N_TRACE,
+) = range(27)
 
 SECTION_REPEAT = 1
 SECTION_FLAT = 2
@@ -471,6 +472,15 @@ class Abi:
                     f"{self.path.name} was compiled with {want}. "
                     f"config.cuh changed under this mirror — update abi.py."
                 )
+
+    @property
+    def trace_capacity(self) -> int:
+        if len(self.values) <= N_TRACE:
+            raise TapidError("library does not export N_TRACE; rebuild for loss-checked trace capture")
+        capacity = int(self.values[N_TRACE])
+        if capacity <= 0:
+            raise TapidError("invalid compiled trace capacity")
+        return capacity
 
     def registry(self) -> "list[tuple[str, int, str]]":
         """Every registration in the binary as (plane, id, name).
