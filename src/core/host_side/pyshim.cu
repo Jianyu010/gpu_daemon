@@ -598,8 +598,9 @@ int tapid_load_program(TapidSession* s, const void* payload, size_t nbytes,
         const HostCommandResult r =
             s->sched.set_program(p, std::chrono::milliseconds(timeout_ms), pl);
         if (r != HostCommandResult::Ok) {
-            SetError("load_program rejected — program invalid for the plan, or the "
-                     "plan's launch pools are too small (see stderr)");
+            SetError(r == HostCommandResult::Timeout
+                ? "load_program timed out waiting for drain, graph publish, or a device command acknowledgement"
+                : "load_program rejected — program invalid for the plan, or the plan's launch pools are too small (see stderr)");
             return TAPID_ERR_REFUSED;
         }
         ClearError();

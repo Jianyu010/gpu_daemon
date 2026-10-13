@@ -778,11 +778,19 @@ HostCommandResult HostScheduler::set_program(
     // (0) Host fail-fast: reject a malformed program before any device round-trip or admission
     //     block — the SAME validator the device install and Gate A use.
     const tapid::ps::ParallelPlan normalized = tapid::ps::NormalizePlan(plan);
+#ifdef TAPID_EP_ROUTE_DEBUG
+    fprintf(stderr, "[plan-debug] host requested ep=%x mixer=%x\n",
+            (unsigned)normalized.ep_group, (unsigned)normalized.mixer_group);
+#endif
     ProgramUnroll unroll;
     // Lower with the plan exactly as the device will, so the graph below is
     // built over the PHYSICAL program and reserve_peak includes inserted nodes.
     HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll, work_slabs_, &normalized);
-    if (vr != HostCommandResult::Ok) return vr;
+    if (vr != HostCommandResult::Ok) {
+        fprintf(stderr, "[Host] set_program: unroll rejected (result=%u, work_slabs=%u, ep_group=%u)\n",
+                (unsigned)vr, work_slabs_, (unsigned)normalized.ep_group);
+        return vr;
+    }
 
     // (0a) Load-time plan validation (issue #187, §5): groups vs the launched
     //     device set, tp/pp arity, and the I1/I2 pool sufficiency against the
@@ -889,7 +897,8 @@ HostCommandResult HostScheduler::set_program(
     //      device copies mailbox -> installed inside the SetProgram seqlock.
     for (int i = 0; i < (int)active_device_count_; i++) {
         cudaSetDevice(gpu_ids_[i]);
-        if (!tapid::ps::PublishPlanMailbox(normalized)) {
+        if (!tapid::ps::PublishPlanMailbox(normalized,
+                agents_[i]->GetDenseWeightUploadStream())) {
             fprintf(stderr, "[Host] set_program: plan publish failed on device %d\n", i);
             UnblockInputAdmission();
             return HostCommandResult::Timeout;

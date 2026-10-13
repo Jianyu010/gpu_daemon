@@ -63,6 +63,11 @@ __device__ HostCommandResult ApplySetProgram(const SetProgramPayload& payload)
     // Issue #187: the host published this install's ParallelPlan into the device
     // mailbox before sending the command (the payload itself is size-pinned).
     const tapid::ps::ParallelPlan plan = tapid::ps::LoadPlan(&tapid::ps::g_plan_mailbox);
+#ifdef TAPID_EP_ROUTE_DEBUG
+    printf("[plan-debug] rank=%u mailbox ep=%x mixer=%x old-version=%u\n",
+           d_config.self_device_id, (unsigned)plan.ep_group,
+           (unsigned)plan.mixer_group, program->version.load(cuda::memory_order_acquire));
+#endif
     HostCommandResult vr = ValidateAndUnrollProgram(payload, unroll, d_config.work_slabs, &plan);
     if (vr != HostCommandResult::Ok) return vr;
 
@@ -87,6 +92,12 @@ __device__ HostCommandResult ApplySetProgram(const SetProgramPayload& payload)
 
     __threadfence_system();
     program->version.store(version + 2u, cuda::memory_order_release);
+#ifdef TAPID_EP_ROUTE_DEBUG
+    const tapid::ps::ParallelPlan installed = tapid::ps::LoadPlan(&tapid::ps::g_plan_installed);
+    printf("[plan-debug] rank=%u installed ep=%x mixer=%x new-version=%u\n",
+           d_config.self_device_id, (unsigned)installed.ep_group,
+           (unsigned)installed.mixer_group, version + 2u);
+#endif
 
     if (d_config.work_pool_free != nullptr) {
         d_config.work_pool_free->store((uint32_t)d_config.work_slabs, cuda::memory_order_release);

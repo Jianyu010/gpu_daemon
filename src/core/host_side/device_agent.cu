@@ -1365,9 +1365,13 @@ bool DeviceAgent::BindExpertWeightTable(const ExpertWeightTable& table)
         printf("[gpu%u] ExpertWeightTable not allocated; cannot bind\n", gpu_);
         return false;
     }
-    cudaError_t status =
-        cudaMemcpy(d_expert_weights_, &table, sizeof(ExpertWeightTable),
-                   cudaMemcpyHostToDevice);
+    CUDA_CHECK(cudaSetDevice(gpu_));
+    // The shared router map is published immediately after this returns.
+    // Finish the HBM descriptor upload first, so a newly routed job cannot
+    // dereference the previous expert table (or a just-cleared entry).
+    cudaError_t status = cudaMemcpyAsync(d_expert_weights_, &table,
+        sizeof(ExpertWeightTable), cudaMemcpyHostToDevice, dense_weight_upload_stream_);
+    if (status == cudaSuccess) status = cudaStreamSynchronize(dense_weight_upload_stream_);
     if (status != cudaSuccess) {
         printf("[gpu%u] ExpertWeightTable bind failed: %s\n", gpu_,
                cudaGetErrorString(status));
@@ -1461,17 +1465,18 @@ bool DeviceAgent::StageGraphProgram(
 
     cudaError_t rc = cudaSuccess;
     if (!host.group_nodes.empty()) {
-        rc = cudaMemcpy(d_graph_group_nodes_[slot], host.group_nodes.data(),
+        rc = cudaMemcpyAsync(d_graph_group_nodes_[slot], host.group_nodes.data(),
                         host.group_nodes.size() *
                             sizeof(tapid::graph::GroupNodeTemplate),
-                        cudaMemcpyHostToDevice);
+                        cudaMemcpyHostToDevice, dense_weight_upload_stream_);
     }
     if (rc == cudaSuccess && !host.groups.empty()) {
-        rc = cudaMemcpy(d_graph_groups_[slot], host.groups.data(),
+        rc = cudaMemcpyAsync(d_graph_groups_[slot], host.groups.data(),
                         host.groups.size() *
                             sizeof(tapid::graph::ListGroupTemplate),
-                        cudaMemcpyHostToDevice);
+                        cudaMemcpyHostToDevice, dense_weight_upload_stream_);
     }
+    if (rc == cudaSuccess) rc = cudaStreamSynchronize(dense_weight_upload_stream_);
     if (rc != cudaSuccess) {
         error = std::string("graph template upload failed: ") +
                 cudaGetErrorString(rc);
@@ -1502,8 +1507,9 @@ bool DeviceAgent::CommitGraphProgram(std::string& error)
     header.groups = d_graph_groups_[graph_pending_slot_];
     header.n_group_nodes = graph_pending_n_group_nodes_;
     header.n_groups = graph_pending_n_groups_;
-    const cudaError_t rc = cudaMemcpy(
-        d_graph_, &header, sizeof(header), cudaMemcpyHostToDevice);
+    cudaError_t rc = cudaMemcpyAsync(d_graph_, &header, sizeof(header),
+        cudaMemcpyHostToDevice, dense_weight_upload_stream_);
+    if (rc == cudaSuccess) rc = cudaStreamSynchronize(dense_weight_upload_stream_);
     if (rc != cudaSuccess) {
         error = std::string("graph header publish failed: ") +
                 cudaGetErrorString(rc);

@@ -80,13 +80,18 @@ __device__ ParallelPlan g_plan_installed{1u, 0u, 0u, 0u, 1u, 0u, {0u, 0u, 0u}, 0
 __device__ uint64_t g_next_feed_seq = 0u;
 __device__ cuda::atomic<uint32_t, cuda::thread_scope_device> g_inflight{0u};
 
-bool PublishPlanMailbox(const ParallelPlan& plan)
+bool PublishPlanMailbox(const ParallelPlan& plan, cudaStream_t upload_stream)
 {
     const ParallelPlan n = NormalizePlan(plan);
-    // Synchronous copy on the legacy stream. The persistent kernel runs on a
-    // non-blocking stream, so this does not wait on it (same as the graph
-    // header publish in DeviceAgent::CommitGraphProgram).
-    return cudaMemcpyToSymbol(g_plan_mailbox, &n, sizeof(n)) == cudaSuccess;
+    // A pageable H2D "synchronous" copy can return after staging, before DMA
+    // reaches HBM. The resident command decoder is not ordered behind that
+    // copy: ringing its host-mapped doorbell early can install the OLD plan.
+    // Keep the stack source alive through completion; never synchronize the
+    // persistent stream or the whole device.
+    if (upload_stream == nullptr) return false;
+    return cudaMemcpyToSymbolAsync(g_plan_mailbox, &n, sizeof(n), 0,
+               cudaMemcpyHostToDevice, upload_stream) == cudaSuccess &&
+           cudaStreamSynchronize(upload_stream) == cudaSuccess;
 }
 
 }  // namespace tapid::ps

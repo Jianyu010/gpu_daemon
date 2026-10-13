@@ -485,8 +485,9 @@ __device__ inline void ResetEntryAdmission()
 #endif
 
 // Host: publish `plan` into the CURRENT device's mailbox (caller did
-// cudaSetDevice). Returns false on a CUDA error.
-bool PublishPlanMailbox(const ParallelPlan& plan);
+// cudaSetDevice). Waits only on the caller's non-blocking upload stream before
+// the host rings SetProgram's mapped command doorbell. Returns false on error.
+bool PublishPlanMailbox(const ParallelPlan& plan, cudaStream_t upload_stream);
 
 }  // namespace tapid::ps
 
