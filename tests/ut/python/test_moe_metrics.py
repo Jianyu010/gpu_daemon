@@ -74,4 +74,3 @@ def test_idle_eligible_ranks_and_worker_normalisation():
     assert imbalance([0,0])["max_over_mean"] is None
     assert worker_utilisation(1000,10,200) == .5
     with pytest.raises(ValueError):worker_utilisation(2100,10,200)
-
