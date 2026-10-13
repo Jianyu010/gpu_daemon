@@ -1,0 +1,110 @@
+[
+  {
+    "pr": 216,
+    "commit": "96361bf6beb7357a3eaffb20730436b2a62f6ea0",
+    "paths": [
+      "docs/research/moe_1010/pr_delivery/precision-router-norm.md",
+      "models/workerop/common/gdn_accumulation.cuh",
+      "models/workerop/qwen3_5_122b_moe/router_topk.cu",
+      "models/workerop/qwen3_6_27b_dense/gdn_gate_norm.cu",
+      "models/workerop/qwen3_6_27b_dense/rmsnorm_workerop.cu",
+      "tests/st/real_weights/qwen35_122b_gated_norm_probe.py",
+      "tests/st/real_weights/qwen35_122b_router_drift_probe.py",
+      "tests/st/real_weights/qwen35_122b_router_math_probe.py",
+      "tests/st/real_weights/qwen35_122b_router_projection_probe.py",
+      "tools/router_launch_probe.cpp",
+      "tools/router_projection_probe.cu"
+    ]
+  },
+  {
+    "pr": 217,
+    "commit": "004dff4e4ae89bf1f325490ba9f5c24a578074e1",
+    "paths": [
+      "docs/research/moe_1010/pr_delivery/precision-gdn-projections.md",
+      "models/workerop/qwen3_6_27b_dense/gdn_conv_silu.cu",
+      "models/workerop/qwen3_6_27b_dense/gdn_input_proj.cu",
+      "models/workerop/qwen3_6_27b_dense/gdn_out_proj_accum.cu",
+      "models/workerop/qwen3_6_27b_dense/gdn_scan_prep.cu",
+      "tests/st/real_weights/gdn_ba_arithmetic_probe.cu",
+      "tests/st/real_weights/qwen35_122b_ba_arithmetic_probe.py",
+      "tests/st/real_weights/qwen35_122b_gdn_stage_probe.py",
+      "tools/small_projection_probe.cu"
+    ]
+  },
+  {
+    "pr": 218,
+    "commit": "90ff1d5c598f492645601bb91b3a379ab49e9523",
+    "paths": [
+      "docs/research/moe_1010/pr_delivery/precision-gdn-chunk.md",
+      "models/sop/qwen3_5_122b_moe/mixer_sops.cu",
+      "models/workerop/common/hf_gdn_chunk.cuh",
+      "models/workerop/qwen3_6_27b_dense/gdn_scan.cu",
+      "tests/st/real_weights/gdn_chunk_arithmetic_probe.cu",
+      "tests/st/real_weights/qwen35_122b_chunk_arithmetic_probe.py",
+      "tests/ut/python/test_gdn_sop_source.py"
+    ]
+  },
+  {
+    "pr": 219,
+    "commit": "da48fe0d89e848055a83888de761e10b81040dcb",
+    "paths": [
+      "docs/research/moe_1010/pr_delivery/precision-fa.md",
+      "models/workerop/common/hf_eager_attention.cuh",
+      "models/workerop/common/hf_projection.cuh",
+      "models/workerop/qwen3_6_27b_dense/full_attn_prefill.cu",
+      "models/workerop/qwen3_6_27b_dense/qk_norm_rope.cu",
+      "models/workerop/qwen3_6_27b_dense/qkv_proj.cu",
+      "tests/st/real_weights/qwen35_122b_fa_attention_cpu_probe.py",
+      "tests/st/real_weights/qwen35_122b_fa_attention_probe.py",
+      "tests/st/real_weights/qwen35_122b_fa_projection_cpu_probe.py",
+      "tests/st/real_weights/qwen35_122b_fa_stage_probe.py"
+    ]
+  },
+  {
+    "pr": 220,
+    "commit": "92972521ad276984f66323b46f9e3698f676c690",
+    "paths": [
+      "docs/research/moe_1010/pr_delivery/precision-expert-ffn.md",
+      "models/workerop/qwen3_5_122b_moe/hf_ffn.cuh",
+      "models/workerop/qwen3_5_122b_moe/moe_expert.cu",
+      "tests/st/real_weights/moe_arithmetic_probe.cu",
+      "tests/st/real_weights/projection_slices_probe.cc",
+      "tests/st/real_weights/qwen35_122b_moe_arithmetic_probe.py",
+      "tests/st/real_weights/qwen35_122b_moe_projection_orders.py",
+      "tests/st/real_weights/qwen35_122b_projection_inventory.py",
+      "tests/st/real_weights/qwen35_122b_small_down_probe.py",
+      "tools/projection_launch_inventory.cpp"
+    ]
+  },
+  {
+    "pr": 221,
+    "commit": "4a3de1f280a4ebf4cfa9cd3f1a5aebaef825bcce",
+    "paths": [
+      "docs/research/moe_1010/pr_delivery/precision-ep-combine.md",
+      "src/core/shared/core_ep_sops.cu",
+      "tests/st/real_weights/qwen35_122b_mlp_replay.py",
+      "tests/ut/core/core_ep_test.cu"
+    ]
+  },
+  {
+    "pr": 222,
+    "commit": "96113b3608bd1e1d2c8ae7829afed0e34db391d1",
+    "paths": [
+      "docs/research/moe_1010/pr_delivery/precision-topk-ties.md",
+      "models/workerop/qwen3_5_122b_moe/hf_topk.cuh",
+      "models/workerop/qwen3_5_122b_moe/router_topk.cu"
+    ]
+  },
+  {
+    "pr": 226,
+    "commit": "cb586fa690cc40faa567849afdfccb21153995a2",
+    "paths": [
+      "docs/research/moe_1010/NIGHT_20261012.md",
+      "docs/research/moe_1010/PRECISION_20261013.md",
+      "docs/research/moe_1010/pr_delivery/precision-full48-audit.md",
+      "tests/st/real_weights/qwen35_122b_full48.py",
+      "tests/st/real_weights/qwen35_122b_streamed.py",
+      "tests/st/real_weights/qwen35_122b_streamed_identity.py"
+    ]
+  }
+]

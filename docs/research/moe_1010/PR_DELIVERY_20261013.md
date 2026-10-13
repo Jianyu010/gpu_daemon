@@ -9,6 +9,8 @@ scope note, dependencies and validation boundary. All PRs are open drafts.
 | Optional experimental controller PR posted | `██████████` 1/1 | 🟢 Created independently |
 | Current dense-dev capacity PR posted | `██████████` 1/1 | 🟢 Created independently |
 | Per-scope CPU checks | `██████████` 19/19 | 🟢 Passed within reported scope |
+| Combined-stack FP32 prefill precision on real A800 | `██████████` 4/4 lengths, two repeats | 🟢 Passed, source-pinned control |
+| Per-feature accuracy and native prefill cost evidence | `██████████` 7/7 precision features | 🟢 Measured; counterfactual failures retained |
 | CUDA compilation and GPU reruns on split heads | `░░░░░░░░░░` | 🟡 Pending |
 | Eight-GPU EP/help validation | `░░░░░░░░░░` 0 verified | 🟡 Pending |
 | Resident full48 MoE prompt-to-token inference | `░░░░░░░░░░` | 🟡 Pending |
@@ -60,7 +62,30 @@ Its native `Makefile`, `include/`, `src/` and `models/` trees match the complete
 mandatory review stack. The shared native checkpoint/verification functions
 were extracted unchanged into `qwen35_122b_native_common.py` so the original
 policy runner does not import the experimental controller. That harness
-refactor has CPU import/numerical-gate checks and has not been rerun on GPUs.
+refactor has CPU import/numerical-gate checks. The unmodified posted harness
+has now also been rerun on real GPU3, A800 80GB, with the source-pinned combined
+implementation. All four input lengths pass across all 48 layers and final
+norm, with two byte-identical repeats. This is a combined-stack rerun, not a
+claim that every intermediate split PR head was independently CUDA-tested.
+
+### Per-precision-PR implementation and measurement details
+
+[Detailed before/after explanations and test tables](precision_pr_validation_20261013/PRECISION_PR_DETAILS.md)
+cover #216–#222 and the #226 audit harness. They include 14 numerical
+configurations, 3,778 saved endpoint records, 72 supplemental native timing
+cases, per-case P50/P95 and paired-round ranges, actual WorkerOP body costs,
+exact Git diffs, source/library hashes and raw collected reports.
+
+![Native prefill cost of each precision feature](precision_pr_validation_20261013/precision_pr_latency_effects.png)
+
+The first-four-layer T1024 native median increases by 26.28% when reference
+expert FFN reductions are enabled, while the router/norm group reduces it by
+9.16%. Prefix-only and tie-only changes have very small whole-request costs.
+Every individually tested feature removal fails the original T1024
+every-layer numerical gate; tolerance is not relaxed. These are marginal
+feature ablations of the combined implementation and must not be added to
+infer cumulative PR cost. Single-card prefill measurements do not establish
+eight-card speedup, full48 resident latency or generated-token quality.
 
 - All 48 streamed layers and final norm pass the original every-element
   `atol=0.01, rtol=0.01` gate for T4/32/64/1024 twice. T1024 matches HF bytes;
