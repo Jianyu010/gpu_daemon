@@ -377,6 +377,8 @@ enum class TraceEvent : uint8_t {
     // record sits in the same globaltimer domain as StampComplete/ParkPublish.
     FirstJobStart,
     LastJobEnd,
+    WorkerBodyBegin = 32, // opt-in real per-CTA OP intervals; see workers.cu
+    WorkerBodyEnd = 33,
 };
 
 struct IssueTraceRecord {
@@ -413,7 +415,11 @@ struct IssueTraceRecord {
     uint64_t sm_clock;
 };
 
+#ifdef TAPID_TEST_WORKER_TIMELINE
+static const uint32_t N_TRACE = 65536;
+#else
 static const uint32_t N_TRACE = 4096;
+#endif
 
 // One shared ring; JobIssuer and SBW both append, so the round index is one atomic across
 // both daemons (a per-daemon home could not give a single monotonic order).
