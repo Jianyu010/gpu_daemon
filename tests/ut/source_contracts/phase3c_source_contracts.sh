@@ -3,9 +3,9 @@ set -euo pipefail
 
 search() {
     if command -v rg >/dev/null 2>&1; then
-        rg -q "$1" "${@:2}"
+        rg -q --glob '!phase3c_source_contracts.sh' "$1" "${@:2}"
     else
-        grep -REq "$1" "${@:2}"
+        grep -REq --exclude=phase3c_source_contracts.sh "$1" "${@:2}"
     fi
 }
 
@@ -21,8 +21,7 @@ fi
 # S5c: the per-ScoreBoard WaitList is gone; dependencies are resolved by
 # RetireDynamicJob against the graph, not by scanning a list of waiting jobs.
 search 'StageDependency::RowStripe' src/core/device_side/daemon/scheduler_daemons.cu
-if search 'StageDependency::CrossStripe' include src tests python \
-        --glob '!phase3c_source_contracts.sh'; then
+if search 'StageDependency::CrossStripe' include src tests python; then
     echo "CrossStripe dependency must be removed" >&2
     exit 1
 fi
