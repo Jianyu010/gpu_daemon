@@ -7,6 +7,7 @@ remains in the original report; exact HF identity is reported separately.
 import argparse
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 
