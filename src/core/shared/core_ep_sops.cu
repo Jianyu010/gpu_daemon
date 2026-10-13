@@ -3,6 +3,7 @@
 #include "core/shared/device_config.cuh"
 #include "core/shared/parallel_strategies.cuh"
 #include "core/shared/routed_carrier.cuh"
+#include "core/shared/ep_replica.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/stage_tiling.cuh"
 #include "tapid/worker_op.cuh"
@@ -40,7 +41,8 @@ __device__ uint32_t EpDestinationMask(const tapid::TileCtx& ctx, bool dispatch)
 }
 
 __device__ bool ResolveExpertOwner(uint32_t expert, uint32_t origin,
-                                  uint32_t allowed_mask, uint32_t* owner)
+                                  uint32_t allowed_mask, uint32_t row, uint32_t slot,
+                                  const uint32_t* owner_masks, uint32_t* owner)
 {
     if (owner == nullptr || origin >= d_config.active_device_count) return false;
     if (expert == SHARED_EXPERT_ID || expert == EXPERT_SELF) {
@@ -48,18 +50,10 @@ __device__ bool ResolveExpertOwner(uint32_t expert, uint32_t origin,
         *owner = origin;
         return true;
     }
-    if (expert >= (uint32_t)MAX_EXPERTS_PER_LAYER || d_config.router_map == nullptr)
+    if (expert >= (uint32_t)MAX_EXPERTS_PER_LAYER || owner_masks == nullptr)
         return false;
-    uint32_t candidates = 0u;
-    for (uint32_t d = 0u; d < d_config.active_device_count; ++d) {
-        if (d_config.router_map->expert_to_devices[expert][d] != 0u)
-            candidates |= 1u << d;
-    }
-    candidates &= allowed_mask;
-    if (candidates == 0u) return false;
-    // Replicated placements are legal; choose one owner deterministically.
-    *owner = (uint32_t)(__ffs((int)candidates) - 1);
-    return true;
+    return tapid::ep::SelectReplica(owner_masks[expert] & allowed_mask,
+                                   row, slot, expert, origin, owner);
 }
 
 __device__ const void* EpPayloadSource(const tapid::TileCtx& ctx)
@@ -78,6 +72,7 @@ __device__ bool ReadCarrierShape(const tapid::TileCtx& ctx, uint32_t* payload_co
         *slot_count > tapid::ep::kExpertBucketCount ||
         ctx.in_dtype != DType::F32 || ctx.out_dtype != DType::F32 ||
         EpPayloadSource(ctx) == nullptr || ctx.ep_route_counts == nullptr ||
+        ctx.ep_owner_masks == nullptr ||
         *payload_cols > ctx.in_stride ||
         *payload_cols + *slot_count * ROUTED_SLOT_WORDS > ctx.in_stride) {
         return false;
@@ -94,6 +89,24 @@ __device__ bool CoreEpDispatchCountBody(tapid::TileCtx& ctx)
     const uint32_t total = rows * slot_count;
     __shared__ uint32_t bad;
     if (ctx.tl.linear_id == 0u) bad = 0u;
+    if (d_config.router_map == nullptr) return false;
+    const uint32_t layer = ctx.input_block_[0] != nullptr
+        ? (uint32_t)ctx.input_block_[0]->layer_idx : 0u;
+    if (layer >= (uint32_t)MAX_LAYERS) return false;
+    // router_map is immutable until every request using this carrier drains.
+    // Bind/publish at a fetched-request boundary, never between count tiles.
+    for (uint32_t e = ctx.tl.linear_id; e < (uint32_t)MAX_EXPERTS_PER_LAYER;
+         e += ctx.tl.stride) {
+        uint32_t mask = 0u;
+        for (uint32_t d = 0u; d < d_config.active_device_count; ++d) {
+            const bool real_table = d_config.router_map->layer_table_bound[d] != 0u;
+            const uint32_t resident = real_table
+                ? d_config.router_map->layer_expert_to_devices[layer][e][d]
+                : d_config.router_map->expert_to_devices[e][d];
+            if (resident != 0u) mask |= 1u << d;
+        }
+        ctx.ep_owner_masks[e] = mask & allowed;
+    }
     for (uint32_t i = ctx.tl.linear_id;
          i < (uint32_t)MAX_DEVICES * tapid::ep::kExpertBucketCount;
          i += ctx.tl.stride) ctx.ep_route_counts[i] = 0u;
@@ -107,7 +120,8 @@ __device__ bool CoreEpDispatchCountBody(tapid::TileCtx& ctx)
         const uint32_t expert = ReadRouteSlotExpert(
             carrier_row, RoutedSlotCol(payload_cols, slot));
         uint32_t dest = 0u;
-        if (!ResolveExpertOwner(expert, ctx.device_id, allowed, &dest) ||
+        if (!ResolveExpertOwner(expert, ctx.device_id, allowed, row, slot,
+                                ctx.ep_owner_masks, &dest) ||
             ctx.out_ref_for_device(dest).pool_id != POOL_WORK) {
             atomicExch(&bad, 1u);
             continue;
@@ -115,6 +129,25 @@ __device__ bool CoreEpDispatchCountBody(tapid::TileCtx& ctx)
         atomicAdd(&ctx.ep_route_counts[dest * tapid::ep::kExpertBucketCount + expert], 1u);
     }
     __syncthreads();
+#ifdef TAPID_EP_ROUTE_DEBUG
+    if (ctx.tl.linear_id == 0u) {
+        const ParallelPlan plan = tapid::ps::LoadPlan(&tapid::ps::g_plan_installed);
+        uint32_t replica = (uint32_t)MAX_EXPERTS_PER_LAYER;
+        for (uint32_t e = 0u; e < (uint32_t)MAX_EXPERTS_PER_LAYER; ++e)
+            if (__popc(ctx.ep_owner_masks[e]) > 1) { replica = e; break; }
+        printf("[route-debug] rank=%u layer=%u allowed=%x ep=%x mixer=%x replica=%u owners=%x bad=%u\n",
+               ctx.device_id, layer, allowed, (unsigned)plan.ep_group,
+               (unsigned)plan.mixer_group, replica,
+               replica < (uint32_t)MAX_EXPERTS_PER_LAYER ? ctx.ep_owner_masks[replica] : 0u, bad);
+        for (uint32_t d = 0u; d < d_config.active_device_count; ++d) {
+            uint32_t count = 0u;
+            for (uint32_t e = 0u; e < tapid::ep::kExpertBucketCount; ++e)
+                count += ctx.ep_route_counts[d * tapid::ep::kExpertBucketCount + e];
+            printf("[route-debug] destination=%u rows=%u table_bound=%u\n", d,count,
+                   d_config.router_map->layer_table_bound[d]);
+        }
+    }
+#endif
     return bad == 0u;
 }
 
@@ -170,7 +203,8 @@ __device__ bool CoreEpDispatchScatterBody(tapid::TileCtx& ctx)
         const uint32_t expert = ReadRouteSlotExpert(
             carrier_row, RoutedSlotCol(payload_cols, slot));
         uint32_t dest = 0u;
-        if (!ResolveExpertOwner(expert, ctx.device_id, allowed, &dest)) {
+        if (!ResolveExpertOwner(expert, ctx.device_id, allowed, row, slot,
+                                ctx.ep_owner_masks, &dest)) {
             atomicExch(&bad, 1u);
             continue;
         }

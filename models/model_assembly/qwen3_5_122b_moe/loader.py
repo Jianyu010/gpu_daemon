@@ -540,17 +540,20 @@ def _cmd_check_only(checkpoint: Path) -> int:
     return 0
 
 def stream_loaded_model(checkpoint: Path, gpu_ids, *, num_layers=48):
-    """EP4 checkpoint loading with one layer mapped on the host at a time.
+    """EP checkpoint loading with one layer mapped on the host at a time.
 
     Each expert is packed on the host and uploaded to its owning GPU. No
     full-model staging tensor is allocated on any GPU. FP32 norm scales are kept.
     """
     import json
     from safetensors import safe_open
-    if len(gpu_ids) != 4 or num_layers not in (4, 48):
-        raise ValueError("stream_loaded_model requires four GPUs and 4 or 48 layers")
+    from .placement import shard_routed_experts
+    if (not 1 <= len(gpu_ids) <= 8 or len(set(gpu_ids)) != len(gpu_ids) or
+            any(gpu < 0 for gpu in gpu_ids) or num_layers not in (4, 48)):
+        raise ValueError("stream_loaded_model needs 1..8 distinct GPUs and 4 or 48 layers")
     weight_map = json.loads((checkpoint / INDEX_FILENAME).read_text())["weight_map"]
-    dense, experts = [], {d: [] for d in range(4)}
+    shards = shard_routed_experts(NUM_EXPERTS, range(len(gpu_ids)))
+    dense, experts = [], {d: [] for d in range(len(gpu_ids))}
     for layer in range(num_layers):
         raw = {}
         for name in tensor_names(layer).values():
@@ -558,12 +561,13 @@ def stream_loaded_model(checkpoint: Path, gpu_ids, *, num_layers=48):
                 raw[name] = f.get_tensor(name)
         dense.extend(build_dense_weights(raw, num_layers=num_layers,
                                          layers=[layer], include_final=False))
-        for d, gpu in enumerate(gpu_ids):
+        for d, beg, end in shards:
+            gpu = gpu_ids[d]
             experts[d].extend(build_expert_bindings(raw, device=f"cuda:{gpu}",
-                expert_ids=range(d*64, (d+1)*64), include_shared=True,
+                expert_ids=range(beg, end), include_shared=True,
                 num_layers=num_layers, layers=[layer]))
         del raw
     with safe_open(str(checkpoint / weight_map[FINAL_NORM_NAME]), framework="pt", device="cpu") as f:
         norm = qwen_rms_scale(f.get_tensor(FINAL_NORM_NAME))
     dense.append(DenseWeight(num_layers-1, ROLE_GDN_NORM_SCALE, norm))
-    return LoadedModel(dense={d: dense for d in range(4)}, experts=experts)
+    return LoadedModel(dense={d: dense for d in range(len(gpu_ids))}, experts=experts)

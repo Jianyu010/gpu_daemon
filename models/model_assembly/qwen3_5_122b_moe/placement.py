@@ -120,6 +120,8 @@ _GATES: dict[str, dict] = {
     # each owns a contiguous 64-expert shard.
     "ep4": dict(ep_group=0b1111, mixer_group=0b1111, experts=(0, 1, 2, 3),
                 mixers=(0, 1, 2, 3)),
+    "ep8": dict(ep_group=0xff, mixer_group=0xff, experts=tuple(range(8)),
+                mixers=tuple(range(8))),
     # AFD 1A+1F: mixer on dev0, all 256 routed experts on dev1 (disjoint sets).
     "afd-1a1f": dict(ep_group=0b10, mixer_group=0b01, experts=(1,), mixers=(0,)),
     # AFD 2A+2F: mixers on dev0/dev1, routed experts on dev2/dev3.
@@ -138,7 +140,7 @@ def supported_gates() -> list[str]:
     ``k2`` and ``redeploy`` are runner-level modes layered on ``ep2`` (and, for
     redeploy, on the AFD stage); they are not distinct gates.
     """
-    return ["single", "ep2", "ep2-skew", "ep4", "afd-1a1f", "afd-2a2f", "afd-1a3f"]
+    return ["single", "ep2", "ep2-skew", "ep4", "ep8", "afd-1a1f", "afd-2a2f", "afd-1a3f"]
 
 
 # G2.5: {dev0} -> EP2 -> AFD-1A+1F in one process. The final AFD stage is what

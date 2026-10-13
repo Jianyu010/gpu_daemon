@@ -85,6 +85,7 @@ struct TileCtx {
     uint32_t* dest_rows;
     // C-EP4: per-scoreboard histogram/prefix cursor table for EP dispatch/return.
     uint32_t* ep_route_counts;
+    uint32_t* ep_owner_masks;
     DataBlock* input_block_[MAX_GATHER_INPUTS];
     DataBlock* output_block_;
     uint8_t  n_in;
@@ -523,6 +524,7 @@ __device__ inline tapid::TileCtx BuildTileCtx(
     ctx.valid       = (j.sb != nullptr && j.sb->output != nullptr) ? j.sb->output->valid : nullptr;
     ctx.dest_rows   = (j.sb != nullptr) ? j.sb->dest_rows : nullptr;
     ctx.ep_route_counts = (j.sb != nullptr) ? &j.sb->ep_route_counts[0][0] : nullptr;
+    ctx.ep_owner_masks = (j.sb != nullptr) ? j.sb->ep_owner_masks : nullptr;
     ctx.n_in        = j.n_in;
     ctx.n_wt        = j.n_wt;
     ctx.transpose_b = j.transpose_b;
