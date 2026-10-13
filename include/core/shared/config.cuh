@@ -101,15 +101,26 @@ static const size_t TOKEN_COL_CAP     = 20736;   // holds Qwen3.5-122B GDN scrat
 // ~37 blocks of that is 20 GiB of pools before a single weight is loaded.
 //
 // The selected model's carrier is sized for the full dynamic-tiling envelope.
-// 10,240 rows gives D1 a stable capacity boundary; runtime batches use valid
-// prefixes and never allocate a per-batch slab. It remains a multiple of the
-// private 128-row micro-tile used by the current body implementations.
+// The value is capacity.cuh kMaxTokens (dev default 10,240 = 80 x 128
+// micro-tiles); deployment profiles may lower it via -D (PROFILE=a100 sets
+// 2,560). Runtime batches use valid prefixes and never allocate a per-batch
+// slab, so a larger envelope costs pool memory, not correctness.
 static const size_t N_ROWS_BUFFER     = tapid::capacity::kMaxTokens;
 // Both dimensions now come from the same two constants the substrate decodes with --
 // EXPERT_DIM_0 was the wrong width here the moment TOKEN_COL_CAP stopped aliasing it
 // (data_substrate.cuh static_asserts the equality this restores).
 static const size_t BUFFER_SIZE       = sizeof(float) * N_ROWS_BUFFER * TOKEN_COL_CAP;
-static const size_t N_TOKEN_BUFFER    = 15;  // ring of input buffers; must be >= 2
+// Issue #187 TP2 K-scan: the terminal pool count must be >= the largest in-flight
+// quota a benchmark admits (K=16 requests). 15 admitted at most 15 concurrent
+// terminal pipelines, so the K=16 wave would stall on the 16th MoveIn until a
+// slot recycled. Bumped 15 -> 16 in the cap commit.
+// Deployment profiles override via -D: PROFILE=a100 sets 8 — each buffer is BUFFER_SIZE (~680 MiB at 10240 rows), and both
+// terminal pools scale with this depth, so the ring is the first thing an
+// 80 GB card co-resident with the vLLM weight arena runs out of room for.
+#ifndef TAPID_N_TOKEN_BUFFER
+#define TAPID_N_TOKEN_BUFFER 16
+#endif
+static const size_t N_TOKEN_BUFFER    = TAPID_N_TOKEN_BUFFER;  // ring of input buffers; must be >= 2
 static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
 
 // --- Phase 3 runtime pipeline control ---
@@ -148,11 +159,18 @@ static const size_t N_TERMINAL            = N_TOKEN_BUFFER;                 // t
 #ifdef TAPID_TEST_WORK_SLABS
 static const size_t N_WORK_SLABS          = TAPID_TEST_WORK_SLABS;
 #else
-static const size_t N_WORK_SLABS          = MAX_BARRIER_FREE_DEPTH + 1;    // >= K_max*per_batch_demand floor; K_max>=1 satisfiable
+// Deployment profiles override via -DTAPID_N_WORK_SLABS (Makefile PROFILE),
+// never by editing this default.
+#ifndef TAPID_N_WORK_SLABS
+#define TAPID_N_WORK_SLABS (MAX_BARRIER_FREE_DEPTH + 1)
+#endif
+static const size_t N_WORK_SLABS          = TAPID_N_WORK_SLABS;    // >= K_max*per_batch_demand floor; K_max>=1 satisfiable
 #endif
 // Compile-time capacity for the work-slab descriptor table (issue #187). Realized
 // work_slabs <= this; the tail of the table stays null and is never scanned.
-static const size_t MAX_WORK_SLABS_CAP    = 16;
+// Issue #187 TP2 K-scan: a quota-16 TP2 plan needs F*reserve_peak + MAX_COMBINE_WINDOWS
+// = 16*4 + 2 = 66 claimable work slabs (I1). Raised 16 -> 66 in the cap commit.
+static const size_t MAX_WORK_SLABS_CAP    = 66;
 // --- Phase 5a Step 4.5: cross-device reception rings (issues #30/#31) ---
 // Each device carves N_RECV_RING_DEPTH reception blocks PER SENDER device, appended
 // AFTER the locally claimable work slabs (dblock ids >= N_WORK_SLABS). They are scanned
@@ -171,7 +189,10 @@ static const size_t N_RECV_RING_DEPTH     = 4;                              // p
 #endif
 // Compile-time capacity for the per-sender reception ring (issue #187). Realized
 // recv_ring_depth <= this; ring cells beyond the active depth stay null.
-static const size_t MAX_RECV_RING_DEPTH_CAP = 8;
+// Issue #187 TP2 K-scan: I2 requires recv_ring_depth >= 2*quota = 32 for quota-16.
+// Raised 8 -> 32 in the cap commit. MAX_RECV_SLABS (= MAX_DEVICES * this) and
+// MAX_WORK_POOL_TOTAL derive from this cap and follow automatically.
+static const size_t MAX_RECV_RING_DEPTH_CAP = 32;
 // CAPACITY forms (issue #63): pointer/descriptor tables are laid out at these
 // extents. The ALLOCATED/ACTIVE counts are runtime-derived from the launch
 // device count AND the launch-time pools (issue #187):

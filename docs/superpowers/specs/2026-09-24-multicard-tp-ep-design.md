@@ -288,7 +288,7 @@ lowering 是 `__host__ __device__` 的纯函数，host 校验和 device 安装�
 ### 7.5 推进顺序与退出条件
 
 - **G1.0**：`deployment=None`，以及 tp=1 加标记，输出与 dev 逐位相同。
-- **G1.1**：TP2，4 / 32 / 64 / 1024 token 对 HF golden（strict），且各副本逐位一致。
+- **G1.1**：TP2，4 / 32 / 64 / 1024 token 对 HF golden，采用 **1% 相对 rel_rms 容差**（不是 strict 逐位）：分片累加重排了 FP32 求和顺序，最坏实测偏差 0.047%，所以不要求逐位一致；且各副本逐位一致。
 - **G1.2**：TP2 在 Mode T 下连续提交 K=2 个 batch（quota=2，启动参数 `work_slabs ≥ 10`）；全部完成、budget 归还、无超时。
 - **G1.3**：**同一个进程里，不重启、不重编**，依次 load 单卡、TP2、单卡，三次输出都正确。这一条验证"部署在加载时切换"。
 - **G1.4**：`run_gates.sh` 全量（4 GPU）全绿；已知 flaky 的用例单独列出。

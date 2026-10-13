@@ -446,6 +446,26 @@ __device__ inline void NoteEntryAdmitted(const DataBlock* blk)
     if (IsTp(p)) *reinterpret_cast<volatile uint64_t*>(&g_next_feed_seq) = blk->feed_seq + 1u;
 }
 
+// Issue #187 F1: exact inverse of NoteEntryAdmitted. A later transient claim
+// failure (sink / tile plan / scoreboard / reserved-set / work-slab / fanout)
+// releases the issue via ReleaseIssueClaims, which must also undo the admission
+// bookkeeping done when the budget was reserved — otherwise the retried block is
+// inadmissible forever under TP (feed_seq < g_next_feed_seq) and the in-flight
+// quota slot leaks. Symmetric to NoteTerminalReached's guarded decrement: never
+// underflow g_inflight, and only walk g_next_feed_seq back to this block's seq
+// (the strict rail admits one batch at a time, so no other batch has advanced it).
+__device__ inline void RollbackEntryAdmission(const DataBlock* blk)
+{
+    if (blk == nullptr || blk->pool_id != POOL_TERMINAL) return;
+    const ParallelPlan p = LoadPlan(&g_plan_installed);
+    if (p.inflight_quota != 0u) {
+        uint32_t cur = g_inflight.load(cuda::memory_order_acquire);
+        while (cur != 0u &&
+               !g_inflight.compare_exchange_weak(cur, cur - 1u, cuda::memory_order_acq_rel)) {}
+    }
+    if (IsTp(p)) *reinterpret_cast<volatile uint64_t*>(&g_next_feed_seq) = blk->feed_seq;
+}
+
 // Called by the ScoreBoardWatcher when a batch's terminal output completes here.
 __device__ inline void NoteTerminalReached()
 {

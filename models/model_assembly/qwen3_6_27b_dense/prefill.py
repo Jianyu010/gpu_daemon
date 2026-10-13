@@ -8,7 +8,9 @@ REVISION = "6a9e13bd6fc8f0983b9b99948120bc37f49c13e9"
 HIDDEN = 5120
 INTERMEDIATE = 17408
 NUM_LAYERS = 64
+VOCAB = 248320
 FINAL_NORM_NAME = "model.language_model.norm.weight"
+LM_HEAD_NAME = "lm_head.weight"
 REFERENCE_ARTIFACT_SCHEMA = "tapid.qwen36.prefill.reference.v1"
 TAPID_ARTIFACT_SCHEMA = "tapid.qwen36.prefill.output.v1"
 TP_PARTIAL_MARK = 0x08
@@ -84,7 +86,7 @@ def layer_tensor_names(layer: int, layer_type: str) -> dict[str, str]:
     return names
 
 
-def required_tensor_names() -> list[str]:
+def required_tensor_names(*, include_lm_head: bool = False) -> list[str]:
     names = []
     for layer in range(NUM_LAYERS):
         layer_type = (
@@ -93,6 +95,8 @@ def required_tensor_names() -> list[str]:
         )
         names.extend(layer_tensor_names(layer, layer_type).values())
     names.append(FINAL_NORM_NAME)
+    if include_lm_head:
+        names.append(LM_HEAD_NAME)
     return names
 
 
@@ -226,8 +230,13 @@ def layout_gdn_projections(qkv, z, b, a, conv) -> dict[str, object]:
     }
 
 
-def production_pipeline(abi, *, include_final_norm: bool = True):
-    """Build the folded production-width 64-layer text-prefill program."""
+def production_pipeline(abi, *, include_final_norm: bool = True,
+                        output_head: bool = False):
+    """Build the folded production-width 64-layer text-prefill program.
+
+    output_head=True ends the program on the 3-stage head SOP (final norm,
+    chunked lm_head, argmax) instead of the bare final-norm node.
+    """
 
     from tapid.bench.pipeline import Node, Pipeline, Repeat
 
@@ -247,7 +256,8 @@ def production_pipeline(abi, *, include_final_norm: bool = True):
         nodes.extend((Node(mixer, layer, marks=TP_PARTIAL_MARK),
                       Node("qwen27b_mlp", layer, marks=TP_PARTIAL_MARK)))
     if include_final_norm:
-        nodes.append(Node("qwen27b_final_norm", 63))
+        nodes.append(Node(
+            "qwen27b_head" if output_head else "qwen27b_final_norm", 63))
     return Pipeline(nodes, abi)
 
 
@@ -359,7 +369,10 @@ def load_reference_artifact(path, *, expected_tokens: int) -> dict[str, object]:
         )
     import re
 
-    extras = set(tensors) - required
+    # Optional output-head references (qwen36_prefill_reference.py captures
+    # them from the fp32 HF logits): per-row argmax token id and max logit.
+    head_keys = {"argmax_ids", "max_logit"}
+    extras = set(tensors) - required - head_keys
     invalid = [
         name for name in extras
         if re.fullmatch(r"layer_(?:[0-5][0-9]|6[0-3])_(?:mixer_)?output", name)
@@ -373,7 +386,25 @@ def load_reference_artifact(path, *, expected_tokens: int) -> dict[str, object]:
             f"input_ids token shape/dtype {tuple(ids.shape)}/{ids.dtype}, "
             f"expected (1, {expected_tokens})/int64"
         )
-    for name in sorted(set(tensors) - {"input_ids"}):
+    head_ids = tensors.get("argmax_ids")
+    if head_ids is not None and (
+        head_ids.dtype != torch.int64
+        or tuple(head_ids.shape) != (expected_tokens,)
+    ):
+        raise ValueError(
+            f"argmax_ids shape/dtype {tuple(head_ids.shape)}/{head_ids.dtype}, "
+            f"expected ({expected_tokens},)/int64"
+        )
+    head_max = tensors.get("max_logit")
+    if head_max is not None and (
+        head_max.dtype != torch.float32
+        or tuple(head_max.shape) != (expected_tokens, 1)
+    ):
+        raise ValueError(
+            f"max_logit shape/dtype {tuple(head_max.shape)}/{head_max.dtype}, "
+            f"expected ({expected_tokens}, 1)/float32"
+        )
+    for name in sorted(set(tensors) - {"input_ids", *head_keys}):
         tensor = tensors[name]
         if tensor.dtype != torch.float32 or tuple(tensor.shape) != (
             expected_tokens,

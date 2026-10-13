@@ -534,44 +534,55 @@ __device__ uint32_t SopFanoutDeviceMask(const SOP* sop, const Step& step)
 }
 
 // Sender-local ring mirror: claims issued to each destination device's ring (this device's
-// dedicated ring ON the receiver). Single writer = JobIssuer thread 0. Credit = ring depth
-// minus (claimed - receiver's release count, read over P2P — plain load, zero remote RMW).
-__device__ uint32_t g_recv_claimed[MAX_DEVICES];
+// dedicated ring ON the receiver). Single writer = JobIssuer thread 0. A slot is free when
+// the receiver has released it as many times as this sender has claimed it (release count
+// read over P2P — plain load, zero remote RMW).
+__device__ uint32_t g_recv_claimed[MAX_DEVICES];   // total claims; the preferred-slot cursor
+__device__ uint32_t g_recv_slot_claims[MAX_DEVICES][MAX_RECV_RING_DEPTH_CAP];
+static const uint32_t kNoRecvSlot = 0xFFFFFFFFu;
 
-__device__ bool PeerRingHasCredit(uint32_t dst)
+// Issue #45: credit is PER SLOT — a ring-wide count can be satisfied by a different slot
+// than the one being reused when consumption is out of order. Issue #187 F4: the claim
+// must not be pinned to slot claimed%depth either. Receivers release slots out of order
+// (a TP-sum partial stays parked until its partner rank's partial lands), and a pinned
+// claim then waits on that one parked slot while the rest of the ring is free — with
+// several TP requests in flight both ranks can block each other that way (TP2 K=8
+// deadlock). Any free slot is taken, starting at the round-robin position so in-order
+// consumption picks exactly the slot it always did.
+__device__ uint32_t PeerRingFreeSlot(uint32_t dst)
 {
     auto* released_arr = d_config.peer_recv_released[dst];
-    if (released_arr == nullptr) return false;
-    // Issue #45: PER-SLOT credit. Claim i lands in slot i%depth; that exact slot must
-    // have been released i/depth times (its epoch fully recycled) — a ring-wide count
-    // can be satisfied by a DIFFERENT slot when consumption is out of order.
+    if (released_arr == nullptr) return kNoRecvSlot;
     const uint32_t depth = d_config.recv_ring_depth;
-    const uint32_t i = g_recv_claimed[dst];
-    const uint32_t slot = i % depth;
-    const uint32_t cell = d_config.self_device_id * depth + slot;
-    const uint32_t released = released_arr[cell].load(cuda::memory_order_acquire);
-    // Slot i%depth has been used floor(i/depth) times before this claim; every prior
-    // use must have completed its release for the slot to be free.
-    return released >= i / depth;
+    const uint32_t base = d_config.self_device_id * depth;
+    const uint32_t start = g_recv_claimed[dst] % depth;
+    for (uint32_t k = 0; k < depth; k++) {
+        const uint32_t slot = (start + k) % depth;
+        const uint32_t released = released_arr[base + slot].load(cuda::memory_order_acquire);
+        // Every prior claim of this slot must have completed its release.
+        if (released >= g_recv_slot_claims[dst][slot]) return slot;
+    }
+    return kNoRecvSlot;
 }
 
-// Commit one ring claim on device dst: returns the peer descriptor (P2P pointer, metadata
-// writes only) and the logical ref the workers use for single-shot payload/sidecar decode.
-// slot_epoch is sender-computable: each slot's epoch bumps exactly once per release, and
-// claims round-robin the ring, so claim i carries epoch floor(i / depth).
-__device__ DataBlock* ClaimPeerRecvSlot(uint32_t dst, BlockRef* ref_out)
+// Commit one ring claim of `slot` (from PeerRingFreeSlot) on device dst: returns the peer
+// descriptor (P2P pointer, metadata writes only) and the logical ref the workers use for
+// single-shot payload/sidecar decode. slot_epoch is sender-computable: a slot's epoch
+// bumps exactly once per release, and a free slot has been released once per prior
+// claim, so this claim carries the slot's prior claim count.
+__device__ DataBlock* ClaimPeerRecvSlot(uint32_t dst, uint32_t slot, BlockRef* ref_out)
 {
     const uint32_t depth = d_config.recv_ring_depth;
     const uint32_t self = d_config.self_device_id;
-    const uint32_t i = g_recv_claimed[dst]++;
-    const uint32_t slot = i % depth;
+    g_recv_claimed[dst]++;
+    const uint32_t epoch = g_recv_slot_claims[dst][slot]++;
     const uint32_t ring_idx = self * depth + slot;
     DataBlock* peer = d_config.peer_recv_block[dst][ring_idx];
     ref_out->device_id  = dst;
     ref_out->pool_id    = POOL_WORK;
     ref_out->dblock_id  = d_config.work_slabs + ring_idx;
     ref_out->row_id     = 0u;
-    ref_out->slot_epoch = i / depth;
+    ref_out->slot_epoch = epoch;
     return peer;
 }
 
@@ -1661,22 +1672,22 @@ __device__ bool ClaimMaskedFanoutOutputs(
                d_config.self_device_id, mask, active);
         return false;
     }
-    // Pass 1 — no side effects: every masked destination must have ring credit.
+    // Pass 1 — no side effects: every masked destination must have a free ring slot.
+    // The JobIssuer thread is the ring's only claimer and releases only add credit, so a
+    // slot found free here is still free in pass 2.
+    uint32_t slots[MAX_DEVICES];
     for (uint32_t d = 0; d < active; d++) {
+        slots[d] = kNoRecvSlot;
         if (!((mask >> d) & 1u)) continue;
-        if (!PeerRingHasCredit(d)) {
+        slots[d] = PeerRingFreeSlot(d);
+        if (slots[d] == kNoRecvSlot) {
 #ifdef TAPID_TEST_PIPELINE_TRACE
             static __device__ uint32_t s_credit_warn = 0u;
             if ((s_credit_warn++ % 200000u) == 0u) {
-                auto* rel = d_config.peer_recv_released[d];
-                const uint32_t depth = d_config.recv_ring_depth;
-                const uint32_t i = g_recv_claimed[d];
-                const uint32_t cell = d_config.self_device_id * depth + i % depth;
                 printf("[gpu%u] masked fanout: no ring credit dst=%u claimed=%u "
-                       "slot_released=%u want=%u\n",
-                       d_config.self_device_id, d, i,
-                       rel ? rel[cell].load(cuda::memory_order_acquire) : 0xFFFFFFFFu,
-                       i / depth);
+                       "(all %u slots held)\n",
+                       d_config.self_device_id, d, g_recv_claimed[d],
+                       d_config.recv_ring_depth);
             }
 #endif
             return false;
@@ -1685,7 +1696,7 @@ __device__ bool ClaimMaskedFanoutOutputs(
     // Pass 2 — commit.
     for (uint32_t d = 0; d < active; d++) {
         if (!((mask >> d) & 1u)) continue;
-        DataBlock* peer = ClaimPeerRecvSlot(d, &refs[d]);
+        DataBlock* peer = ClaimPeerRecvSlot(d, slots[d], &refs[d]);
         if (peer == nullptr) {
             printf("[gpu%u] masked fanout: null peer recv slot dst=%u\n",
                    d_config.self_device_id, d);
@@ -2023,6 +2034,12 @@ __device__ void ReleaseIssueClaims(
             frontier.block->retained_sink != 0u ? B_FILLING : B_READY);
     }
     if (frontier.budget_admitted) {
+        // Issue #187 F1: the budget reserve paired a NoteEntryAdmitted (TP feed
+        // seq advance + quota g_inflight bump). Undo exactly that bookkeeping so
+        // the retried block is admissible again (TP: feed_seq == next_seq) and
+        // the quota slot does not leak. Mid-pipeline sources never reached
+        // NoteEntryAdmitted, so RollbackEntryAdmission is a no-op for them.
+        tapid::ps::RollbackEntryAdmission(frontier.block);
         ReturnWorkBudget(frontier.reserve_peak);
     }
 }

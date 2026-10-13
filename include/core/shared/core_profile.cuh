@@ -15,7 +15,7 @@ struct ScoreBoard;
 static constexpr uint32_t CORE_PROFILE_SCHEMA_VERSION = 5u;
 static constexpr uint32_t CORE_PROFILE_FUNC_CAPACITY = 256u;
 static constexpr uint32_t CORE_PROFILE_EVENT_CAPACITY = 8192u;
-static constexpr uint32_t CORE_PROFILE_SCOREBOARD_MAP_CAPACITY = 32u;
+static constexpr uint32_t CORE_PROFILE_SCOREBOARD_MAP_CAPACITY = 64u;
 // Issue #122 per-SOP profiling: sample every job so each of the 89 workers'
 // per-operator timing slots (workers[w].op[func]) are fully populated, not
 // 1/8-sampled. The hooks stay microsecond-cheap (a clock read + a few atomic

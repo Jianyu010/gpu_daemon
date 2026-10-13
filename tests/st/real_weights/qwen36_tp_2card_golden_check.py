@@ -231,6 +231,43 @@ def _run_runtime_sequence(session, pipeline, single_weights, tp_bundles,
     return reports
 
 
+def _run_reload_race(session, pipeline, single_weights, tp_bundles,
+                     tp_deployment, case, reference, args):
+    """Issue #187 F2/F3 regression: submit under single-card, reload to TP2
+    BEFORE fetching, then fetch the single-card request.
+
+    Pre-fix this races two bugs: (F2) the single batch can still be computing
+    when the plan swaps, so its owner-only residual add is dropped and the
+    result is wrong; (F3) the reload rewrites the ResultStore replica policy to
+    2 copies, so the fetch of the single-card request times out waiting for a
+    second copy. Post-fix the install drains the old batch and the fetch uses
+    the request's own policy, so the result equals the single-card golden.
+    """
+    from tapid.bench.abi import CONFIG_SCHED_MODE, DTYPE_F32
+    from tapid.bench.session import Deployment
+
+    embedding = reference["embedding"].contiguous()
+    expected = reference["lm_head_input"].contiguous()
+    single_bundles = _single_deployment_bundles(
+        single_weights, session.active_device_count
+    )
+
+    session.load_model(pipeline, lambda _deployment: single_bundles, Deployment(),
+                       timeout_ms=args.timeout_ms)
+    session.set_config_verified(CONFIG_SCHED_MODE, 0, timeout_ms=args.timeout_ms)
+    session.submit(0x1872_4000, embedding, case.tokens, common.HIDDEN,
+                   dtype=DTYPE_F32)
+    # Reload to TP2 before fetching the single-card request — the F2/F3 race.
+    session.load_model(pipeline, lambda _deployment: tp_bundles, tp_deployment,
+                       timeout_ms=args.timeout_ms)
+    report = _report_output(
+        session, case, expected, 0x1872_4000, scenario="reload-race-single",
+        timeout_ms=args.reload_race_timeout_ms,
+        relative_tolerance=core_profile.REL_RMS_REL_TOLERANCE,
+    )
+    return [report]
+
+
 def run(args):
     from tapid.bench.abi import Abi, CONFIG_SCHED_MODE, DTYPE_F32
     from tapid.bench.session import Deployment, Session
@@ -258,19 +295,19 @@ def run(args):
     abi = Abi(args.lib)
     started = time.monotonic()
     raw = tapid._load_raw(checkpoint, shards)
-    tp_group = 0b110 if args.runtime_sequence else (1 << args.tp_degree) - 1
+    tp_group = 0b110 if (args.runtime_sequence or args.reload_race) else (1 << args.tp_degree) - 1
     deployment = _tp_deployment(
         args.owner, tp_degree=args.tp_degree, tp_group=tp_group
     )
     bundles = tapid.build_deployment_weights(raw, abi, deployment)
-    single_weights = tapid.build_dense_weights(raw, abi) if args.runtime_sequence else None
+    single_weights = tapid.build_dense_weights(raw, abi) if (args.runtime_sequence or args.reload_race) else None
     del raw
     print(f"[weights] built requested bundles in {time.monotonic() - started:.1f}s", flush=True)
 
     pipeline = common.production_pipeline(abi, include_final_norm=True)
     reports = []
     session_gpus = [args.gpu0, args.gpu1]
-    if args.runtime_sequence:
+    if args.runtime_sequence or args.reload_race:
         session_gpus.append(args.gpu2)
     elif args.tp_degree == 4:
         session_gpus.extend((args.gpu2, args.gpu3))
@@ -285,6 +322,19 @@ def run(args):
                 case.reference_dir / case.artifact, expected_tokens=case.tokens
             )
             reports = _run_runtime_sequence(
+                session, pipeline, single_weights, bundles, deployment,
+                case, reference, args,
+            )
+        elif args.reload_race:
+            session.set_config_verified(CONFIG_SCHED_MODE, 0,
+                                        timeout_ms=args.timeout_ms)
+            # Longest case: the largest compute window for the single batch, so
+            # the pre-fix plan swap is as likely as possible to land mid-compute.
+            case = max(cases, key=lambda c: c.tokens)
+            reference = common.load_reference_artifact(
+                case.reference_dir / case.artifact, expected_tokens=case.tokens
+            )
+            reports = _run_reload_race(
                 session, pipeline, single_weights, bundles, deployment,
                 case, reference, args,
             )
@@ -341,6 +391,12 @@ def parse_args(argv=None):
     parser.add_argument("--owner", type=int, choices=(0, 1, 2, 3), default=1)
     parser.add_argument("--runtime-sequence", action="store_true",
                         help="run G1.2 and single→TP2→single in one process")
+    parser.add_argument("--reload-race", action="store_true",
+                        help="F2/F3 regression: submit single, reload TP2 before "
+                             "fetching, then fetch the single request")
+    parser.add_argument("--reload-race-timeout-ms", type=int, default=30_000,
+                        help="fetch timeout for the reload-race fetch (short; "
+                             "pre-fix it times out on F3)")
     parser.add_argument("--lib", type=Path)
     parser.add_argument("--timeout-ms", type=int, default=7_200_000)
     parser.add_argument("--rel-rms-relative-tolerance", type=float, default=0.01,
@@ -352,9 +408,13 @@ def parse_args(argv=None):
         parser.error("--runtime-sequence needs three distinct logical devices")
     if args.runtime_sequence and args.tp_degree != 2:
         parser.error("--runtime-sequence currently covers TP2 only")
+    if args.reload_race and len({args.gpu0, args.gpu1, args.gpu2}) != 3:
+        parser.error("--reload-race needs three distinct logical devices")
+    if args.reload_race and args.tp_degree != 2:
+        parser.error("--reload-race currently covers TP2 only")
     if args.tp_degree == 4 and len({args.gpu0, args.gpu1, args.gpu2, args.gpu3}) != 4:
         parser.error("TP4 needs four distinct logical devices")
-    tp_group = 0b110 if args.runtime_sequence else (1 << args.tp_degree) - 1
+    tp_group = 0b110 if (args.runtime_sequence or args.reload_race) else (1 << args.tp_degree) - 1
     if not (tp_group & (1 << args.owner)):
         parser.error("--owner must be a logical device in the selected TP group")
     if args.timeout_ms <= 0:

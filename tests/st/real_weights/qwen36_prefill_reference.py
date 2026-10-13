@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Capture Qwen3.6-27B embedding and pre-LM-head matrices with Transformers."""
+"""Capture Qwen3.6-27B embedding, pre-LM-head matrices, and per-row fp32
+lm_head argmax with Transformers."""
 
 from __future__ import annotations
 
@@ -71,6 +72,39 @@ def _matrix(value, name: str, tokens: int):
     if not bool(torch.isfinite(result).all()):
         raise ValueError(f"{name} contains non-finite values")
     return result
+
+
+def _capture_head_outputs(model, final_value, tokens: int):
+    """Per-row (argmax token id, max logit) of the fp32 lm_head logits.
+
+    These are the output-head reference values: the token id must match the
+    daemon's argmax exactly, the max logit feeds the rel_rms metrics. Chunked
+    so the [rows, vocab] logits matrix stays bounded on GPU.
+    """
+    import torch
+
+    head = model.get_output_embeddings()
+    if head is None:
+        raise RuntimeError("model has no output embedding module for lm_head")
+    if final_value.ndim == 3 and final_value.shape[0] == 1:
+        # last_hidden_state arrives [1, tokens, hidden]; drop the batch axis
+        # so the chunking below slices the sequence axis, not the batch axis
+        # (with batch=1 that indexing sent the whole sequence through the
+        # head per iteration and yielded empty slices past the first chunk).
+        final_value = final_value[0]
+    ids = torch.empty(tokens, dtype=torch.int64)
+    values = torch.empty(tokens, 1, dtype=torch.float32)
+    chunk_rows = 1024
+    with torch.inference_mode():
+        for begin in range(0, tokens, chunk_rows):
+            end = min(begin + chunk_rows, tokens)
+            logits = head(final_value[begin:end].to(head.weight.device)).float()
+            chunk_max, chunk_ids = logits.max(dim=-1)
+            ids[begin:end] = chunk_ids.detach().to("cpu")
+            values[begin:end, 0] = chunk_max.detach().to("cpu")
+    if not bool(torch.isfinite(values).all()):
+        raise ValueError("captured max_logit contains non-finite values")
+    return ids, values
 
 
 def _existing_manifest(path: Path, expected: dict) -> dict:
@@ -200,6 +234,7 @@ def run(args) -> dict:
                 output.last_hidden_state
                 if hasattr(output, "last_hidden_state") else output[0]
             )
+            argmax_ids, max_logit = _capture_head_outputs(model, final_value, tokens)
             tensors = {
                 "input_ids": input_ids.to(device="cpu", dtype=torch.int64).contiguous(),
                 "embedding": _matrix(captured["embedding"], "embedding", tokens),
@@ -207,6 +242,8 @@ def run(args) -> dict:
                     captured["decoder_output"], "decoder_output", tokens
                 ),
                 "lm_head_input": _matrix(final_value, "lm_head_input", tokens),
+                "argmax_ids": argmax_ids.contiguous(),
+                "max_logit": max_logit.contiguous(),
             }
             for layer_index in capture_layers:
                 for suffix in ("mixer_output", "output"):

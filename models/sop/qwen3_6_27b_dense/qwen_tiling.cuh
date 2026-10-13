@@ -4,6 +4,7 @@
 #include "tapid/tiling.cuh"
 #include "tapid/stage_tiling.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
+#include "models/workerop/common/thin_gemm.cuh"
 
 namespace qwen27b_sopdev {
 
@@ -94,6 +95,34 @@ __host__ __device__ inline bool GdnGateNormTiling(
     return ReductionTiling(q, qwen27b::kLinValueHeadDim, out);
 }
 
+// LmHead: output column pair 2s/2s+1 carries weight sub-block s's fused
+// (max, argmax), so a job's column span is 2x its sub-block count. Rows that
+// fit the thin per-column kernel (<= 32 at 128 columns) take one row tile and
+// one sub-block per job (kLmHeadSubBlocks jobs); larger rows take the staged
+// 128-row tile with the per-job sub-block span widened just enough to keep
+// the stage's job count inside kMaxJobsPerStage.
+__host__ __device__ inline bool LmHeadTiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    if (out == nullptr || q.cols == 0u || q.shape != StageShape::Uniform)
+        return false;
+    if (q.rows != 0u && q.rows <= 32u) {
+        *out = tapid::TileChoice{q.rows, 2u};
+        return true;
+    }
+    const uint32_t tile_rows = q.rows == 0u ? 1u
+        : (q.rows < 128u ? q.rows : 128u);
+    const uint32_t row_tiles = tapid::CeilDivU32(q.rows, tile_rows);
+    uint32_t col_jobs = tapid::capacity::kMaxJobsPerStage /
+                        (row_tiles == 0u ? 1u : row_tiles);
+    if (col_jobs > qwen27b::kLmHeadSubBlocks)
+        col_jobs = qwen27b::kLmHeadSubBlocks;
+    if (col_jobs == 0u) col_jobs = 1u;
+    const uint32_t span = tapid::CeilDivU32(qwen27b::kLmHeadSubBlocks, col_jobs);
+    *out = tapid::TileChoice{tile_rows, 2u * span};
+    return true;
+}
+
 __host__ __device__ inline bool QkNormTiling(
     const tapid::TileQuery& q, tapid::TileChoice* out)
 {
@@ -126,12 +155,32 @@ __host__ __device__ inline uint32_t ThinTimeUs10(
     return t.r16;
 }
 
+// Small-batch H2: at rows <= kThinStagedMaxRows a staged thin job of <= 64
+// columns streams ~2.3x faster than a thin 256-column job, so a narrow stage is
+// split into ~n_workers column tiles (multiple of 8) and every worker streams. The
+// shape check uses two weights (the largest slot any Qwen GEMM body stages).
+__host__ __device__ inline bool StagedThinGemmTiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    if (q.rows == 0u || q.rows > tapid::kThinStagedMaxRows ||
+        q.n_workers == 0u || q.cols % 8u != 0u) return false;
+    uint32_t c = tapid::CeilDivU32(q.cols, q.n_workers);
+    c = (c + 7u) & ~7u;
+    // Only narrow stages (down / out_proj: N = 5120 -> 48 columns) gain; wider
+    // ones (gate_up, qkv, gdn_input) keep the cost-table thin tiling.
+    if (c > tapid::kThinStagedMaxCols) return false;
+    if (!tapid::ThinStagedShapeOk(2u, q.rows, c, q.inner_k)) return false;
+    *out = tapid::TileChoice{q.rows, c};
+    return true;
+}
+
 __host__ __device__ inline bool CostDrivenGemmTiling(
     const tapid::TileQuery& q, const GemmTimesUs10& times,
     tapid::TileChoice* out)
 {
     if (out == nullptr || q.cols == 0u || q.n_workers == 0u ||
         q.shape != StageShape::Uniform) return false;
+    if (StagedThinGemmTiling(q, out)) return true;
     if (q.rows == 0u) {
         *out = tapid::TileChoice{1u, 256u};
         return true;
