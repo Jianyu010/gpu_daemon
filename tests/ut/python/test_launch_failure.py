@@ -29,4 +29,3 @@ def test_partial_launch_failure_closes_peers_before_releasing_borrowed_weights()
         session.launch()
     session.close()
     assert session._lib.closed == 1
-
