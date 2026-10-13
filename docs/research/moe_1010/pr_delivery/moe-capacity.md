@@ -13,3 +13,5 @@ Frozen evidence: [GPU acceptance](https://github.com/BESTTOOLBOX/gpu_daemon/blob
 CPU checks for this scope: `python -m pytest -q tests/ut/python/test_capacity_profiles.py tests/ut/python/test_bench_abi.py`. Per-branch results are recorded in the PR body.
 
 Device capacity permits 1..8 ranks; it does not provide live rank joining or prove an eight-card run.
+
+Review correction: the legacy `BindExpertPool` cap is `256 / MAX_DEVICES`: 32 per rank for MAX_DEVICES=8, formerly 64 for four ranks. Its total legacy pool stays 256. The model-side MoE `bind_expert_weights` table is separate and is not restricted to that cap. The a100 profile test now checks evaluated defaults (99 workers, 16 slabs). The source contract also prepares for append-only trace-capacity introspection; the legacy mirror remains checked until the ABI is exported.
