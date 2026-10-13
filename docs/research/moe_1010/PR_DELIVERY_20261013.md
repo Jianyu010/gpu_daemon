@@ -1,0 +1,107 @@
+# Atomic precision and MoE pull request delivery
+
+Updated October 13, 2026. Each fix has its own English PR, implementation diff,
+scope note, dependencies and validation boundary. All PRs are open drafts.
+
+| Delivery gate | Progress | Status |
+| --- | --- | --- |
+| Mandatory MoE/precision PRs posted | `██████████` 17/17 | 🟢 Created |
+| Optional experimental controller PR posted | `██████████` 1/1 | 🟢 Created independently |
+| Current dense-dev capacity PR posted | `██████████` 1/1 | 🟢 Created independently |
+| Per-scope CPU checks | `██████████` 19/19 | 🟢 Passed within reported scope |
+| CUDA compilation and GPU reruns on split heads | `░░░░░░░░░░` | 🟡 Pending |
+| Eight-GPU EP/help validation | `░░░░░░░░░░` 0 verified | 🟡 Pending |
+| Resident full48 MoE prompt-to-token inference | `░░░░░░░░░░` | 🟡 Pending |
+
+## Mandatory stack and target branches
+
+The existing MoE work is `codex/issue188-ep`, draft #193. `main` is not the
+target. The first PR merges the previously validated upstream snapshot
+`7dd5cfc` into that existing MoE branch. The following PRs use their predecessor
+as the review base so each displayed diff contains one modification.
+
+Review and merge in table order. After merging a predecessor into
+`codex/issue188-ep`, retarget its successor to `codex/issue188-ep` before merging.
+Do not merge fixes into temporary review branches. This lets the complete MoE
+branch continue through #193. None of these patches claims compatibility with
+the newer `b88f89b` dense decode merge without a subsequent CUDA/GPU gate.
+
+| Order | PR and fix | Immediate review base | Split-head CPU result |
+| --- | --- | --- | --- |
+| 01 | [#210 — build(moe): merge the validated development snapshot into issue188 EP](https://github.com/Jianyu010/gpu_daemon/pull/210) | `codex/issue188-ep` | 🟢 347 passed, 9 skipped in 2.91s |
+| 02 | [#211 — build(moe): expose consistent worker, token and device capacities](https://github.com/Jianyu010/gpu_daemon/pull/211) | `codex/besttoolbox-1013-moe-base` | 🟢 5 passed, 7 skipped in 0.07s |
+| 03 | [#212 — fix(ep): snapshot layer-specific owners and distribute replica work](https://github.com/Jianyu010/gpu_daemon/pull/212) | `codex/besttoolbox-1013-moe-capacity` | 🟢 41 passed in 0.56s |
+| 04 | [#213 — fix(ep): finish descriptor and plan uploads before publication](https://github.com/Jianyu010/gpu_daemon/pull/213) | `codex/besttoolbox-1013-ep-router-map` | 🟢 10 passed in 0.01s |
+| 05 | [#214 — fix(runtime): prepare all peers before launching persistent kernels](https://github.com/Jianyu010/gpu_daemon/pull/214) | `codex/besttoolbox-1013-ep-publication` | 🟢 8 passed in 0.01s |
+| 06 | [#215 — fix(profile): capture explicit multi-request windows and idle helpers](https://github.com/Jianyu010/gpu_daemon/pull/215) | `codex/besttoolbox-1013-multigpu-launch` | 🟢 18 passed in 0.05s |
+| 07 | [#216 — fix(precision): match HF normalization and router reduction order](https://github.com/Jianyu010/gpu_daemon/pull/216) | `codex/besttoolbox-1013-moe-profile-window` | 🟢 24 passed in 0.55s |
+| 08 | [#217 — fix(precision): reproduce GDN projection and operand arithmetic](https://github.com/Jianyu010/gpu_daemon/pull/217) | `codex/besttoolbox-1013-precision-router-norm` | 🟢 3 passed in 0.58s |
+| 09 | [#218 — fix(precision): align the 64-token GDN chunk recurrence with HF](https://github.com/Jianyu010/gpu_daemon/pull/218) | `codex/besttoolbox-1013-precision-gdn-projections` | 🟢 10 passed in 0.56s |
+| 10 | [#219 — fix(precision): align FA projections, RoPE and eager attention arithmetic](https://github.com/Jianyu010/gpu_daemon/pull/219) | `codex/besttoolbox-1013-precision-gdn-chunk` | 🟢 9 passed in 0.56s |
+| 11 | [#220 — fix(precision): choose expert FFN reductions from actual segment lengths](https://github.com/Jianyu010/gpu_daemon/pull/220) | `codex/besttoolbox-1013-precision-fa` | 🟢 13 passed in 0.02s |
+| 12 | [#221 — fix(precision): preserve grouped expert sum order across EP return](https://github.com/Jianyu010/gpu_daemon/pull/221) | `codex/besttoolbox-1013-precision-expert-ffn` | 🟢 3 passed in 0.54s |
+| 13 | [#222 — fix(precision): reproduce reference top-k tie ordering](https://github.com/Jianyu010/gpu_daemon/pull/222) | `codex/besttoolbox-1013-precision-ep-combine` | 🟢 3 passed in 0.53s |
+| 14 | [#223 — feat(profile): trace actual per-layer WorkerOP intervals](https://github.com/Jianyu010/gpu_daemon/pull/223) | `codex/besttoolbox-1013-precision-topk-ties` | 🟢 Python compilation passed |
+| 15 | [#224 — feat(moe): migrate both expert matrices with durable acceptance evidence](https://github.com/Jianyu010/gpu_daemon/pull/224) | `codex/besttoolbox-1013-worker-timeline` | 🟢 14 passed in 0.09s |
+| 16 | [#225 — feat(moe): execute the existing HelpManager policy on real GPUs](https://github.com/Jianyu010/gpu_daemon/pull/225) | `codex/besttoolbox-1013-moe-migration` | 🟢 6 passed in 0.02s |
+| 17 | [#226 — test(moe): add streamed full48 precision and independent byte audits](https://github.com/Jianyu010/gpu_daemon/pull/226) | `codex/besttoolbox-1013-simulation-help` | 🟢 384 passed, 9 skipped in 2.78s |
+
+## Independent and optional PRs
+
+| PR | Target | Relationship to acceptance |
+| --- | --- | --- |
+| [#227 — feat(moe): isolate the experimental cost-aware replica controller](https://github.com/Jianyu010/gpu_daemon/pull/227) | `codex/besttoolbox-1013-precision-full48-audit` | Optional cost-aware/EWMA policy; original HelpManager acceptance does not require it. |
+| [#228 — fix(build): honor explicit capacities over deployment profile defaults](https://github.com/Jianyu010/gpu_daemon/pull/228) | `vllm_qwen3-6-27B_dev` | Independent build fix on current dense decode development; preserves the decode implementation. |
+
+## What was validated
+
+The frozen combined implementation is [BESTTOOLBOX/gpu_daemon@98e1004](https://github.com/BESTTOOLBOX/gpu_daemon/tree/98e10045d5660e38b91f5b8c0cb776bccd793593).
+Its native `Makefile`, `include/`, `src/` and `models/` trees match the completed
+mandatory review stack. The shared native checkpoint/verification functions
+were extracted unchanged into `qwen35_122b_native_common.py` so the original
+policy runner does not import the experimental controller. That harness
+refactor has CPU import/numerical-gate checks and has not been rerun on GPUs.
+
+- All 48 streamed layers and final norm pass the original every-element
+  `atol=0.01, rtol=0.01` gate for T4/32/64/1024 twice. T1024 matches HF bytes;
+  shorter lengths pass tolerance and repeat byte-for-byte but are not HF byte-identical.
+- A complete layer with all 256 experts, partitioned 224/32 on two A800s,
+  has identical EP1/EP2 outputs for T4/32/64 twice.
+- The original HelpManager path passes baseline, help1..4 and retraction twice
+  in a four-resident-layer T64 run: 12/12. Both matrices move, ownership changes
+  after drain, and helpers execute real expert WorkerOPs.
+- 293748 real WorkerOP intervals are completely paired, with no ring wrap;
+  their summed durations exactly match aggregate body-time counters.
+
+See [precision evidence](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/PRECISION_20261013.md),
+[real-GPU acceptance](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/NIGHT_20261012.md), and
+[original-method details](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/REAL_HELP_METHOD.md).
+
+The new split heads have per-scope CPU checks. The mandatory stack finishes
+with **384 passed, 9 skipped**; including the optional controller gives
+**401 passed, 9 skipped**. The independent current-dev build PR passes its
+**five actual Makefile configuration cases**. The C++ replica test passes
+eight rank IDs on the CPU. SDK boundary lint passes, with nvcc compilation
+skipped. Review-gate tests were excluded because jq is unavailable; the first
+baseline attempt recorded three jq-related failures. These results do not
+substitute for GPU validation of the new PR heads.
+
+## Timeline figure and remaining work
+
+![Actual per-layer WorkerOP intervals](https://raw.githubusercontent.com/BESTTOOLBOX/gpu_daemon/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/figures/night_20261012/gpu_timeline_per_moe_layer.png)
+
+[Helper zoom](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/figures/night_20261012/gpu_timeline_helper_zoom.png).
+The y-axis identifies physical GPUs and the x-axis is milliseconds. Task
+colors represent actual WorkerOP body intervals; blue is wait. Single and
+double vertical markers identify layer and step boundaries. Worker utilization
+is summed body time divided by workers times the measured capture span.
+
+Merge/rebase review, CUDA compilation and reruns of the split heads remain.
+After integrating dense decode PR #201 into the MoE branch, repeat the numerical
+and cross-card gates rather than carrying forward the old pass. Then run the
+four-layer and resident full48 scopes on eight GPUs with complete clocks,
+owner tables, route histograms, helper execution and numerical evidence.
+
+Warm help currently uses a fixed, prestarted world and drained-request
+publication. Live rank joining, global expert repartition, controlled speedup
+and resident MoE prompt-to-token generation are not verified acceptance claims.

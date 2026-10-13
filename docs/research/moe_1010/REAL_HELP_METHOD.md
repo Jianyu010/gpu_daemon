@@ -1,5 +1,9 @@
 # Original simulation method on real GPUs
 
+> Frozen validation: BESTTOOLBOX/gpu_daemon@98e1004, including Jianyu development snapshot 7dd5cfc.
+> These are combined-stack GPU results from before dense decode merge b88f89b (PR #201).
+> The split review heads have CPU checks; CUDA/GPU reruns and eight-GPU validation remain pending.
+
 The real-device runner is `tests/st/real_weights/qwen35_122b_sim_help_timeline.py`.
 Its policy adapter imports **the existing `HelpManager`**, rather than replacing
 its choices with the newer hottest-expert/EWMA controller.
@@ -111,7 +115,7 @@ python scripts/research/moe_1010/plot_worker_timeline.py \
 The plotter needs Matplotlib. Select the arithmetic candidate from the pinned
 run/build report; a successful help/EP gate is separate from full48 precision.
 The grouped-expert arithmetic option selects `EP_SUM_PREFIX=8` automatically.
-See [the precision method and backend diagnosis](PRECISION_20261013.md).
+See [the precision method and backend diagnosis](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/PRECISION_20261013.md).
 
 ## Eight-card validation handoff
 
@@ -142,7 +146,7 @@ primary experts per base rank; the helper's global pool is 16 entries.
 Applying the original policy to tonight's measured counts gives loads
 `[1061, 987, 0]` and an overload threshold of `1024`, so it requests help.
 This is a CPU policy prediction, not a three-card execution result.
-The [prediction report](evidence/night_20261012/eight-card-policy-prediction-v12.json)
+The [prediction report](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/eight-card-policy-prediction-v12.json)
 replays the original manager against final v12 native baseline histograms.
 
 The same measured counts with four base ranks plus one helper give
