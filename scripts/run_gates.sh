@@ -373,3 +373,6 @@ else
 fi
 echo "=============================================================="
 exit $([ "$FAILED" -eq 0 ] && echo 0 || echo 1)
+
+# Deterministic replica selection is CPU-only and needs no GPU reservation.
+make ep-replica-host-test

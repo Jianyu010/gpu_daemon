@@ -85,6 +85,8 @@ __global__ void RunCoreEpBodies(
     ctx.contrib_out_ = out_contrib;
     ctx.dest_rows = dest_rows;
     ctx.ep_route_counts = ep_counts;
+    __shared__ uint32_t owner_masks[MAX_EXPERTS_PER_LAYER];
+    ctx.ep_owner_masks = owner_masks;
     ctx.n_in = 1u; ctx.device_id = 0u; ctx.tl = t;
     ctx.params.comm.dst_device = kPayloadCols;
     ctx.params.comm.src_stage = kSlots;
