@@ -93,6 +93,8 @@ __device__ bool CoreEpDispatchCountBody(tapid::TileCtx& ctx)
     const uint32_t layer = ctx.input_block_[0] != nullptr
         ? (uint32_t)ctx.input_block_[0]->layer_idx : 0u;
     if (layer >= (uint32_t)MAX_LAYERS) return false;
+    // router_map is immutable until every request using this carrier drains.
+    // Bind/publish at a fetched-request boundary, never between count tiles.
     for (uint32_t e = ctx.tl.linear_id; e < (uint32_t)MAX_EXPERTS_PER_LAYER;
          e += ctx.tl.stride) {
         uint32_t mask = 0u;

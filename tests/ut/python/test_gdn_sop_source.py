@@ -130,11 +130,14 @@ def test_sdev_links_workerops_and_gdn_runners_have_four_work_slabs():
     } <= words("SETFLAGS_pyshim")
     assert "PYSHIM_SLABS ?= 4" in makefile
     assert "  PYSHIM_SLABS := 16" in makefile
-    a100_flags = next(
-        line for line in makefile.splitlines()
-        if line.strip().startswith("PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=")
-    )
-    assert "-DTAPID_N_WORK_SLABS=16" in a100_flags.split()
+    # Check evaluated flags rather than pinning the old literal assignment.
+    import subprocess
+    rule = "include Makefile\nprint-profile:\n\t@printf '%s\\n' '$(WORKERS)' '$(PROFILE_FLAGS)'\n"
+    output = subprocess.check_output(["make", "--no-print-directory", "-s", "-f", "-",
+        "print-profile", "PROFILE=a100"], input=rule, text=True, cwd=ROOT).splitlines()
+    assert int(output[0]) == 99
+    assert "-DTAPID_WORKERS_PER_DEVICE=99" in output[1].split()
+    assert "-DTAPID_N_WORK_SLABS=16" in output[1].split()
     assert {
         "-DTAPID_TEST_CORE_PROFILE",
         "-DTAPID_TEST_WORK_SLABS=4",

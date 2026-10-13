@@ -48,7 +48,9 @@ class SimulationHelpPolicy:
 
         ``counts`` includes every routed expert's actual token count, indexed
         by original primary, as expected by HelpManager's effective-load logic.
-        Simulated 7 ms transfer delay is replaced by real completion.
+        Simulated transfer delay and pending TTL are bypassed: this synchronous
+        transaction waits for real copy/publication completion before activation.
+        request_ttl_ms remains a simulator parameter, not a real copy deadline.
         """
         if len(counts) != len(self.owners) or any(len(c) != len(o) for c,o in zip(counts,self.owners)):
             raise ValueError("one complete expert histogram per layer required")

@@ -1,6 +1,6 @@
 # feat(moe): execute the existing HelpManager policy on real GPUs
 
-Adapt the repository's existing simulation HelpManager without replacing its decisions. Preserve thresholds, least-loaded unhelped expert selection, exclusive helper ownership, shared capacity pool, retraction threshold and pending TTL. Replace simulated transfer completion with observed P2P completion and publish only after requests drain. Add parity tests and the real-GPU timeline runner.
+Adapt the repository's existing simulation HelpManager without replacing its decisions. Preserve thresholds, least-loaded unhelped expert selection, exclusive helper ownership, shared capacity pool, retraction threshold ; pending TTL is bypassed by synchronous copy/publication completion. Replace simulated transfer completion with observed P2P completion and publish only after requests drain. Add parity tests and the real-GPU timeline runner.
 
 This patch is one part of the October 13 delivery. Its immediate predecessor is the PR base, so its diff contains only this patch. Merge in the listed stack order; the stack ultimately targets `codex/issue188-ep` (existing draft #193).
 
