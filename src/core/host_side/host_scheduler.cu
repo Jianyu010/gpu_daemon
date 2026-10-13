@@ -3,6 +3,7 @@
 #include <cstring>
 #include <cstddef>
 #include <string>
+#include <stdexcept>
 #include <cuda_runtime.h>
 
 #include "core/host_side/host_scheduler.cuh"
@@ -11,6 +12,13 @@
 #include "tapid/weights.cuh"
 
 namespace {
+
+void CheckLaunchCuda(cudaError_t result, const char* operation)
+{
+    if (result != cudaSuccess) {
+        throw std::runtime_error(std::string(operation) + ": " + cudaGetErrorString(result));
+    }
+}
 
 // TAPID_SYNTHETIC_EXPERTS overrides the Initialize argument when set, so a GPU
 // smoke run can flip synthetic weights on or off without a rebuild. Anything
@@ -118,6 +126,21 @@ bool HostScheduler::Initialize(const int* gpu_ids, uint32_t n_devices, bool synt
             if (gpu_ids[j] == gpu_ids[i]) {
                 fprintf(stderr, "[Scheduler] Initialize: duplicate physical gpu id %d\n",
                         gpu_ids[i]);
+                return false;
+            }
+        }
+    }
+    // The cluster shares device pointers directly (EP scatter/return and
+    // coordinator metadata). There is no host-staged transport fallback.
+    // Reject unsupported fabrics before allocating any device substrate.
+    for (uint32_t i = 0; i < n_devices; ++i) {
+        for (uint32_t j = 0; j < n_devices; ++j) {
+            if (i == j) continue;
+            int accessible = 0;
+            const cudaError_t peer = cudaDeviceCanAccessPeer(&accessible, gpu_ids[i], gpu_ids[j]);
+            if (peer != cudaSuccess || !accessible) {
+                fprintf(stderr, "[Scheduler] Initialize: direct CUDA P2P required for physical gpu %d -> %d (%s)\n",
+                        gpu_ids[i], gpu_ids[j], cudaGetErrorString(peer));
                 return false;
             }
         }
@@ -562,10 +585,16 @@ void HostScheduler::EnablePeerAccess()
 
 void HostScheduler::LaunchAll()
 {
+    // Preparation can trigger CUDA lazy module/data loading and context
+    // synchronization. Complete it everywhere before the persistent launches.
+    for (uint32_t i = 0; i < active_device_count_; ++i) {
+        agents_[i]->PrepareKernels();
+    }
     StartActionMonitors();
     for (int i = 0; i < (int)active_device_count_; i++) {
-        cudaSetDevice(gpu_ids_[i]);
-        cudaStreamCreateWithFlags(&streams_[i], cudaStreamNonBlocking);
+        CheckLaunchCuda(cudaSetDevice(gpu_ids_[i]), "LaunchAll cudaSetDevice");
+        CheckLaunchCuda(cudaStreamCreateWithFlags(&streams_[i], cudaStreamNonBlocking),
+                        "LaunchAll cudaStreamCreateWithFlags");
         agents_[i]->SetResultStore(&result_store_);
         agents_[i]->LaunchKernels(streams_[i], streams_[i]);
         agents_[i]->StartMoveIn();

@@ -68,6 +68,7 @@ public:
     ~DeviceAgent();
 
     bool Initialize();
+    void PrepareKernels();  // configure/preload every device before any persistent launch
     void LaunchKernels(cudaStream_t ws, cudaStream_t ds);
     void StartMoveIn();   // starts DrainTokenQueue thread
     void StartMoveOut();

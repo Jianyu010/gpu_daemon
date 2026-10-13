@@ -298,7 +298,7 @@ TapidSession* tapid_open_with_pools(const int* gpu_ids, uint32_t n, int syntheti
                                  work_slabs, recv_ring_depth)) {
             delete s;
             SetError("HostScheduler::Initialize failed — a duplicate SOP id, an invalid "
-                     "descriptor, an unusable device id, or launch pools out of range; "
+                     "descriptor, an unusable device id, unsupported CUDA P2P, or launch pools out of range; "
                      "the registrar printed which");
             return nullptr;
         }
