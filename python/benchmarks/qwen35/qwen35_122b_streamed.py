@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT), str(ROOT / "python"), str(Path(__file__).parent)]
 import qwen35_122b_g2_multi as multi
 from tapid.bench.moe_acceptance import atomic_json, source_manifest
