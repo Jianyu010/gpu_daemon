@@ -108,8 +108,7 @@ __device__ inline void HfChunkScanHead(const float* input,float* output,uint32_t
             a[item]=__fmul_rn(dot,j<=t?expf(__fsub_rn(cumulative[t],cumulative[j])):0.f);
         }
         __syncthreads();
-        if(tid<128u)for(uint32_t t=0;t<64u;t++)temporary[t*128u+tid]=value[t];
-        __syncthreads();
+        // value[] is consumed directly by the state update.
         if(tid<128u)for(uint32_t t=0;t<64u && base+t<rows;t++) {
             float inter=0.f,local=0.f;
             for(uint32_t k=0;k<128u;k++) {

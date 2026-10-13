@@ -311,7 +311,7 @@ layer-31 mixer h1, and isolated layer-31 FA h1 on both that actual residual
 and the exact HF residual. The isolated-on-actual output matched the
 full-prefix output **bitwise**, a same-session repeat matched bitwise, and
 the FP64 vector identity closed with zero residual. The queued job exited 0.
-Script: `tests/st/real_weights/qwen35_122b_fa_input_decomposition.py`
+Script: `python/tapid/bench/qwen35/qwen35_122b_fa_input_decomposition.py`
 (SHA-256 `8e32c9777f67b9762cdbb7406b1f23270defde1ff452c82f91fdad03f5389d53`);
 report: `fa31-input-decomposition.json` (SHA-256
 `a6b1c1e9948db18a30f9f7f3ff34f6246773f6e9b92f6a9b4e3ef21c09b455a3`).
@@ -374,7 +374,7 @@ rows were 420 and 1002 (the largest layer-0 h1 errors), plus route-relevant
 **bitwise**, the three diagnostic layer slots bound identical checkpoint
 weight objects, and a CPU ascending-K FP32 FMA projection of captured TAPID
 stage 5 reproduced all four isolated TAPID h1 rows **bitwise**. GPU exit 0.
-Runner: `tests/st/real_weights/qwen35_122b_gdn_stage5_direct_layer0.py`
+Runner: `python/tapid/bench/qwen35/qwen35_122b_gdn_stage5_direct_layer0.py`
 (SHA-256 `b9cad599b62e1ffb66fbc07c75727b21eaaf00a9c13bfd3fd97fff9a6bdc619e`);
 report: `gdn-stage5-direct-layer0.json` (SHA-256
 `757f9f2b0bab1e5b638dfa006db71c54d822a6d04ae1e83ad4e95c18aad05cdf`).
@@ -391,7 +391,7 @@ projection instead of HF's projection on the same HF stage-5 values. The
 vector identity closed **exactly**, including the FP32 residual add.
 I personally reran the auditor with GPUs hidden and obtained the identical
 JSON SHA-256 `2ca5d0bbda8bd1d90095c03fc625739b54a85ae545c2f1b915028a9e74de5b0d`.
-Script: `tests/st/real_weights/qwen35_122b_layer0_stage5_cpu_audit.py`
+Script: `python/tapid/bench/qwen35/qwen35_122b_layer0_stage5_cpu_audit.py`
 (SHA-256 `3b50478275b51fb66db11469bc717a26b89953a8bc9aca34b4a90274e58a8c82`);
 report: `layer0-stage5-cpu-audit.json`; reusable serial FMA source:
 `gdn-serial-projection.cc` (SHA-256
@@ -425,7 +425,7 @@ same four-row error fell from `6.668e-8` to `4.474e-9`, `4.926e-9`, and
 `4.589e-9`, respectively. None of these alternatives matched HF bitwise;
 they cover four selected rows, not a full matrix or full-model run. The
 CPU-only driver is
-`tests/st/real_weights/qwen35_122b_layer0_projection_reductions.py`
+`python/tapid/bench/qwen35/qwen35_122b_layer0_projection_reductions.py`
 (SHA-256 `70028a7462ec7cd2f7331b97ce521a31ea076b1d6d1b7d9eced7e58c2259abe0`),
 the C++ methods are `layer0-projection-reductions.cc`
 (SHA-256 `5670a5f4a1362eb1973dce25b822f4e06785af916682c1e82cc027d1f4b690af`),
@@ -511,7 +511,7 @@ fix. The gaps in the table are **CPU-recomputed** FP64 checkpoint-weight dots
 from each captured device-normalized carrier, not raw device logits. Their
 rounded FP32 top-8 IDs match the captured device IDs on all 1024 rows in
 each arm. Script:
-`tests/st/real_weights/qwen35_122b_suffix_splice_31_34.py` (SHA-256
+`python/tapid/bench/qwen35/qwen35_122b_suffix_splice_31_34.py` (SHA-256
 `d287f05479551a0b793137b8c1ce03ad4b95484539898cc1de529f41e8cf3de9`);
 CPU preflight: `suffix-splice-31-34-cpu-preflight.log` (SHA-256
 `623c9c2facc3fbb068b0136b74a5ade2efef37e2d5cc8252816499078a5971ca`);
@@ -543,7 +543,7 @@ replay. It does not exclude a contribution from layers0–2 in the actual run,
 or identify an individual layer/operation within 3–30. Gaps again are
 CPU-recomputed from device-captured normalized carriers, not raw device
 logits; rounded FP32 recomputed top-8 IDs match device IDs on all 1024 rows
-in both arms. Script: `tests/st/real_weights/qwen35_122b_suffix_splice_3_34.py`
+in both arms. Script: `python/tapid/bench/qwen35/qwen35_122b_suffix_splice_3_34.py`
 (SHA-256 `d055420abcae233bbdce0e9a1ff65f31b4141de8af4d6dd1833144ea1f2e27a0`);
 CPU preflight: `suffix-splice-3-34-cpu-preflight.log` (SHA-256
 `a67ecb7b9f166511633c7a050cc42e435286532f91b0dff1b9bcccc13943c901`);
@@ -798,7 +798,7 @@ saved HF stage-1 q/k/v/z/b/a projection **bitwise**. The one-GPU job was queued
 through `gpu run` and exited 0; its report is
 `gdn-projection-input-sensitivity-34.json` (SHA-256
 `4c716632e255bf6970294ae895f74cb5d4dbd92d90b519bc999b52721229bef6`).
-The script is `tests/st/real_weights/qwen35_122b_gdn_projection_input_sensitivity.py`
+The script is `python/tapid/bench/qwen35/qwen35_122b_gdn_projection_input_sensitivity.py`
 (SHA-256 `f0b8c8db2aca38cb0e5f7e1bbce04b0e1cfaa71650f3816fc41cc31455577d92`);
 source capture hashes are embedded in the report and match the stage-0/1 raw
 files above.
@@ -843,7 +843,7 @@ outputs with captured TAPID values at row 147, row 890, or both. Its baseline
 matched the saved HF b/a, mixer output, router logits and IDs **bitwise**;
 a repeat matched bitwise, and every intervention preserved the unpatched
 prefix. The job exited 0. The script is
-`tests/st/real_weights/qwen35_122b_ba_downstream_intervention.py` (SHA-256
+`python/tapid/bench/qwen35/qwen35_122b_ba_downstream_intervention.py` (SHA-256
 `235de8bc1cd2337bdb6573c3b01c2d3db8d250dcdfa4d59706a6daee0376a403`),
 and the report is `gdn-ba-downstream-intervention-34.json` (SHA-256
 `85f132bce6e378c43c1409f45f55a58955d2a036ce3da8ceaa66e46c7a8da1d9`).
@@ -871,7 +871,7 @@ projection hooks, mixer output, router logits/IDs, repeated baseline, and
 unpatched causal prefixes. All controls passed and the job exited 0. It ran
 five scenarios: b/a on both rows, q/k/v/z on both, all six on both, and all
 six separately on row 147 or 890. The script is
-`tests/st/real_weights/qwen35_122b_all_stage1_downstream_intervention.py`
+`python/tapid/bench/qwen35/qwen35_122b_all_stage1_downstream_intervention.py`
 (SHA-256 `efb76f98095a3a97783e320aabd164db4a972fdcf85f5edd698c9f99a3de4155`);
 the report is `gdn-all-stage1-downstream-intervention-34.json` (SHA-256
 `d35b898e86e7899f2b7d95237001c38df1f987922762b1673e0830d5de6d0e5c`).
@@ -951,7 +951,7 @@ update; existing completed evidence was inspected and archived.
 
 Artifacts:
 
-- Script: `tests/st/real_weights/qwen35_122b_suffix_splice_23_27_34.py`.
+- Script: `python/tapid/bench/qwen35/qwen35_122b_suffix_splice_23_27_34.py`.
 - Report: `suffix-splice-23-27-34.json`.
 - GPU log: `suffix-splice-23-27-34.log`; exit 0.
 - CPU preflight: `suffix-splice-23-27-34-cpu-preflight.log`.
