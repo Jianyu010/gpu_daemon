@@ -85,4 +85,3 @@ def test_safe_publication_cost_cannot_be_omitted_from_the_copy_decision():
     policy = HotReplicaPolicy()
     fast_dma_slow_bind = Helper(1, BYTES, 0, BYTES, copy_fixed_ms=10)
     assert policy.choose([demand()], [fast_dma_slow_bind], [20, 0], 0) is None
-
