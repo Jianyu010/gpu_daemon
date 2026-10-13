@@ -344,7 +344,20 @@ __device__ bool CoreEpEmitBody(tapid::TileCtx& ctx)
         if (((uint64_t)row + 1u) * R * ctx.N >
             (uint64_t)N_ROWS_BUFFER * ctx.in_stride) return false;
         float acc = 0.0f;
-        for (uint32_t s = 0u; s < R; ++s) {
+        uint32_t prefix=0u;
+#if defined(TAPID_EP_SUM_PREFIX) && TAPID_EP_SUM_PREFIX > 0
+        // Generic optional strided-prefix reduction, then a serial tail.
+        // The model build selects the prefix length; the core has no expert
+        // IDs or model-specific slot meanings. Zero retains legacy serial sum.
+        if(R>=(uint32_t)TAPID_EP_SUM_PREFIX) {
+            prefix=(uint32_t)TAPID_EP_SUM_PREFIX;
+            float partial[4]={};
+            for(uint32_t s=0u;s<prefix;s++)
+                partial[s%4u]=__fadd_rn(partial[s%4u],input[((uint64_t)row*R+s)*ctx.N+col]);
+            acc=__fadd_rn(__fadd_rn(__fadd_rn(partial[0],partial[1]),partial[2]),partial[3]);
+        }
+#endif
+        for (uint32_t s = prefix; s < R; ++s) {
             acc += input[((uint64_t)row * R + s) * ctx.N + col];
         }
         output[(uint64_t)dest * ctx.out_stride + col] = acc;
