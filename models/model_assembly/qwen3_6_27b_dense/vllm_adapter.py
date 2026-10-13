@@ -34,6 +34,7 @@ from pathlib import Path
 
 import torch
 
+from tapid.bench.abi import KV_KIND_PAGED_APPEND, KV_KIND_FIXED_STATE
 from tapid.bench.session import DenseWeight
 
 from .prefill import (
@@ -52,12 +53,14 @@ from .prefill import (
     qwen_rms_scale,
 )
 from .qwen27b import (
+    QWEN27B_TEXT_DEFAULTS,
     QWEN27B_ROLE_ATTN_K,
     QWEN27B_ROLE_ATTN_K_NORM,
     QWEN27B_ROLE_ATTN_O,
     QWEN27B_ROLE_ATTN_Q,
     QWEN27B_ROLE_ATTN_Q_NORM,
     QWEN27B_ROLE_ATTN_V,
+    QWEN27B_ROLE_EMBED_TABLE,
     QWEN27B_ROLE_GDN_A_LOG,
     QWEN27B_ROLE_GDN_CONV,
     QWEN27B_ROLE_GDN_DT_BIAS,
@@ -66,6 +69,7 @@ from .qwen27b import (
     QWEN27B_ROLE_GDN_INPUT_QKVZ,
     QWEN27B_ROLE_GDN_NORM_SCALE,
     QWEN27B_ROLE_GDN_OUT,
+    QWEN27B_ROLE_LM_HEAD,
     QWEN27B_ROLE_MLP_DOWN,
     QWEN27B_ROLE_MLP_GATE,
     QWEN27B_ROLE_MLP_NORM_SCALE,
@@ -77,12 +81,17 @@ __all__ = [
     "DECODER_WEIGHT_COUNT",
     "FINAL_NORM_NAME",
     "HIDDEN",
+    "KV_EMBED_LAYER",
+    "KV_FA_STRIDE_ELEMS",
+    "KV_GDN_REGION_ELEMS",
     "MAX_PREFILL_TOKENS",
     "MODEL_ID",
     "NUM_LAYERS",
     "REVISION",
     "arena_nbytes",
+    "configure_decode",
     "decoder_program_payload",
+    "load_decode_tail_weights",
     "load_decoder_weights",
     "load_skeleton_tensors",
 ]
@@ -96,9 +105,10 @@ DECODER_WEIGHT_COUNT = sum(
     for layer in range(NUM_LAYERS)
 )
 
-# Mirror of include/core/shared/capacity.cuh kMaxTokens / config.cuh
-# N_ROWS_BUFFER: the largest row count a submit may carry. The engine must
-# configure its scheduler (max_num_batched_tokens) at or below this.
+# Runner-side cap on the row count a single submit may carry; must stay at or
+# below the core envelope (capacity.cuh kMaxTokens). Equals the A100
+# PROFILE=a100 build (2560); core-default builds (10240) allow more, and the
+# runner simply stays conservative until the value is exported over the ABI.
 MAX_PREFILL_TOKENS = 2560
 
 # Checkpoint-side candidate names for the skeleton tensors. The official
@@ -323,9 +333,144 @@ def load_skeleton_tensors(checkpoint: str | Path) -> dict[str, torch.Tensor]:
     return {name: raw[name].contiguous() for name in found.values()}
 
 
-def decoder_program_payload(abi):
-    """Compile the 64-layer prefill program (no final-norm node) into a payload."""
-    return production_pipeline(abi, include_final_norm=False).payload()
+def decoder_program_payload(abi, *, output_head: bool = False,
+                            embed_entry: bool = False):
+    """Compile the 64-layer prefill program into a payload.
+
+    output_head=False (measurement path): program ends on the last MLP — the
+    terminal output is [T, hidden] pre-final-norm states, and the engine owns
+    the final norm + lm_head.
+    output_head=True (decode path, issue #190): program ends on the 3-stage
+    head SOP (final RMSNorm -> sub-blocked lm_head -> argmax) — the terminal
+    output is [T, 2] (token id at col 1), which is exactly the contract the
+    decode back edge reads. The decode tail weights must be bound
+    (load_decode_tail_weights) for the head stages to resolve their weights.
+    embed_entry=True (review 1.3): prepend the model's Embed SOP as the entry
+    node — the program takes [T, 1] F32 token ids and gathers the vocabulary
+    rows itself (the host no longer uploads gathered hidden states).
+    """
+    return production_pipeline(
+        abi, include_final_norm=output_head, output_head=output_head,
+        embed_entry=embed_entry,
+    ).payload()
+
+
+# ---------------------------------------------------------------------------
+# Issue #190 decode: kv_cache_mgr geometry + decode tail weights.
+# ---------------------------------------------------------------------------
+
+# Mirrors model_spec.cuh kFaKvStrideElems / kGdn* — derived here from the text
+# config so python and CUDA disagree loudly (the configure call validates the
+# region sizing on the device side too).
+KV_FA_STRIDE_ELEMS = (
+    2 * QWEN27B_TEXT_DEFAULTS["num_key_value_heads"]
+    * QWEN27B_TEXT_DEFAULTS["head_dim"]
+)
+_KV_GDN_SSM_ELEMS = (
+    QWEN27B_TEXT_DEFAULTS["linear_num_value_heads"]
+    * QWEN27B_TEXT_DEFAULTS["linear_value_head_dim"]
+    * QWEN27B_TEXT_DEFAULTS["linear_key_head_dim"]
+)
+_KV_GDN_QKV_DIM = (
+    2 * QWEN27B_TEXT_DEFAULTS["linear_num_key_heads"]
+    * QWEN27B_TEXT_DEFAULTS["linear_key_head_dim"]
+    + QWEN27B_TEXT_DEFAULTS["linear_num_value_heads"]
+    * QWEN27B_TEXT_DEFAULTS["linear_value_head_dim"]
+)
+KV_GDN_REGION_ELEMS = _KV_GDN_SSM_ELEMS + (
+    (QWEN27B_TEXT_DEFAULTS["linear_conv_kernel_dim"] - 1) * _KV_GDN_QKV_DIM
+)
+assert KV_FA_STRIDE_ELEMS == 2048 and KV_GDN_REGION_ELEMS == 817152, (
+    "kv region geometry drifted from model_spec.cuh / design doc v2"
+)
+
+# The EmbedTable binding lives at this DenseWeight layer key: Node("embed", 0)
+# (the entry SOP, review 1.3) resolves the vocabulary there, and stamping the
+# gathered rows layer 0 keeps the downstream mixer-0 state binding unchanged.
+KV_EMBED_LAYER = 0
+
+
+def load_decode_tail_weights(checkpoint: str | Path) -> list[DenseWeight]:
+    """The three weights the decode path needs bound INSIDE TAPID.
+
+    output_head=True programs execute the final norm + lm_head + argmax on
+    device, so their weights must live in the arena (the engine no longer
+    applies them torch-side); and the device-side decode feed gathers the fed
+    token's
+    embedding row itself, which needs the embedding table under the
+    EmbedTable role. Layouts mirror the existing conversions: the final norm
+    rides layer 63's GdnNormScale slot (same alias as the head SOP binds),
+    lm_head is K-major [hidden, vocab], the embed table stays in its native
+    [vocab, hidden] row-major layout (the entry Embed SOP indexes rows
+    directly).
+    """
+    checkpoint = Path(checkpoint)
+    weight_map = _checkpoint_index(checkpoint)
+    found: dict[str, str] = {}
+    for candidates, key in (
+        (_EMBED_CANDIDATES, "embed"),
+        (_NORM_CANDIDATES, "norm"),
+        (_LM_HEAD_CANDIDATES, "lm_head"),
+    ):
+        for candidate in candidates:
+            if candidate in weight_map:
+                found[key] = candidate
+                break
+    missing = {"embed", "norm", "lm_head"} - set(found)
+    if missing:
+        raise ValueError(
+            "decode tail needs the untied skeleton tensors; missing "
+            f"{sorted(missing)} (looked for embed in {_EMBED_CANDIDATES}, "
+            f"norm in {_NORM_CANDIDATES}, lm_head in {_LM_HEAD_CANDIDATES})"
+        )
+    raw = _load_raw(checkpoint, _shards_for(weight_map, list(found.values())))
+    return [
+        DenseWeight(
+            NUM_LAYERS - 1,
+            QWEN27B_ROLE_GDN_NORM_SCALE,
+            qwen_rms_scale(raw[found["norm"]]),
+        ),
+        DenseWeight(
+            NUM_LAYERS - 1,
+            QWEN27B_ROLE_LM_HEAD,
+            linear_kmajor(raw[found["lm_head"]]),
+        ),
+        DenseWeight(
+            KV_EMBED_LAYER,
+            QWEN27B_ROLE_EMBED_TABLE,
+            raw[found["embed"]].contiguous(),
+        ),
+    ]
+
+
+def configure_decode(session, *, max_slots: int, max_len: int, eos_id: int,
+                     timeout_ms: int = 10000,
+                     filler: bool = False) -> None:
+    """Arm the kv_cache_mgr + device-side decode loop for this model.
+
+    Builds the per-layer kind vector from the model's 3+1 layer pattern and
+    pushes the region geometry (FA stride 2048 elems, GDN region 817152
+    elems). Call AFTER bind_weights_from_host (the entry Embed SOP resolves
+    the vocabulary from the bound table at run time) and BEFORE arming any
+    slot.
+
+    filler=True (vLLM runner): the built-in page allocator stands down — page
+    tables come entirely from session.kv_set_pages with the engine's block
+    ids, and kv_alloc skips its internal pop/zero/tracking work.
+    """
+    kinds = [
+        KV_KIND_PAGED_APPEND if is_full_attention_layer(layer) else KV_KIND_FIXED_STATE
+        for layer in range(NUM_LAYERS)
+    ]
+    session.kv_configure(
+        max_slots, max_len, kinds,
+        paged_stride_elems=KV_FA_STRIDE_ELEMS,
+        fixed_state_elems=KV_GDN_REGION_ELEMS,
+        eos_id=eos_id,
+        timeout_ms=timeout_ms,
+    )
+    if filler:
+        session.kv_set_filler(True)
 
 
 def arena_nbytes(weights: list[DenseWeight]) -> int:

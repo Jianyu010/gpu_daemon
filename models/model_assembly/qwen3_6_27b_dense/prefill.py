@@ -231,11 +231,14 @@ def layout_gdn_projections(qkv, z, b, a, conv) -> dict[str, object]:
 
 
 def production_pipeline(abi, *, include_final_norm: bool = True,
-                        output_head: bool = False):
+                        output_head: bool = False, embed_entry: bool = False):
     """Build the folded production-width 64-layer text-prefill program.
 
     output_head=True ends the program on the 3-stage head SOP (final norm,
     chunked lm_head, argmax) instead of the bare final-norm node.
+    embed_entry=True (issue #190 review 1.3) prepends the Embed SOP: the
+    program consumes [T, 1] F32 token ids and gathers the vocabulary rows
+    itself — the host no longer uploads a [T, hidden] F32 prefill.
     """
 
     from tapid.bench.pipeline import Node, Pipeline, Repeat
@@ -250,7 +253,10 @@ def production_pipeline(abi, *, include_final_norm: bool = True,
         Node("qwen27b_fa", 0, delta=3, marks=TP_PARTIAL_MARK),
         Node("qwen27b_mlp", 0, delta=3, marks=TP_PARTIAL_MARK),
     )
-    nodes = [Repeat(group, count=15, stride=4, base=0)]
+    nodes = []
+    if embed_entry:
+        nodes.append(Node("qwen27b_embed", 0))
+    nodes.append(Repeat(group, count=15, stride=4, base=0))
     for layer in range(60, 64):
         mixer = "qwen27b_fa" if is_full_attention_layer(layer) else "qwen27b_gdn"
         nodes.extend((Node(mixer, layer, marks=TP_PARTIAL_MARK),

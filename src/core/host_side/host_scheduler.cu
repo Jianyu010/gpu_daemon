@@ -311,6 +311,10 @@ void HostScheduler::WireUpCrossDevicePointers()
         cfg.local_expert_matrices = agents_[i]->GetExpertMatricesBase();
         cfg.weight_pool           = agents_[i]->GetDeviceWeightPool();
         cfg.dense_weights         = agents_[i]->GetDeviceDenseWeights();
+        // kv_cache_mgr + decode-loop ctl (issue #190): stable daemon-lifetime
+        // pointers; contents published later by DeviceAgent::KvConfigure.
+        cfg.kv_cache              = agents_[i]->GetDeviceKvCache();
+        cfg.decode_ctl            = agents_[i]->GetDeviceDecodeCtl();
         cfg.sb                    = agents_[i]->GetDeviceSBArray();
         cfg.sb_size               = N_SCORE_BOARD;
         cfg.pipeline              = agents_[i]->GetDevicePipeline();
@@ -469,6 +473,128 @@ bool HostScheduler::IsWeightBound(int logical_id) const
            agents_[logical_id] &&
            (agents_[logical_id]->IsDenseWeightBound() ||
             agents_[logical_id]->IsExpertPoolBound());
+}
+
+// ---------------------------------------------------------------------------
+// kv_cache_mgr control doors (issue #190 decode design §3.1). Fan-out to every
+// active device — each device owns its own descriptor table, decode-ctl table
+// and KV pool, and that device's persistent kernel reads only its local copy.
+// ---------------------------------------------------------------------------
+
+bool HostScheduler::KvConfigure(uint32_t max_slots, uint32_t max_len,
+                                const uint32_t* layer_kinds, uint32_t n_layers,
+                                uint32_t paged_stride_elems,
+                                uint64_t fixed_state_elems, DType paged_dtype,
+                                DType fixed_dtype,
+                                const tapid::DecodeLoopCtl& decode_cfg,
+                                std::chrono::milliseconds timeout,
+                                std::string* error)
+{
+    std::lock_guard<std::mutex> serial(weight_bind_mutex_);
+    if (active_device_count_ == 0u) {
+        if (error != nullptr) *error = "no active devices";
+        return false;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    BlockInputAdmission();
+    if (!WaitAcceptedInputDrained(deadline)) {
+        UnblockInputAdmission();
+        if (error != nullptr) *error = "input did not drain before kv configure";
+        return false;
+    }
+    bool ok = true;
+    std::string first_error;
+    for (uint32_t i = 0; i < active_device_count_; i++) {
+        std::string local_error;
+        if (!agents_[i]->KvConfigure(max_slots, max_len, layer_kinds, n_layers,
+                                     paged_stride_elems, fixed_state_elems,
+                                     paged_dtype, fixed_dtype, decode_cfg,
+                                     local_error)) {
+            if (ok) { ok = false; first_error = "[gpu" + std::to_string(i) + "] " + local_error; }
+        }
+    }
+    UnblockInputAdmission();
+    if (!ok && error != nullptr) *error = first_error;
+    return ok;
+}
+
+bool HostScheduler::KvAllocSequence(uint32_t slot, uint32_t prompt_len,
+                                    uint32_t max_new_tokens, std::string* error)
+{
+    // No admission quiesce: the target slot's regions are idle (in_use=0), so
+    // the row publish races nothing. The 64-bit sequence id is issued ONCE
+    // here and handed to every device (review 1.4: a TP group must bind the
+    // same identity everywhere).
+    const uint64_t seq = kv_next_seq_id_++;
+    // PR#201 review finding 6: the slot key is about to be reused — retire
+    // any results the dead generation left queued under it. A canceled
+    // sequence's uncollected decode entries would otherwise be handed to the
+    // NEXT sequence that fetches the same key (the store outlives
+    // generations; only the identity table moves on). Done once here, not
+    // per agent: the store is shared across the TP group.
+    result_store_.RetireGeneration(slot, seq);
+    bool ok = true;
+    std::string first_error;
+    for (uint32_t i = 0; i < active_device_count_; i++) {
+        std::string local_error;
+        if (!agents_[i]->KvAllocSequence(slot, prompt_len, max_new_tokens,
+                                         seq, local_error)) {
+            if (ok) { ok = false; first_error = "[gpu" + std::to_string(i) + "] " + local_error; }
+        }
+    }
+    if (!ok && error != nullptr) *error = first_error;
+    return ok;
+}
+
+bool HostScheduler::KvReleaseSequence(uint32_t slot, std::string* error)
+{
+    // Idempotent: releasing an inactive slot is a no-op on every device.
+    bool ok = true;
+    std::string first_error;
+    for (uint32_t i = 0; i < active_device_count_; i++) {
+        std::string local_error;
+        if (!agents_[i]->KvReleaseSequence(slot, local_error)) {
+            if (ok) { ok = false; first_error = "[gpu" + std::to_string(i) + "] " + local_error; }
+        }
+    }
+    if (!ok && error != nullptr) *error = first_error;
+    return ok;
+}
+
+bool HostScheduler::KvSetPages(uint32_t slot, const uint32_t* page_ids,
+                               uint32_t n_pages, std::string* error)
+{
+    bool ok = true;
+    std::string first_error;
+    for (uint32_t i = 0; i < active_device_count_; i++) {
+        std::string local_error;
+        if (!agents_[i]->KvSetPages(slot, page_ids, n_pages, local_error)) {
+            if (ok) { ok = false; first_error = "[gpu" + std::to_string(i) + "] " + local_error; }
+        }
+    }
+    if (!ok && error != nullptr) *error = first_error;
+    return ok;
+}
+
+void HostScheduler::KvSetFiller(bool filler)
+{
+    for (uint32_t i = 0; i < active_device_count_; i++)
+        agents_[i]->KvSetFiller(filler);
+}
+
+bool HostScheduler::KvDumpAudit(std::string& out)
+{
+    bool ok = true;
+    for (uint32_t i = 0; i < active_device_count_; i++) {
+        std::string local;
+        if (agents_[i]->KvDumpAudit(local)) {
+            out += local;
+        } else {
+            ok = false;
+            out += "[gpu" + std::to_string(i) + "] audit failed: " + local + "\n";
+        }
+    }
+    return ok;
 }
 
 void HostScheduler::StartActionMonitors()

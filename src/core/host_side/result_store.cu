@@ -48,17 +48,35 @@ ResultStore::Policy ResultStore::PolicyFor(uint64_t request_id) const
 
 bool ResultStore::TakeLocked(uint64_t request_id, const Policy& policy, Entry& out)
 {
-    std::vector<Entry> entries = std::move(store_.at(request_id));
-    store_.erase(request_id);
-    request_policy_.erase(request_id);   // one-shot: the request and its policy go together
-    size_t pick = 0u;
-    for (size_t i = 0u; i < entries.size(); i++) {
-        if (entries[i].device == policy.owner) { pick = i; break; }
+    // Queue semantics (issue #190 decode): one collectable unit is the OLDEST
+    // `copies`-sized replica group at the front of the request's FIFO; the
+    // queue keeps earlier steps ahead of later ones and lets a decode sequence
+    // consume step results one drain at a time.
+    auto it = store_.find(request_id);
+    // Not "at": the decode-drain loop calls this repeatedly under the same
+    // lock and stops on the first false — an exhausted request erases its
+    // queue, so absence here is the loop's normal exit, not an error.
+    if (it == store_.end()) return false;
+    std::deque<Entry>& q = it->second;
+    if (q.size() < policy.copies) return false;
+    std::vector<Entry> group;
+    group.reserve(policy.copies);
+    for (uint32_t i = 0u; i < policy.copies; i++) {
+        group.push_back(std::move(q.front()));
+        q.pop_front();
     }
-    if (policy.verify && entries.size() > 1u) {
-        const Entry& ref = entries[pick];
-        for (size_t i = 0u; i < entries.size(); i++) {
-            const Entry& e = entries[i];
+    if (q.empty()) {
+        store_.erase(request_id);
+        request_policy_.erase(request_id);   // the request and its policy go together
+    }
+    size_t pick = 0u;
+    for (size_t i = 0u; i < group.size(); i++) {
+        if (group[i].device == policy.owner) { pick = i; break; }
+    }
+    if (policy.verify && group.size() > 1u) {
+        const Entry& ref = group[pick];
+        for (size_t i = 0u; i < group.size(); i++) {
+            const Entry& e = group[i];
             const bool same = e.rows == ref.rows && e.cols == ref.cols &&
                               e.payload.size() == ref.payload.size() &&
                               std::memcmp(e.payload.data(), ref.payload.data(),
@@ -81,8 +99,52 @@ bool ResultStore::TakeLocked(uint64_t request_id, const Policy& policy, Entry& o
             }
         }
     }
-    out = std::move(entries[pick]);
+    out = std::move(group[pick]);
     return true;
+}
+
+// PR#201 review finding 6: the store outlives generations — only the
+// identity table moves on when a slot is re-armed. Drop every queued entry
+// of `key` whose sidecar names a sequence other than `current_seq` so the
+// new generation's first drain cannot hand back the dead one's tokens. The
+// dead request and its captured policy go together when the queue empties
+// (same rule TakeLocked applies on a natural drain). Waiting fetchers of the
+// retired entries need no wake-up: retire only removes collectable work, so
+// their predicates stay false and they keep waiting out their own timeout.
+void ResultStore::RetireGeneration(uint64_t key, uint64_t current_seq)
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    auto it = store_.find(key);
+    if (it == store_.end()) return;
+    std::deque<Entry>& q = it->second;
+    std::deque<Entry> kept;
+    size_t retired = 0u;
+    while (!q.empty()) {
+        Entry e = std::move(q.front());
+        q.pop_front();
+        // Only a sidecar identifies a generation; unstamped entries carry
+        // nothing to retire on.
+        if (!e.token_ids.empty() && e.token_ids[0].seq_id != 0u &&
+            e.token_ids[0].seq_id != current_seq) {
+            retired++;
+            continue;
+        }
+        kept.push_back(std::move(e));
+    }
+    if (retired != 0u) {
+        std::fprintf(stderr,
+                     "[Host] ResultStore: retired %zu queued result group(s) "
+                     "of a dead generation under key %llu (slot re-armed as "
+                     "seq %llu)\n",
+                     retired, (unsigned long long)key,
+                     (unsigned long long)current_seq);
+    }
+    if (kept.empty()) {
+        store_.erase(it);
+        request_policy_.erase(key);
+    } else {
+        it->second.swap(kept);
+    }
 }
 
 TensorResult ResultStore::Fetch(uint64_t request_id,
@@ -114,11 +176,21 @@ bool ResultStore::FetchWithTokenIds(uint64_t request_id,
         return it != store_.end() && it->second.size() >= policy.copies;
     });
     if (!ok) return false;
+    // Decode drain (issue #190): pick up every COMPLETE replica group queued
+    // so far, owner payloads concatenated in arrival order (rows = sum of
+    // per-step rows). Cols must agree across entries - one request_id serves
+    // one sequence, whose head width never changes. A trailing partial group
+    // (some replicas still in flight) stays queued for the next drain.
+    rows = 0u;
+    cols = 0u;
+    payload.clear();
+    token_ids.clear();
     Entry e;
-    if (!TakeLocked(request_id, policy, e)) return false;
-    payload   = std::move(e.payload);
-    token_ids = std::move(e.token_ids);
-    rows      = e.rows;
-    cols      = e.cols;
+    while (TakeLocked(request_id, policy, e)) {
+        if (cols == 0u) cols = e.cols;
+        payload.insert(payload.end(), e.payload.begin(), e.payload.end());
+        token_ids.insert(token_ids.end(), e.token_ids.begin(), e.token_ids.end());
+        rows += e.rows;
+    }
     return true;
 }

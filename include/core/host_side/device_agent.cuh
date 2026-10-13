@@ -15,6 +15,7 @@
 
 #include "core/shared/buffer_types.cuh"
 #include "core/shared/device_config.cuh"
+#include "core/kv_cache/kv_cache_types.cuh"
 #include "result_store.cuh"
 #include "core/device_side/daemon/scheduler_daemons.cuh"
 #include "core/device_side/worker/workers.cuh"
@@ -53,8 +54,7 @@ struct NodeRuntime;
 //   block 3               – CoordProviderDaemon
 //   block 4               – CoordGrantTracker
 //   block 5               – HostCommandDecoder
-//   block 7               – JobPromoter          (issue #122 RFC §4)
-//   blocks 6 .. 6+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=6, local to device_agent.cu)
+//   blocks 6 .. 6+N_WORKERS_PER_DEVICE-1 – Workers  (N_DAEMON_BLOCKS=6, local to device_agent.cu; review 1.5 retired the issue #190 DecodeLoopDaemon block)
 // All state is accessed via __constant__ d_config; kernel is zero-arg.
 __global__ void __launch_bounds__(N_THREADS_PER_WORKER, 1) omni_entry();
 
@@ -182,6 +182,63 @@ public:
     bool BindDenseWeightsFromHost(const tapid::HostWeightPoolDesc& desc,
                                   std::string& error);
     bool IsDenseWeightBound() const { return dense_weight_bound_; }
+
+    // ---- kv_cache_mgr + decode-loop control (issue #190 decode design §3.1/§3.2) ----
+    // Configure carves the state pools, builds the [slot][layer] descriptor
+    // table, publishes it, and installs the decode daemon's generation config.
+    // Alloc/Release manage slot sequences; Audit dumps the live device table.
+    // The pyshim reaches these through HostScheduler fan-out. State pools are
+    // TAPID-owned HBM (KV storage is new, unlike the borrowed weight arena).
+    bool KvConfigure(uint32_t max_slots, uint32_t max_len,
+                     const uint32_t* layer_kinds, uint32_t n_layers,
+                     uint32_t paged_stride_elems, uint64_t fixed_state_elems,
+                     DType paged_dtype, DType fixed_dtype,
+                     const tapid::DecodeLoopCtl& decode_cfg, std::string& error);
+    bool KvAllocSequence(uint32_t slot, uint32_t prompt_len,
+                         uint32_t max_new_tokens, uint64_t seq,
+                         std::string& error);
+    bool KvReleaseSequence(uint32_t slot, std::string& error);
+    // Shared tail of the release quiesce handshake: poll slot_quiesced_gen
+    // against `baseline`; on ack clear the pending gate and return the slot's
+    // held pages, on timeout mark the gate (flag + baseline) and fail. Used by
+    // KvReleaseSequence's first attempt AND by the retry/alloc recheck paths,
+    // so a timed-out release can always be finished but never reported done
+    // without the device's ack.
+    bool KvQuiesceFinish(uint32_t slot, uint32_t baseline, std::string& error);
+    // External page-table filler (vLLM mode): replace the slot's page row
+    // with caller-supplied page ids. Zeroes only pages new to the slot; hands
+    // back any pages the internal allocator gave this slot (the filler takes
+    // over ownership). Publishes page row before region row.
+    bool KvSetPages(uint32_t slot, const uint32_t* page_ids, uint32_t n_pages,
+                    std::string& error);
+    bool KvDumpAudit(std::string& out);
+    // Filler mode (external page table, e.g. the vLLM runner): the built-in
+    // allocator stands down. kv_alloc skips the free-list pop, the internal
+    // page tracking and the page memset — kv_set_pages owns the page row
+    // end to end (with zero-on-first-sight, which also covers a fresh
+    // generation since the region cap starts at 0). The free list exists for
+    // standalone callers (decode_smoke) only; a filler-mode run should never
+    // mutate it, so alloc keeps a non-fatal invariant tripwire on it.
+    void KvSetFiller(bool filler);
+    void KvFillerTripwire();
+    // Review 1.4: the seq_id a request_id stamps into TokenId. A request_id
+    // that names an armed slot maps to that slot's 64-bit sequence identity;
+    // anything else passes through unchanged (non-decode submissions keep
+    // their client key as identity).
+    uint64_t ResolveSeqId(uint64_t request_id) const;
+    // Review 1.6-b: the reverse mapping — which ARMED slot owns this 64-bit
+    // sequence identity? Linear scan (MAX_DECODE_SLOTS is small); -1 when the
+    // identity has no live binding (released mid-flight, or not a decode
+    // sequence at all).
+    int SlotForSeqId(uint64_t seq_id) const;
+    // PR#201 review finding 6: whether a direct-path result (stored under the
+    // caller's request_id — a REUSABLE decode slot key) still binds to that
+    // key: its sidecar names the slot's current arming, or it is the
+    // pass-through stamping of an unarmed slot. A dead generation's late
+    // output binds to nothing and must not enter the queue.
+    bool ResultBindsToKey(uint64_t key, uint64_t row_seq) const;
+    tapid::KvCacheState*  GetDeviceKvCache()   const { return d_kv_cache_; }
+    tapid::DecodeLoopCtl* GetDeviceDecodeCtl() const { return d_decode_ctl_; }
     // Dedicated non-blocking stream used by DenseWeight upload (CODEX-P1-001/P1-002).
     // Persistent-kernel safe: allocation/copy/event on this stream do not perform a
     // device-wide implicit synchronization against the daemon's resident kernels.
@@ -417,6 +474,57 @@ private:
     // feeds term_out (MoveOut) — one writer per row, no inter-thread hazard.
     cuda::atomic<uint32_t, cuda::thread_scope_device>* d_term_in_hint_{nullptr};
     cuda::atomic<uint32_t, cuda::thread_scope_device>* d_term_out_hint_{nullptr};
+
+    // kv_cache_mgr + decode-loop control (issue #190). Stable daemon-lifetime
+    // pointers wired into the uploaded DeviceConfig; contents are published by
+    // DMA from the pinned staging mirrors (same pattern as d_dense_weights_).
+    // The state pool is TAPID-owned HBM carved at KvConfigure.
+    tapid::KvCacheState*  d_kv_cache_{nullptr};
+    tapid::KvCacheState*  h_kv_cache_staging_{nullptr};   // pinned, host mirror
+    void*                 d_kv_pool_{nullptr};
+    uint64_t              d_kv_pool_bytes_{0};
+    // Page free list (paged KV). Built once at KvConfigure — identity
+    // order, or a fixed-seed Fisher-Yates permutation when
+    // TAPID_KV_SCRAMBLE=1 (deterministic scatter so the device's paged gather
+    // is exercised end-to-end). Alloc pops, Release pushes back.
+    std::vector<uint32_t> kv_free_pages_;
+    uint64_t              kv_page_bytes_{0};   // one wide page, bytes
+    uint32_t              kv_total_pages_{0};  // free-list size at Configure
+    // Pages the INTERNAL allocator handed each slot. Review 1.4 lifecycle:
+    // release does NOT return them to the free list — they stay HELD by the
+    // slot until its next alloc reuses/extends them, so an async ghost step
+    // from the released generation can never write into a page another
+    // sequence owns. (The daemon-confirmed quiesce handshake will own the
+    // eventual return; until then the free list never grows back and the
+    // audit shows held pages per slot.) Empty once an external filler
+    // (KvSetPages) takes the slot over — the filler's ids are the caller's
+    // accounting, never re-mixed into the list.
+    std::vector<uint32_t> kv_slot_internal_pages_[tapid::MAX_DECODE_SLOTS];
+    // See KvSetFiller. Set once by the external filler's session right after
+    // KvConfigure, read on every alloc.
+    bool kv_filler_mode_{false};
+    // Sequence identity (review 1.4): the 64-bit id of each slot's live
+    // generation. Assigned by HostScheduler (ONE counter for all devices —
+    // a TP group must bind the same id everywhere) and mirrored into the
+    // device SlotIdentity table at alloc/release. Also the TokenId.seq_id
+    // stamp source for host-fed terminal rows (io_interface).
+    uint64_t kv_slot_seq_[tapid::MAX_DECODE_SLOTS] = {};
+    // Quiesce-pending gate for a timed-out release: kv_slot_quiesce_awaiting_
+    // [slot] is the pending marker; kv_slot_quiesce_baseline_[slot] holds the
+    // slot_quiesced_gen value the device ack is measured against. The flag is
+    // kept SEPARATE from the baseline because 0 is a valid baseline (the
+    // mailbox starts at zero) — encoding pending as a nonzero baseline made a
+    // first-release timeout indistinguishable from "no pending". A release
+    // whose handshake never completed must not hand its slot (or, in filler
+    // mode, its externally-owned pages) back into circulation — the dead
+    // generation's kernels may still hold their region/page pointers.
+    // KvAllocSequence re-checks the mailbox and refuses while it is stalled;
+    // a repeated kv_release finishes the handshake instead of reporting a
+    // false idempotent success.
+    bool     kv_slot_quiesce_awaiting_[tapid::MAX_DECODE_SLOTS] = {};
+    uint32_t kv_slot_quiesce_baseline_[tapid::MAX_DECODE_SLOTS] = {};
+    tapid::DecodeLoopCtl* d_decode_ctl_{nullptr};
+    tapid::DecodeLoopCtl* h_decode_ctl_staging_{nullptr}; // pinned, host mirror
     uint32_t*    h_term_hint_stage_{nullptr};   // [2][N_TERMINAL], pinned
     cudaStream_t terminal_mirror_stream_{nullptr};
 

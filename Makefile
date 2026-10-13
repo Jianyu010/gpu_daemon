@@ -24,7 +24,7 @@ endif
 
 WARN_FLAGS :=
 
-# Deployment capacity profile: the core defaults in
+# Deployment capacity profile (issue #190 review §1.7): the core defaults in
 # capacity.cuh / config.cuh are the dev envelope measured on gpu_node. A
 # co-resident deployment (A100 80GB running beside the vLLM weight arena, where
 # the persistent launch needs the free-HBM headroom) overrides them HERE, as -D

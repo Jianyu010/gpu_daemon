@@ -29,6 +29,7 @@
 
 #include "core/shared/config.cuh"
 #include "core/shared/buffer_types.cuh"
+#include "core/kv_cache/kv_cache_types.cuh"
 #include "core/host_side/host_scheduler.cuh"
 #include "tapid/registry.cuh"
 #include "tapid/weights.cuh"
@@ -211,6 +212,8 @@ int tapid_abi_sizes(uint32_t* out, size_t n)
         (uint32_t)MAX_WORK_SLABS_CAP,            // 21
         (uint32_t)MAX_RECV_RING_DEPTH_CAP,       // 22
         (uint32_t)sizeof(tapid::ps::ParallelPlan), // 23
+        (uint32_t)sizeof(TokenId),               // 24 (issue #190 decode drain)
+        (uint32_t)N_TERMINAL,                    // 25 == MAX_DECODE_SLOTS
     };
     const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
     if (out == nullptr) return count;          // query the count with a null buffer
@@ -612,6 +615,221 @@ int64_t tapid_fetch(TapidSession* s, uint64_t request_id, uint32_t timeout_ms,
         *out_cols = r.cols;
         ClearError();
         return (int64_t)r.payload.size();
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// Decode drain (issue #190): fetch ALL queued results for request_id in one
+// call — a decode sequence appends one [1, cols] result per step and this is
+// the door that picks up every token produced since the last drain. Payload
+// rows arrive concatenated (rows = sum of per-entry rows); out_tokens receives
+// the TokenId sidecars (16 B each, see buffer_types.cuh) in the same order.
+// Returns the number of payload elements the result HOLDS (may exceed cap; the
+// copy is truncated), or negative on error/timeout. token_cap is in ELEMENTS
+// (TokenId count); a 0/null token buffer skips the sidecar copy.
+int64_t tapid_fetch_with_token_ids(TapidSession* s, uint64_t request_id,
+                                   uint32_t timeout_ms,
+                                   float* out, size_t cap,
+                                   uint32_t* out_rows, uint32_t* out_cols,
+                                   TokenId* out_tokens, size_t token_cap)
+{
+    try {
+        if (s == nullptr || out == nullptr || out_rows == nullptr ||
+            out_cols == nullptr) {
+            SetError("tapid_fetch_with_token_ids: null session, output buffer, "
+                     "or shape pointer");
+            return TAPID_ERR_ARG;
+        }
+        std::vector<float> payload;
+        std::vector<TokenId> tokens;
+        uint32_t rows = 0u, cols = 0u;
+        const bool ok = s->sched.FetchResultWithTokenIds(
+            request_id, payload, tokens, rows, cols,
+            std::chrono::milliseconds(timeout_ms));
+        if (!ok) {
+            SetError("fetch_with_token_ids timed out with nothing queued. For a "
+                     "decode slot this usually means the daemon stopped (EOS or "
+                     "budget) and the final drain already happened");
+            return TAPID_ERR_TIMEOUT;
+        }
+        const size_t copy = (payload.size() < cap) ? payload.size() : cap;
+        std::memcpy(out, payload.data(), copy * sizeof(float));
+        if (out_tokens != nullptr && token_cap > 0u) {
+            const size_t tcopy =
+                (tokens.size() < token_cap) ? tokens.size() : token_cap;
+            std::memcpy(out_tokens, tokens.data(), tcopy * sizeof(TokenId));
+        }
+        *out_rows = rows;
+        *out_cols = cols;
+        ClearError();
+        return (int64_t)payload.size();
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// kv_cache_mgr (issue #190 decode design §3.1) — per-device manager control.
+// Configure fans out to every active device and republishes the descriptor +
+// decode-ctl tables under the same admission quiesce as a DenseWeight bind.
+// ---------------------------------------------------------------------------
+
+// Review 1.3: the embed_layer/embed_role/hidden params are gone — the daemon
+// feeds token ids only and the model's entry Embed SOP resolves the vocabulary
+// binding itself, so core no longer carries the embed key.
+int tapid_kv_configure(TapidSession* s, uint32_t max_slots, uint32_t max_len,
+                       const uint32_t* layer_kinds, uint32_t n_layers,
+                       uint32_t paged_stride_elems, uint64_t fixed_state_elems,
+                       uint32_t paged_dtype, uint32_t fixed_dtype,
+                       uint32_t eos_id, uint32_t timeout_ms)
+{
+    try {
+        if (s == nullptr || layer_kinds == nullptr || n_layers == 0u) {
+            SetError("tapid_kv_configure: null session/layer_kinds or n_layers == 0");
+            return TAPID_ERR_ARG;
+        }
+        if (!s->launched) {
+            SetError("tapid_kv_configure: call tapid_launch() first");
+            return TAPID_ERR_STATE;
+        }
+        if (paged_dtype != (uint32_t)DType::BF16 && paged_dtype != (uint32_t)DType::F32) {
+            SetError("tapid_kv_configure: paged_dtype must be BF16 or F32");
+            return TAPID_ERR_ARG;
+        }
+        if (fixed_dtype != (uint32_t)DType::BF16 && fixed_dtype != (uint32_t)DType::F32) {
+            SetError("tapid_kv_configure: fixed_dtype must be BF16 or F32");
+            return TAPID_ERR_ARG;
+        }
+        tapid::DecodeLoopCtl ctl{};
+        ctl.eos_id     = eos_id;
+        std::string error;
+        const bool ok = s->sched.KvConfigure(
+            max_slots, max_len, layer_kinds, n_layers, paged_stride_elems,
+            fixed_state_elems, (DType)paged_dtype, (DType)fixed_dtype, ctl,
+            std::chrono::milliseconds(timeout_ms), &error);
+        if (!ok) {
+            SetError(("tapid_kv_configure refused: " + error).c_str());
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+int tapid_kv_alloc(TapidSession* s, uint32_t slot, uint32_t prompt_len,
+                   uint32_t max_new_tokens)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_kv_alloc: null session"); return TAPID_ERR_ARG; }
+        if (!s->launched) {
+            SetError("tapid_kv_alloc: call tapid_launch() first");
+            return TAPID_ERR_STATE;
+        }
+        std::string error;
+        if (!s->sched.KvAllocSequence(slot, prompt_len, max_new_tokens, &error)) {
+            SetError(("tapid_kv_alloc refused: " + error).c_str());
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+int tapid_kv_release(TapidSession* s, uint32_t slot)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_kv_release: null session"); return TAPID_ERR_ARG; }
+        if (!s->launched) {
+            SetError("tapid_kv_release: call tapid_launch() first");
+            return TAPID_ERR_STATE;
+        }
+        std::string error;
+        if (!s->sched.KvReleaseSequence(slot, &error)) {
+            SetError(("tapid_kv_release refused: " + error).c_str());
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// External page-table filler (paged KV): replace a slot's page row with
+// caller-supplied page ids. This is the seam that lets vLLM's KVCacheManager
+// own the page-allocation decisions while the device contract stays TAPID's
+// own table — decode_smoke never calls this and keeps the built-in allocator.
+int tapid_kv_set_pages(TapidSession* s, uint32_t slot, const uint32_t* page_ids,
+                       uint32_t n_pages)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_kv_set_pages: null session"); return TAPID_ERR_ARG; }
+        if (!s->launched) {
+            SetError("tapid_kv_set_pages: call tapid_launch() first");
+            return TAPID_ERR_STATE;
+        }
+        std::string error;
+        if (!s->sched.KvSetPages(slot, page_ids, n_pages, &error)) {
+            SetError(("tapid_kv_set_pages refused: " + error).c_str());
+            return TAPID_ERR_REFUSED;
+        }
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// External filler mode (vLLM): the built-in page allocator stands down —
+// kv_alloc stops popping/zeroing/tracking internal pages and kv_set_pages
+// owns each slot's page row end to end. decode_smoke never calls this and
+// keeps the built-in allocator.
+int tapid_kv_set_filler(TapidSession* s, uint32_t filler)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_kv_set_filler: null session"); return TAPID_ERR_ARG; }
+        if (!s->launched) {
+            SetError("tapid_kv_set_filler: call tapid_launch() first");
+            return TAPID_ERR_STATE;
+        }
+        s->sched.KvSetFiller(filler != 0u);
+        ClearError();
+        return TAPID_OK;
+    } catch (const std::exception& e) {
+        SetError(e.what());
+        return TAPID_ERR_EXCEPTION;
+    }
+}
+
+// Returns the bytes the full audit listing needs (excluding the terminator), so
+// an under-sized caller can size exactly and retry. Meta-only: descriptor
+// table state (len/cap/in_use/gen per (slot, layer)), no content checksum.
+int64_t tapid_kv_audit(TapidSession* s, char* buf, size_t cap)
+{
+    try {
+        if (s == nullptr) { SetError("tapid_kv_audit: null session"); return TAPID_ERR_ARG; }
+        std::string out;
+        if (!s->sched.KvDumpAudit(out)) {
+            SetError("tapid_kv_audit: one or more devices failed the dump");
+        }
+        if (buf != nullptr && cap > 0u) {
+            const size_t copy = (out.size() < cap - 1) ? out.size() : cap - 1;
+            std::memcpy(buf, out.data(), copy);
+            buf[copy] = '\0';
+        }
+        ClearError();
+        return (int64_t)out.size();
     } catch (const std::exception& e) {
         SetError(e.what());
         return TAPID_ERR_EXCEPTION;

@@ -24,6 +24,9 @@ from .abi import (
     DTYPE_BF16,
     N_WORK_SLABS,
     N_RECV_RING_DEPTH,
+    TokenIdMirror,
+    KV_KIND_PAGED_APPEND,
+    KV_KIND_FIXED_STATE,
 )
 
 
@@ -393,6 +396,156 @@ class Session:
                 f"abi[N_TOKEN_BUFFER] * abi[EXPERT_DIM_0] up front"
             )
         return list(out[:got]), out_rows.value, out_cols.value
+
+    # ---- issue #190 decode: drain-fetch + kv cache / decode-loop doors ----
+
+    def fetch_with_token_ids(self, request_id: int, n_expect: int,
+                             timeout_ms: int = 120000,
+                             token_cap: int | None = None):
+        """Drain EVERY queued result for request_id in one call.
+
+        Returns (payload_list, rows, cols, token_mirrors). Payload rows from
+        multiple queued entries are concatenated (cols come from the first
+        entry); token_mirrors carries one TokenIdMirror per payload row (16 B
+        each: seq_id / pos / seq_rows), truncated to token_cap if given.
+        Differs from fetch(), which pops exactly one entry.
+        """
+        self._require_open()
+        if not hasattr(self._lib, "tapid_fetch_with_token_ids"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_fetch_with_token_ids; "
+                "rebuild the shim (make tapid-pyshim)"
+            )
+        out = (ctypes.c_float * max(n_expect, 1))()
+        out_rows = ctypes.c_uint32()
+        out_cols = ctypes.c_uint32()
+        if token_cap is None:
+            # One sidecar per row is always enough; over-allocate by 64.
+            token_cap = n_expect + 64
+        tokens = (TokenIdMirror * max(token_cap, 1))()
+        got = self._lib.tapid_fetch_with_token_ids(
+            self._handle, request_id, timeout_ms,
+            out, n_expect,
+            ctypes.byref(out_rows), ctypes.byref(out_cols),
+            tokens, token_cap)
+        if got < 0:
+            raise TapidError(self.abi.last_error())
+        if got > n_expect:
+            # The shim drains the whole queue and returns the FULL payload
+            # size even when it copied only the first n_expect elements;
+            # the remainder is consumed and unrecoverable. rows/cols still
+            # describe the complete entry, so a silent return would hand
+            # back a truncated payload under the entry's real shape.
+            raise TapidError(
+                f"fetch_all: queued payload holds {got} elements but the "
+                f"caller buffer only {n_expect}; the drained remainder "
+                f"cannot be recovered — call again with a larger n_expect"
+            )
+        rows, cols = out_rows.value, out_cols.value
+        n_tokens = min(rows, token_cap) if rows else 0
+        return (list(out[:got]), rows, cols,
+                [tokens[i] for i in range(n_tokens)])
+
+    def kv_configure(self, max_slots: int, max_len: int,
+                     layer_kinds: Sequence[int], *,
+                     paged_stride_elems: int, fixed_state_elems: int,
+                     eos_id: int, timeout_ms: int = 10000) -> None:
+        """Arm the kv_cache_mgr + device-side decode loop on every active device.
+
+        layer_kinds[i] is KV_KIND_PAGED_APPEND (0) or KV_KIND_FIXED_STATE (1) for
+        model layer i. (Review 1.3: the decode feed supplies token ids only — the
+        model's entry Embed SOP resolves the vocabulary binding itself, so the
+        old embed_layer/embed_role/hidden keys are gone.)
+        """
+        self._require_open()
+        if not hasattr(self._lib, "tapid_kv_configure"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_kv_configure; rebuild the shim"
+            )
+        n = len(layer_kinds)
+        buf = (ctypes.c_uint32 * n)()
+        for i, kind in enumerate(layer_kinds):
+            buf[i] = int(kind)
+        self._check(self._lib.tapid_kv_configure(
+            self._handle, int(max_slots), int(max_len), buf, n,
+            int(paged_stride_elems), int(fixed_state_elems),
+            DTYPE_BF16, DTYPE_F32,
+            int(eos_id),
+            int(timeout_ms)))
+
+    def kv_alloc(self, slot: int, prompt_len: int, max_new_tokens: int) -> None:
+        """Arm one decode slot: zero its regions, arm the loop state.
+
+        remaining = max_new_tokens - 1 (the first generated token comes from
+        the prefill step's own head output). Must be called BEFORE the prefill
+        for this slot is submitted (alloc-before-submit runner contract).
+        """
+        self._require_open()
+        if not hasattr(self._lib, "tapid_kv_alloc"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_kv_alloc; rebuild the shim"
+            )
+        self._check(self._lib.tapid_kv_alloc(
+            self._handle, int(slot), int(prompt_len), int(max_new_tokens)))
+
+    def kv_release(self, slot: int) -> None:
+        """Free one decode slot (idempotent). Call once the loop is done."""
+        self._require_open()
+        if not hasattr(self._lib, "tapid_kv_release"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_kv_release; rebuild the shim"
+            )
+        self._check(self._lib.tapid_kv_release(self._handle, int(slot)))
+
+    def kv_set_pages(self, slot: int, page_ids) -> None:
+        """External page-table filler: replace a slot's FA page row.
+
+        The vLLM runner passes KVCacheManager block ids each step so the
+        engine owns page-allocation decisions; standalone callers
+        (decode_smoke) never call this and keep the built-in allocator.
+        Pages new to the slot are zeroed on arrival (vLLM reuses freed
+        blocks with stale content).
+        """
+        self._require_open()
+        if not hasattr(self._lib, "tapid_kv_set_pages"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_kv_set_pages; "
+                "rebuild the shim"
+            )
+        ids = (ctypes.c_uint32 * len(page_ids))(
+            *[int(p) for p in page_ids])
+        self._check(self._lib.tapid_kv_set_pages(
+            self._handle, int(slot), ids, len(ids)))
+
+    def kv_set_filler(self, filler: bool) -> None:
+        """External page-table filler mode (vLLM runner): the built-in page
+        allocator stands down — kv_alloc stops popping/zeroing/tracking
+        internal pages and kv_set_pages owns each slot's page row end to end.
+        Call once after kv_configure, before the first kv_alloc. Standalone
+        callers never call this and keep the built-in allocator.
+        """
+        self._require_open()
+        if not hasattr(self._lib, "tapid_kv_set_filler"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_kv_set_filler; "
+                "rebuild the shim"
+            )
+        self._check(self._lib.tapid_kv_set_filler(
+            self._handle, 1 if filler else 0))
+
+    def kv_audit(self) -> str:
+        """Per-device descriptor-table listing (meta only, no content)."""
+        self._require_open()
+        if not hasattr(self._lib, "tapid_kv_audit"):
+            raise TapidError(
+                "this libtapid_py.so predates tapid_kv_audit; rebuild the shim"
+            )
+        need = self._lib.tapid_kv_audit(self._handle, None, 0)
+        if need < 0:
+            raise TapidError(self.abi.last_error())
+        buf = ctypes.create_string_buffer(int(need) + 1)
+        self._lib.tapid_kv_audit(self._handle, buf, int(need) + 1)
+        return buf.value.decode(errors="replace")
 
     # ---- introspection ----
 

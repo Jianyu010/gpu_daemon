@@ -84,6 +84,36 @@ public:
     bool IsDenseWeightBound(int logical_id) const;
     bool IsWeightBound(int logical_id) const;
 
+    // kv_cache_mgr control doors (issue #190 decode design §3.1). The manager
+    // state is per-device, so every call fans out to ALL active devices and
+    // returns false (with `error` set) on the first device that fails.
+    // KvConfigure quiesces admission like BindDenseWeights — it republishes the
+    // device-visible descriptor/decode-ctl tables. Alloc/Release are safe
+    // against live traffic: they touch only the target slot's row (the slot is
+    // idle on alloc, and release's in_use=0 word is what stops the reader).
+    bool KvConfigure(uint32_t max_slots, uint32_t max_len,
+                     const uint32_t* layer_kinds, uint32_t n_layers,
+                     uint32_t paged_stride_elems, uint64_t fixed_state_elems,
+                     DType paged_dtype, DType fixed_dtype,
+                     const tapid::DecodeLoopCtl& decode_cfg,
+                     std::chrono::milliseconds timeout,
+                     std::string* error = nullptr);
+    bool KvAllocSequence(uint32_t slot, uint32_t prompt_len,
+                         uint32_t max_new_tokens, std::string* error = nullptr);
+    bool KvReleaseSequence(uint32_t slot, std::string* error = nullptr);
+    // External page-table filler (vLLM mode): same fan-out as alloc/release.
+    // Safe against live traffic — only the target slot's rows are touched, and
+    // the append-only tail property (see DeviceAgent::KvSetPages) closes the
+    // mid-generation race.
+    bool KvSetPages(uint32_t slot, const uint32_t* page_ids, uint32_t n_pages,
+                    std::string* error = nullptr);
+    // External filler mode (vLLM): the built-in page allocator stands down on
+    // every active device; page tables come entirely from KvSetPages. Call
+    // once after KvConfigure, before the first alloc.
+    void KvSetFiller(bool filler);
+    // Per-device audit dump, appended in logical-device order.
+    bool KvDumpAudit(std::string& out);
+
     bool IsAllStopped() const;
 
     // True when EVERY active device can run a submitted batch: a pc-program is
@@ -281,6 +311,10 @@ public:
     bool IpcShutdownRequested() const;
 
 private:
+    // Sequence-id issuer for kv alloc (review 1.4): ONE counter for the whole
+    // scheduler so a TP group binds the same 64-bit id on every device.
+    // Starts at 1; 0 is the unbound sentinel.
+    uint64_t kv_next_seq_id_{1};
     void EnablePeerAccess();
     void AllocateSharedRouterMap();
     void WireUpCrossDevicePointers();

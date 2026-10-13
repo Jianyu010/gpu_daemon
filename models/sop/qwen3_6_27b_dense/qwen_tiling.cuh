@@ -77,6 +77,15 @@ __host__ __device__ inline bool ReductionTiling(
     return true;
 }
 
+// Embed (review 1.3): elementwise gather+copy over [rows x kHidden] — same
+// shape logic as the other pointwise stages (few rows per job, 256-wide
+// column tiles).
+__host__ __device__ inline bool EmbedTiling(
+    const tapid::TileQuery& q, tapid::TileChoice* out)
+{
+    return PointwiseTiling(q, out);
+}
+
 __host__ __device__ inline bool GdnConvTiling(
     const tapid::TileQuery& q, tapid::TileChoice* out)
 {

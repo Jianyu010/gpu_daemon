@@ -15,6 +15,7 @@
 #include "tapid/runtime_tensor.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "gdn_prefill_e2e.cuh"
+#include "tapid/kv_state.cuh"
 
 namespace {
 
@@ -64,6 +65,23 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
     float* kv_smem   = q_smem + DK;
 
     // ---- recurrence: one v_head per tile, SIMT over DV ----
+    // Issue #190 §3.1: the slot's GDN region carries the recurrence state S
+    // across steps: SSM at region offset 0, layout hv*(DV*DK) + dv*DK + dk
+    // (F32). The state is reloaded before the t-loop and committed after it —
+    // exactly one CTA runs per (slot, layer, hv) (the row_beg==0 guard above),
+    // so the load/store is single-writer. An invalid view (!reg.valid(), no
+    // KvConfigure / golden run) keeps the zero-initialized pre-decode
+    // behavior.
+    //
+    // Review 1.6: rows of a multi-sequence block are walked as PER-SEQUENCE
+    // segments (rows of one sequence are contiguous — the feeders never
+    // interleave). Each segment reloads its own sequence's state, runs the
+    // recurrence over the segment's rows, and commits back, so a batched
+    // decode block interleaves nothing. A single-segment block (one prefill;
+    // one decode row) executes exactly the old reload/run/commit sequence,
+    // and a sidecar-less block (golden run) is one segment with no state —
+    // the recurrence then evolves in registers only, as before.
+    const TokenId* side = ctx.token_in_[0];
     for (uint32_t hv = hv_beg; hv < hv_end; hv++) {
         const uint32_t kh = hv / GQA;
 
@@ -74,58 +92,102 @@ __device__ bool GdnScanBody(tapid::TileCtx& ctx)
         const uint32_t k_off = NK * DK + kh * DK;
         const uint32_t v_off = 2u * NK * DK + hv * DV;
 
-        // Thread tid owns state row: state[idx] for idx ∈ [0, DK)
-        // Only threads 0..DV-1 are active (DV=128 ≤ n_thr=256)
-        float state[128] = {};  // DK=128 fixed
+        uint32_t t = 0u;
+        while (t < M) {
+            // Segment extent: rows while the sidecar seq_id holds. Without a
+            // sidecar there is exactly one segment (no per-row identity).
+            uint32_t seg_rows = 1u;
+            if (side != nullptr) {
+                while (t + seg_rows < M &&
+                       side[row_beg + t + seg_rows].seq_id ==
+                           side[row_beg + t].seq_id) {
+                    seg_rows++;
+                }
+            } else {
+                seg_rows = M;
+            }
+            // Explicit kind guard (review 1.2: dtype is storage width, not
+            // region identity): only a fixed-state region is the recurrence
+            // block.
+            const tapid::KvStateView& reg =
+                ctx.state_for_row(row_beg + t);
+            const bool reg_ok = (side != nullptr) && reg.is_fixed_state();
 
-        for (uint32_t t = 0; t < M; t++) {
-            const auto in_row = input + (uint64_t)(row_beg + t) * ctx.in_stride;
-            const float g_raw = in_row[GB_OFF + hv];
-            const float beta  = in_row[GB_OFF + NV + hv];
-
-            // Threads 0..DK-1 load k, q into smem
-            if (tid < DK) {
-                k_smem[tid] = in_row[k_off + tid];
-                q_smem[tid] = in_row[q_off + tid] * q_scale;
+            // Thread tid owns state row: state[idx] for idx ∈ [0, DK)
+            // Only threads 0..DV-1 are active (DV=128 ≤ n_thr=256)
+            float state[128];  // DK=128 fixed
+            if (reg_ok && tid < DV) {
+                // §3.1: reload this head's persistent state from the region.
+                const float* s_base = (const float*)reg.state_block();
+                const uint64_t s_idx =
+                    (uint64_t)hv * (DV * DK) + (uint64_t)tid * DK;
+                for (uint32_t j = 0; j < DK; j++) state[j] = s_base[s_idx + j];
+            } else {
+                for (uint32_t j = 0; j < DK; j++) state[j] = 0.0f;
             }
 
-            // Step 1: decay S (all active threads, 0..DV-1)
-            if (tid < DV) {
-                const float g_decay = expf(g_raw);
-                for (uint32_t j = 0; j < DK; j++)
-                    state[j] *= g_decay;
-            }
-            __syncthreads();
+            for (uint32_t tt = 0; tt < seg_rows; tt++) {
+                const auto in_row =
+                    input + (uint64_t)(row_beg + t + tt) * ctx.in_stride;
+                const float g_raw = in_row[GB_OFF + hv];
+                const float beta  = in_row[GB_OFF + NV + hv];
 
-            // Step 2: kv_mem = S @ k
-            if (tid < DV) {
-                float kv = 0.0f;
-                for (uint32_t j = 0; j < DK; j++)
-                    kv += state[j] * k_smem[j];
-                kv_smem[tid] = kv;
-            }
-            __syncthreads();
+                // Threads 0..DK-1 load k, q into smem
+                if (tid < DK) {
+                    k_smem[tid] = in_row[k_off + tid];
+                    q_smem[tid] = in_row[q_off + tid] * q_scale;
+                }
 
-            // Step 3: delta = (v - kv_mem) * beta
-            // Step 4: S += k ⊗ delta
-            if (tid < DV) {
-                const float vi  = in_row[v_off + tid];
-                const float kv  = kv_smem[tid];
-                const float dlt = (vi - kv) * beta;
-                for (uint32_t j = 0; j < DK; j++)
-                    state[j] += k_smem[j] * dlt;
-            }
-            __syncthreads();
+                // Step 1: decay S (all active threads, 0..DV-1)
+                if (tid < DV) {
+                    const float g_decay = expf(g_raw);
+                    for (uint32_t j = 0; j < DK; j++)
+                        state[j] *= g_decay;
+                }
+                __syncthreads();
 
-            // Step 5: output o = S @ q
-            if (tid < DV) {
-                float acc = 0.0f;
-                for (uint32_t j = 0; j < DK; j++)
-                    acc += state[j] * q_smem[j];
-                const uint32_t out_col = hv * DV + tid;
-                output[(uint64_t)(row_beg + t) * ctx.out_stride + out_col] = acc;
+                // Step 2: kv_mem = S @ k
+                if (tid < DV) {
+                    float kv = 0.0f;
+                    for (uint32_t j = 0; j < DK; j++)
+                        kv += state[j] * k_smem[j];
+                    kv_smem[tid] = kv;
+                }
+                __syncthreads();
+
+                // Step 3: delta = (v - kv_mem) * beta
+                // Step 4: S += k ⊗ delta
+                if (tid < DV) {
+                    const float vi  = in_row[v_off + tid];
+                    const float kv  = kv_smem[tid];
+                    const float dlt = (vi - kv) * beta;
+                    for (uint32_t j = 0; j < DK; j++)
+                        state[j] += k_smem[j] * dlt;
+                }
+                __syncthreads();
+
+                // Step 5: output o = S @ q
+                if (tid < DV) {
+                    float acc = 0.0f;
+                    for (uint32_t j = 0; j < DK; j++)
+                        acc += state[j] * q_smem[j];
+                    const uint32_t out_col = hv * DV + tid;
+                    output[(uint64_t)(row_beg + t + tt) * ctx.out_stride +
+                           out_col] = acc;
+                }
+                __syncthreads();
             }
-            __syncthreads();
+
+            // §3.1: commit the evolved state back to the region (the next
+            // decode step's scan reloads it; prefill's commit is the decode
+            // step-1 load).
+            if (reg_ok && tid < DV) {
+                float* s_base = (float*)reg.state_block();
+                const uint64_t s_idx =
+                    (uint64_t)hv * (DV * DK) + (uint64_t)tid * DK;
+                for (uint32_t j = 0; j < DK; j++) s_base[s_idx + j] = state[j];
+            }
+            t += seg_rows;
         }
     }
 

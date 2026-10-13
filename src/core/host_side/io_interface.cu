@@ -223,13 +223,23 @@ void DeviceAgent::DrainTokenQueue()
                     // INVALID_PC (no program loaded) → block takes the non-program path (the
                     // installed PipelineDescriptor; SubmitTokenTyped refused it if there was none).
                     ti->pc          = ActiveProgramEntryPc();
+                    // Issue #190 §3.3: the entry stage is layer 0's first op —
+                    // make its layer_idx cache deterministic (the decode back
+                    // edge stamps the same value; downstream stages get
+                    // program-stamped layer_idx via the Step-2 sink stamp).
+                    ti->layer_idx   = 0;
                     // R7: stamp per-row token identity at model ingest (D1.8). seq_id from the request id
                     //   (one sequence per terminal block today); pos = row index. The token_id arena is
                     //   device HBM, so stage on host + copy. n_rows_meta was set at allocation.
                     if (ti->token_id) {
                         std::vector<TokenId> stage(ti->token_row_n);
+                        // Review 1.4: a request_id naming an armed slot
+                        // stamps that slot's 64-bit sequence identity, so
+                        // the prefill rows and the back edge's fed rows bind
+                        // as ONE sequence through the identity table.
+                        const uint64_t seq = ResolveSeqId(req.request_id);
                         for (uint32_t r = 0; r < ti->token_row_n; ++r) {
-                            stage[r].seq_id   = (uint64_t)req.request_id;
+                            stage[r].seq_id   = seq;
                             stage[r].pos      = r;
                             // D1.8/#34: rows this sequence contributes in this window —
                             // the per-sequence re-gather gate unit.
@@ -401,8 +411,79 @@ bool DeviceAgent::MoveDataToHost(void* src, DType dtype, uint64_t request_id,
     }
 
     if (result_store_) {
-        result_store_->Put(request_id, std::move(result), rows, cols,
-                           std::move(token_ids), (uint32_t)logical_id_);
+        // Review 1.6-b: a back-edge-fed batch decode block arrives under the
+        // batch-namespace request_id and its rows belong to DIFFERENT armed
+        // slots. Demux per row through the sequence identity table and
+        // re-key each row's result under its slot id — clients keep fetching
+        // by the slot handle they armed, so batching is invisible to them.
+        // A row whose identity has no live binding (released mid-flight) is
+        // dropped with a warning: nobody is waiting for it.
+        if (request_id >= tapid::kDecodeBatchReqIdBase) {
+            if (rows > (uint32_t)tapid::MAX_DECODE_SLOTS ||
+                token_ids.size() != (size_t)rows) {
+                std::fprintf(stderr,
+                             "[gpu%d] decode batch block shape mismatch "
+                             "(rows=%u ids=%zu); results dropped\n",
+                             gpu_, rows, token_ids.size());
+            } else {
+                int row_slot[(uint32_t)tapid::MAX_DECODE_SLOTS];
+                uint32_t dropped = 0u;
+                for (uint32_t r = 0; r < rows; r++) {
+                    row_slot[r] = SlotForSeqId(token_ids[r].seq_id);
+                    if (row_slot[r] < 0) dropped++;
+                }
+                if (dropped != 0u) {
+                    std::fprintf(stderr,
+                                 "[gpu%d] decode batch: %u row(s) resolved "
+                                 "to no live slot; dropped\n", gpu_, dropped);
+                }
+                for (uint32_t s = 0; s < (uint32_t)tapid::MAX_DECODE_SLOTS; s++) {
+                    std::vector<float> s_payload;
+                    std::vector<TokenId> s_ids;
+                    for (uint32_t r = 0; r < rows; r++) {
+                        if (row_slot[r] != (int)s) continue;
+                        s_payload.insert(
+                            s_payload.end(),
+                            result.begin() + (size_t)r * cols,
+                            result.begin() + (size_t)(r + 1) * cols);
+                        s_ids.push_back(token_ids[r]);
+                    }
+                    if (s_ids.empty()) continue;
+                    // Size BEFORE the moves: argument evaluation order is
+                    // unspecified — with std::move(s_ids) later in the same
+                    // call, gcc's right-to-left order emptied s_ids before
+                    // s_ids.size() was read (rows=0, payload intact).
+                    const uint32_t s_rows = (uint32_t)s_ids.size();
+                    result_store_->Put(s, std::move(s_payload),
+                                       s_rows, cols,
+                                       std::move(s_ids),
+                                       (uint32_t)logical_id_);
+                }
+            }
+        } else {
+            // PR#201 review finding 6: the direct path stores under a
+            // REUSABLE key — a decode slot id the client fetches by. A dead
+            // generation's late output (its sequence canceled or released
+            // between the block's device publish and this host copy) must
+            // not land in the queue: the slot's next generation would drain
+            // it as its own. Keep the block only when its sidecar identity
+            // still binds to the key — the slot's current arming, or the
+            // pass-through stamping of an unarmed slot.
+            const uint64_t row_seq =
+                token_ids.empty() ? 0u : token_ids[0].seq_id;
+            if (ResultBindsToKey(request_id, row_seq)) {
+                result_store_->Put(request_id, std::move(result), rows, cols,
+                                   std::move(token_ids), (uint32_t)logical_id_);
+            } else {
+                std::fprintf(stderr,
+                             "[gpu%d] dropped stale-generation result for "
+                             "request %llu (sidecar seq %llu no longer binds; "
+                             "slot now armed as %llu)\n",
+                             gpu_, (unsigned long long)request_id,
+                             (unsigned long long)row_seq,
+                             (unsigned long long)kv_slot_seq_[request_id]);
+            }
+        }
     }
     return true;
 }
@@ -549,7 +630,7 @@ TensorShapeStatus HostScheduler::SubmitTokenTyped(
     // ExpertPool-specific warning.
     // the only signal is the device-side "expert %u not found" printf, which
     // JobDecoder emits per job — a firehose that buries the actual cause.
-    // Deliberately not a rejection: an unfed daemon stays runnable.
+    // Deliberately not a rejection: an unfed device stays runnable.
     // The relaxed load short-circuits before walking the active agent array, so
     // the steady-state cost is one atomic read.
     static std::atomic<bool> unbound_warned{false};

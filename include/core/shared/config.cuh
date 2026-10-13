@@ -33,9 +33,11 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // a grid that merely equals the SM count deadlocks the Qwen GDN FullBarrier
 // path rather than running.
 //
-// N_DAEMON_BLOCKS is 6: S5c removed the JobPromoter (workers take work off
-// the graph ready frontier) and S6 the ScoreBoardWatcher (the completing
-// worker CTA owns the ordered cleanup).
+// N_DAEMON_BLOCKS is 6 (local to src/core/host_side/device_agent.cu): S5c
+// removed the JobPromoter (workers take work off the graph ready frontier)
+// and S6 the ScoreBoardWatcher (the completing worker CTA owns the ordered
+// cleanup); issue #190 §3.2 added role 6 = DecodeLoopDaemon, which review 1.5
+// retired again (the head-completion seam closes the decode loop itself).
 //
 // THIS VALUE IS DEVICE-SPECIFIC AND IS NOT PORTABLE. 120 is sized for
 // gpu_node (1x L20X, 132 SMs): 120 + 6 = 126 CTAs, measured working, and
@@ -46,7 +48,7 @@ static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER
 // instead of a hang, so a wrong value is loud, not silent. Issue #184 tracks
 // deriving this from the device at runtime.
 static const size_t N_WORKERS_PER_DEVICE =
-    tapid::capacity::kWorkersPerDevice;   // 120 + 6 daemons = 126 (L20X=132 SMs)
+    tapid::capacity::kWorkersPerDevice;   // + N_DAEMON_BLOCKS must fit the SM count
 // Minimum number of SMs the omni_entry launch grid must leave idle.
 // DeviceAgent::LaunchKernels enforces grid <= occupancy-derived resident
 // capacity - this margin before the persistent kernel starts. Measured on
@@ -114,7 +116,8 @@ static const size_t BUFFER_SIZE       = sizeof(float) * N_ROWS_BUFFER * TOKEN_CO
 // quota a benchmark admits (K=16 requests). 15 admitted at most 15 concurrent
 // terminal pipelines, so the K=16 wave would stall on the 16th MoveIn until a
 // slot recycled. Bumped 15 -> 16 in the cap commit.
-// Deployment profiles override via -D: PROFILE=a100 sets 8 — each buffer is BUFFER_SIZE (~680 MiB at 10240 rows), and both
+// Deployment profiles override via -D (issue #190 review §1.7): PROFILE=a100
+// sets 8 — each buffer is BUFFER_SIZE (~680 MiB at 10240 rows), and both
 // terminal pools scale with this depth, so the ring is the first thing an
 // 80 GB card co-resident with the vLLM weight arena runs out of room for.
 #ifndef TAPID_N_TOKEN_BUFFER
@@ -155,7 +158,7 @@ static const size_t N_TERMINAL            = N_TOKEN_BUFFER;                 // t
 static const size_t N_WORK_SLABS          = TAPID_TEST_WORK_SLABS;
 #else
 // Deployment profiles override via -DTAPID_N_WORK_SLABS (Makefile PROFILE),
-// never by editing this default.
+// never by editing this default (issue #190 review §1.7).
 #ifndef TAPID_N_WORK_SLABS
 #define TAPID_N_WORK_SLABS (MAX_BARRIER_FREE_DEPTH + 1)
 #endif

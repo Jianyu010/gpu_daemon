@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -30,9 +31,19 @@ struct TensorResult {
     std::vector<float>::const_iterator end() const { return payload.end(); }
 };
 
-// Thread-safe store for completed inference results, keyed by caller-assigned request_id.
-// MoveOut thread calls Put(); caller thread calls Fetch().
-// Each result is consumed once — Fetch removes the entry on success.
+// Thread-safe store for completed inference results, keyed by caller-assigned
+// request_id. MoveOut thread calls Put(); caller thread calls Fetch().
+//
+// Queue semantics (issue #190 decode design §3.4): a decode sequence keeps ONE
+// request_id alive for its whole generation and every decode step appends a
+// [1, cols] result, so entries queue per request_id instead of overwriting.
+//   Put               — appends to the request's queue.
+//   Fetch             — pops the OLDEST entry (one-shot flows behave exactly as
+//                       before; a lone queued entry is indistinguishable).
+//   FetchWithTokenIds — DRAINS the whole queue, concatenating payloads in
+//                       arrival order (rows = sum of per-entry rows). This is
+//                       the decode drain door: one call picks up every token
+//                       produced since the last drain.
 class ResultStore {
 public:
     // from_device: logical device that produced the result. Under TP every rank
@@ -56,19 +67,32 @@ public:
     void SetRequestPolicy(uint64_t request_id, uint32_t copies,
                           uint32_t owner_device, bool verify);
 
-    // Blocks until request_id is ready or timeout elapses.
-    // On timeout returns {ok=false, empty payload, 0, 0}.
+    // Blocks until at least one entry for request_id is queued or timeout
+    // elapses; pops the oldest. On timeout returns {ok=false, empty payload, 0, 0}.
     TensorResult Fetch(uint64_t request_id,
                        std::chrono::milliseconds timeout);
 
     // Step 4.5 (issue #29): two-witness identity oracle — fetch payload AND the
-    // terminal TokenId sidecar in one shot. One-shot semantics unchanged.
+    // terminal TokenId sidecar. Drains ALL queued entries for request_id
+    // (issue #190 decode drain); on timeout returns false and leaves the
+    // out-params untouched.
     bool FetchWithTokenIds(uint64_t request_id,
                            std::chrono::milliseconds timeout,
                            std::vector<float>& payload,
                            std::vector<TokenId>& token_ids,
                            uint32_t& rows,
                            uint32_t& cols);
+
+    // PR#201 review finding 6: retire queued results of a DEAD generation
+    // before its slot key is reused. Decode entries queue under a slot key
+    // that every new generation of the slot fetches by; a canceled
+    // sequence's uncollected entries would otherwise be handed to the NEXT
+    // sequence that drains the same key. An entry is retired when its token
+    // sidecar names a sequence other than `current_seq` — the identity the
+    // slot is being re-armed with. Sidecar-less entries (golden shapes that
+    // never armed the identity table) carry no generation to retire on and
+    // are kept.
+    void RetireGeneration(uint64_t key, uint64_t current_seq);
 
 private:
     // Issue #187 F3: the replica-collection policy for one request (copies to
@@ -93,7 +117,10 @@ private:
     Policy PolicyFor(uint64_t request_id) const;
     std::mutex              mu_;
     std::condition_variable cv_;
-    std::unordered_map<uint64_t, std::vector<Entry>> store_;
+    // Queue semantics (issue #190): entries FIFO per request_id; the TP replica
+    // policy (issue #187) decides WHEN a batch is collectable, the queue decides
+    // WHAT pops (oldest) or drains (FetchWithTokenIds).
+    std::unordered_map<uint64_t, std::deque<Entry>> store_;
     std::unordered_map<uint64_t, Policy>             request_policy_;
     uint32_t                copies_{1u};
     uint32_t                owner_{0u};

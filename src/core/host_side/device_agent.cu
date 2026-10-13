@@ -13,6 +13,7 @@
 
 #include "core/shared/auxiliary.cuh"
 #include "core/device_side/daemon/coordinate_daemons.cuh"
+#include "core/device_side/daemon/decode_loop_daemon.cuh"
 #include "core/host_side/device_agent.cuh"
 #include "core/host_side/graph_builder.cuh"
 #include "tapid/coordination.cuh"
@@ -24,9 +25,10 @@
 __constant__ DeviceConfig d_config;
 
 // Block index offset: daemons occupy blocks [0, N_DAEMON_BLOCKS), workers [N_DAEMON_BLOCKS, ...).
-// Matches the omni_entry if-chain: roles 0-7 = daemons, role 8+ = workers.
+// Matches the omni_entry if-chain: roles 0-5 = daemons, role 6+ = workers.
 // Local to this file — not a global config parameter.
-// Issue #122 RFC §4: added role 7 = JobPromoter (split promotion out of SBW).
+// Review 1.5: role 6 (DecodeLoopDaemon, issue #190 §3.2) is retired — the
+// head-completion seam (CleanupTail → DecodeBackEdge) closes the decode loop.
 static constexpr size_t N_DAEMON_BLOCKS = 6;
 
 #define CUDA_CHECK(call) \
@@ -121,6 +123,19 @@ DeviceAgent::~DeviceAgent()
     retired_dense_weight_arenas_.clear();
     if (d_dense_weights_)     cudaFree(d_dense_weights_);
     if (d_weight_pool_)       cudaFree(d_weight_pool_);
+    // kv_cache_mgr pools/table + decode ctl (issue #190). The pool is
+    // stream-ordered memory (allocated on the nonblocking upload stream, PR#201
+    // finding 2) — free it the way it was allocated and drain before the
+    // stream itself is destroyed below.
+    if (d_kv_pool_ != nullptr) {
+        cudaFreeAsync(d_kv_pool_, dense_weight_upload_stream_);
+        cudaStreamSynchronize(dense_weight_upload_stream_);
+        d_kv_pool_ = nullptr;
+    }
+    if (d_kv_cache_)          cudaFree(d_kv_cache_);
+    if (h_kv_cache_staging_)  cudaFreeHost(h_kv_cache_staging_);
+    if (d_decode_ctl_)        cudaFree(d_decode_ctl_);
+    if (h_decode_ctl_staging_) cudaFreeHost(h_decode_ctl_staging_);
     for (int i = 0; i < N_TOKEN_BUFFER; i++) {
         CUDA_CHECK(cudaFree(d_sb_container_[i]));
     }
@@ -298,12 +313,13 @@ void DeviceAgent::LaunchKernels(cudaStream_t ws, cudaStream_t ds)
     // Block layout: 0=JobIssuer,
     //               1=CoordRequester, 2=CoordRequestTracker,
     //               3=CoordProvider,  4=CoordGrantTracker,
-    //               5=HostCommandDecoder,          (= N_DAEMON_BLOCKS - 1 = 5)
+    //               5=HostCommandDecoder,          (= N_DAEMON_BLOCKS - 1)
     //               6..6+N_WORKERS_PER_DEVICE-1 = Workers
     // S5c removed the JobPromoter (workers take work off the graph's ready
     // frontier) and S6 the ScoreBoardWatcher (the completing worker CTA owns
-    // the ordered cleanup). What is left is one issuer, the four coordination
-    // daemons, and the host command decoder.
+    // the ordered cleanup). Review 1.5 retired the #190 decode-loop daemon
+    // (the head-completion seam closes the loop itself). What is left is one
+    // issuer, the four coordination daemons, and the host command decoder.
     // All state is accessed via __constant__ d_config; kernel is zero-arg.
     // kWorkerSmemBytes is the WorkerOP-wide smem maximum: the largest dynamic
     // demand of any registered body, owned (and sized) by the models tree,
@@ -874,6 +890,22 @@ bool DeviceAgent::DeviceMemAlloc()
         CUDA_CHECK(cudaMemset(d_dense_weights_, 0, sizeof(DenseWeightTable)));
     }
     printf("[DeviceMemAlloc] DenseWeight descriptors allocated (arena deferred)\n");
+
+    // kv_cache_mgr + decode-loop ctl (issue #190). Stable daemon-lifetime
+    // pointers, zero-initialized = unconfigured/disabled; the contents are
+    // published later by KvConfigure. HostScheduler wires the pointers into
+    // the uploaded DeviceConfig after this returns.
+    CUDA_CHECK(cudaMalloc(&d_kv_cache_, sizeof(tapid::KvCacheState)));
+    CUDA_CHECK(cudaMemset(d_kv_cache_, 0, sizeof(tapid::KvCacheState)));
+    CUDA_CHECK(cudaHostAlloc(&h_kv_cache_staging_, sizeof(tapid::KvCacheState),
+                             cudaHostAllocDefault));
+    memset(h_kv_cache_staging_, 0, sizeof(tapid::KvCacheState));
+    CUDA_CHECK(cudaMalloc(&d_decode_ctl_, sizeof(tapid::DecodeLoopCtl)));
+    CUDA_CHECK(cudaMemset(d_decode_ctl_, 0, sizeof(tapid::DecodeLoopCtl)));
+    CUDA_CHECK(cudaHostAlloc(&h_decode_ctl_staging_, sizeof(tapid::DecodeLoopCtl),
+                             cudaHostAllocDefault));
+    memset(h_decode_ctl_staging_, 0, sizeof(tapid::DecodeLoopCtl));
+    printf("[DeviceMemAlloc] kv_cache/decode ctl descriptors allocated (unconfigured)\n");
 
     // Create the expert map and publish it UNBOUND. The daemon does not own or
     // synthesize weight contents: the pool arrives from whoever really owns it

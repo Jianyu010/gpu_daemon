@@ -120,6 +120,9 @@ def test_weight_role_contract_pins_all_model_owned_wire_values():
         "AttnQNorm": 20,
         "AttnKNorm": 21,
         "LmHead": 22,
+        # Issue #190 decode: the token-embedding table, bound so the entry
+        # Embed SOP can gather the fed token's row on device.
+        "EmbedTable": 26,
     }
 
     from tapid.bench import abi as bench_abi

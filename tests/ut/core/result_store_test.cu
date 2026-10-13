@@ -66,6 +66,53 @@ int main()
                r.ok && r.payload.size() == 2u && r.payload[1] == 6.0f);
     }
 
+    // Case 4 (PR#201 review finding 6): a canceled generation's queued,
+    // never-fetched results are retired when its slot key is re-armed — the
+    // next sequence draining the same key must not inherit the dead
+    // generation's tokens.
+    {
+        ResultStore store;
+        TokenId dead{};
+        dead.seq_id = 1u;
+        dead.pos    = 0u;
+        store.Put(0u, std::vector<float>{1.0f, 2.0f}, 1u, 2u,
+                  std::vector<TokenId>{dead}, 0u);              // dead gen, unfetched
+        store.RetireGeneration(0u, 2u);                         // slot re-armed as seq 2
+        std::vector<float> payload;
+        std::vector<TokenId> ids;
+        uint32_t rows = 0u, cols = 0u;
+        const bool got = store.FetchWithTokenIds(
+            0u, std::chrono::milliseconds(50), payload, ids, rows, cols);
+        report("finding6: re-arming a slot retires the dead generation's "
+               "queued results (next drain gets nothing)",
+               !got && payload.empty());
+    }
+
+    // Case 5 (PR#201 review finding 6): the live generation's entries
+    // survive the retire, and sidecar-less entries (no identity to retire
+    // on) are kept.
+    {
+        ResultStore store;
+        TokenId live{};
+        live.seq_id = 7u;
+        live.pos    = 0u;
+        store.Put(3u, std::vector<float>{9.0f}, 1u, 1u,
+                  std::vector<TokenId>{live}, 0u);              // live gen
+        store.Put(3u, std::vector<float>{8.0f}, 1u, 1u,
+                  std::vector<TokenId>{}, 0u);                  // unstamped
+        store.RetireGeneration(3u, 7u);
+        std::vector<float> payload;
+        std::vector<TokenId> ids;
+        uint32_t rows = 0u, cols = 0u;
+        const bool got = store.FetchWithTokenIds(
+            3u, std::chrono::milliseconds(50), payload, ids, rows, cols);
+        report("finding6: live generation and unstamped entries survive "
+               "the retire",
+               got && payload.size() == 2u && payload[0] == 9.0f &&
+                   payload[1] == 8.0f && ids.size() == 1u &&
+                   ids[0].seq_id == 7u);
+    }
+
     printf("result_store_test: %d passed, %d failed\n", pass, fail);
     return fail == 0 ? 0 : 1;
 }

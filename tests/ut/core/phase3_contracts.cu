@@ -10,10 +10,11 @@ static_assert(CMD_PAYLOAD_BYTES == 440, "32+32 PP needs four 108-byte folded sec
 static_assert(8 + 3 * sizeof(ProgramSection) == 332,
               "legacy three-section SetProgram wire ABI must remain accepted");
 static_assert(CMD_QUEUE_DEPTH > 0, "HostCommandQueue must have at least one slot");
-// N_DAEMON_BLOCKS == 7 (JobIssuer=0, ScoreBoardWatcher=1, CoordRequester=2,
-// CoordRequestTracker=3, CoordProvider=4, CoordGrantTracker=5,
-// HostCommandDecoder=6). S5c removed the JobPromoter: workers take work off
-// the graph ready frontier, so there is no waiting list to promote from.
+// N_DAEMON_BLOCKS == 6 (JobIssuer=0, CoordRequester=1, CoordRequestTracker=2,
+// CoordProvider=3, CoordGrantTracker=4, HostCommandDecoder=5). S5c removed the
+// JobPromoter: workers take work off the graph ready frontier, so there is no
+// waiting list to promote from. Review 1.5 retired the issue #190
+// DecodeLoopDaemon block (the head-completion seam closes the decode loop).
 // No longer a global config constant — moved to a local constexpr in device_agent.cu
 // to emphasize it is an implementation detail of the kernel dispatch table, not a
 // user-facing config parameter. The count is enforced by the explicit role assignments

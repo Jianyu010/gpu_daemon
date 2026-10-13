@@ -7,6 +7,7 @@
 #include "core/shared/parallel_strategies.cuh"  // issue #187: installed plan (fan-out mask, gather arity)
 #include "core/shared/auxiliary.cuh"        // TapidGlobalClockNs (issue #122 probe)
 #include "core/device_side/daemon/graph_orchestration.cuh"  // graph instance publication
+#include "core/device_side/daemon/decode_loop_daemon.cuh"   // #190 §3.2 decode back edge (review 1.5)
 
 extern __constant__ DeviceConfig d_config;
 
@@ -1047,6 +1048,7 @@ __device__ DataBlock* FetchHighestPcReady(
     // self-healing never repairs — a lost mirror is a permanent issuer hang.
     DataBlock* failed_slots[64];
     uint32_t n_failed = 0u;
+    uint32_t wait_polls = 0u;
     const auto try_mark_failed = [&](DataBlock* blk) {
         if (n_failed < 64u) failed_slots[n_failed++] = blk;
     };
@@ -1143,6 +1145,14 @@ __device__ DataBlock* FetchHighestPcReady(
         if (CombineWindowHasWork()) {
             return nullptr;
         }
+        // 1.5 quiesce fix (#190): a budget-done turn publishes no feed, so this
+        // wait would otherwise spin forever and starve DecodeQuiesceSweep (which
+        // lives on the JobIssuer loop top since the daemon CTA retired). Hand
+        // control back periodically; the next claim call resumes waiting.
+        if (++wait_polls >= 512u) {
+            return nullptr;
+        }
+        __nanosleep(d_config.rt_cfg->nanosleep_slot_wait_ns);
     }
     return nullptr;
 }
@@ -2196,6 +2206,14 @@ __device__ void JobIssuer()
                 }
 #endif
             }
+
+            // Review 1.5: quiesce-handshake sweep (decode back edge). The
+            // retired daemon CTA used to own this; the JobIssuer poll loop
+            // is ALWAYS running, so it covers the idle-device gap a release
+            // can land in (all activity stopped, no cleanup will run). Cheap:
+            // per slot one in_use load plus two counter loads, edge-triggered
+            // per identity gen inside.
+            tapid::DecodeQuiesceSweep();
 
             b_exit = false;
             this_buffer_out = nullptr;
@@ -3837,6 +3855,39 @@ __device__ void CleanupTail(ScoreBoard* sb, ThreadLayout t)
                     }
                     ScoreBoardResetter(sb);
                     if (cleaning_output != nullptr) {
+                        // Issue #190 §3.2 decode back edge (review 1.5): the
+                        // mailbox write (NotifyDecodeLoopTerminal) is GONE —
+                        // the seam itself now closes the loop. DecodeBackEdge
+                        // credits the slot's turn ledger, marks EOS/budget
+                        // slots done and, when the producing SOP (the
+                        // program's terminal step — it resolves it from the
+                        // program itself, since this cleanup's setup section
+                        // already released the head's source with the
+                        // reserved set) declared OutputPcPolicy::
+                        // DecodeBackEdge, claims and publishes the next
+                        // [M,1] token-id block in the same breath —
+                        // no daemon CTA, no poll latency. Inert unless
+                        // KvConfigure ran (decode_ctl null / enabled==0).
+                        // Runs BEFORE the publish flip: the back edge still
+                        // READS this block (sidecar seq/pos for the demux,
+                        // head payload for the token), and B_READY is exactly
+                        // when the host drain stops being a pure reader — its
+                        // token-id clear (io_interface) and payload clear
+                        // (MoveDataToHost) are async memsets that raced the
+                        // post-publish read (cloud repro 2026-10-10: the
+                        // sidecar arrived zeroed at the demux, the row
+                        // ghost-bound to an unbound slot, chain starved; the
+                        // seq!=0 resolve guard only made it visible). Reads
+                        // before the flip are exclusive to this CTA under the
+                        // same #164 discipline that orders the status word.
+                        // Residual: the next feed is admitted before this
+                        // terminal becomes host-visible, so a CTA preempted
+                        // between the two for longer than a full step could
+                        // deliver step k+1 to the client before step k (never
+                        // observed). The back-pressure wait cannot cause
+                        // this: it sits before the next feed's admission, so
+                        // it only pushes both events apart, in order.
+                        tapid::DecodeBackEdge(cleaning_output);
                         // #164: mirror FIRST (release), authoritative LAST. The
                         // mirror store as a device-scope release orders ahead of
                         // the authoritative release store, so a concurrent host
