@@ -231,6 +231,7 @@ int tapid_abi_sizes(uint32_t* out, size_t n)
         (uint32_t)MAX_RECV_RING_DEPTH_CAP,       // 22
         (uint32_t)sizeof(tapid::ps::ParallelPlan), // 23
         (uint32_t)sizeof(TapidExpertWeightSpec), // 24 (append-only)
+        (uint32_t)N_ROWS_BUFFER,                // 25 (actual compiled row capacity)
     };
     const int count = (int)(sizeof(kValues) / sizeof(kValues[0]));
     if (out == nullptr) return count;          // query the count with a null buffer

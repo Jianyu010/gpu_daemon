@@ -14,23 +14,24 @@ namespace tapid::capacity {
 // (grid == 132 == SM count) and 132 hang. See the residency guard in
 // src/core/host_side/device_agent.cu, and issue #184 for making this
 // runtime-derived instead of compile-time.
-// Deployment profiles override via -D — build-profile values, not core
-// edits: `make PROFILE=a100` sets 99 for the A100 cloud node (108 SMs);
-// the default below is the dev envelope.
+// Both nightly capacity knobs and upstream deployment-profile aliases are
+// accepted. An explicit TAPID_WORKERS takes precedence over its alias.
+#ifndef TAPID_WORKERS
 #ifndef TAPID_WORKERS_PER_DEVICE
 #define TAPID_WORKERS_PER_DEVICE 120u
 #endif
-inline constexpr uint32_t kWorkersPerDevice = TAPID_WORKERS_PER_DEVICE;
-inline constexpr uint32_t kThreadsPerWorker = 256u;
-// Carrier envelope row capacity (multiple of the private 128-row micro-tile
-// used by the body implementations). Deployment profiles override via -D:
-// PROFILE=a100 sets 2560 — every DataBlock scales with this row count
-// (680 -> 170 MiB each; the 24-block pool drops ~12.3 GiB), which matters on
-// the nearly-full 80 GB A100 where the vLLM weight arena is co-resident.
+#define TAPID_WORKERS TAPID_WORKERS_PER_DEVICE
+#endif
 #ifndef TAPID_MAX_TOKENS
 #define TAPID_MAX_TOKENS 10240u
 #endif
+inline constexpr uint32_t kWorkersPerDevice = TAPID_WORKERS;
+inline constexpr uint32_t kThreadsPerWorker = 256u;
 inline constexpr uint32_t kMaxTokens = TAPID_MAX_TOKENS;
+static_assert(kWorkersPerDevice > 0 && kWorkersPerDevice <= 120,
+              "WORKERS must fit the supported storage envelope");
+static_assert(kMaxTokens > 0 && kMaxTokens <= 10240 && kMaxTokens % 128 == 0,
+              "MAX_TOKENS must be a positive multiple of 128 up to 10240");
 inline constexpr uint32_t kListGroupCap = kWorkersPerDevice;
 inline constexpr uint32_t kMaxStagesPerNode = 7u;
 // Dynamic-smem reservation of the persistent worker launch (omni_entry).

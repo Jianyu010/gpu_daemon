@@ -17,12 +17,17 @@
 // carried by HostScheduler::active_device_count() on the host and
 // d_config.active_device_count on the device. Semantic loops/bounds must use
 // the active count; MAX_DEVICES is only for array extents and clearing.
-static const size_t MAX_DEVICES                 = 4;   // L20X-4 node: 4 GPUs (4-way EP, AFD 1+3)
+#ifndef TAPID_MAX_DEVICES
+#define TAPID_MAX_DEVICES 8
+#endif
+static const size_t MAX_DEVICES = TAPID_MAX_DEVICES;
+static_assert(MAX_DEVICES >= 1 && MAX_DEVICES <= 8,
+              "ParallelPlan stores group masks in eight bits");
 static const size_t EXPERT_DIM_0              = 8192;
 static const size_t EXPERT_DIM_1              = EXPERT_DIM_0;
-static const size_t N_LOCAL_EXPERT_PER_DEVICE = 64;    // Qwen3.6: 256 routed experts / 4-way EP shard
+static const size_t N_LOCAL_EXPERT_PER_DEVICE = 256 / MAX_DEVICES;
 static const size_t MATRIX_BYTES              = sizeof(float) * EXPERT_DIM_0 * EXPERT_DIM_1;
-static const size_t TOTAL_NUM_EXPERT          = MAX_DEVICES * N_LOCAL_EXPERT_PER_DEVICE;
+static const size_t TOTAL_NUM_EXPERT          = 256;  // expert identity is independent of GPU capacity
 
 // --- Worker / Thread layout ---
 // The persistent omni kernel consumes one CTA per SM at its current register
@@ -110,17 +115,17 @@ static const size_t N_ROWS_BUFFER     = tapid::capacity::kMaxTokens;
 // EXPERT_DIM_0 was the wrong width here the moment TOKEN_COL_CAP stopped aliasing it
 // (data_substrate.cuh static_asserts the equality this restores).
 static const size_t BUFFER_SIZE       = sizeof(float) * N_ROWS_BUFFER * TOKEN_COL_CAP;
-// Issue #187 TP2 K-scan: the terminal pool count must be >= the largest in-flight
-// quota a benchmark admits (K=16 requests). 15 admitted at most 15 concurrent
-// terminal pipelines, so the K=16 wave would stall on the 16th MoveIn until a
-// slot recycled. Bumped 15 -> 16 in the cap commit.
-// Deployment profiles override via -D: PROFILE=a100 sets 8 — each buffer is BUFFER_SIZE (~680 MiB at 10240 rows), and both
-// terminal pools scale with this depth, so the ring is the first thing an
-// 80 GB card co-resident with the vLLM weight arena runs out of room for.
+// Keep K=16 as the core default. Accept upstream profile aliases while
+// preserving explicit small MoE pools; all ABI participants share these flags.
+#ifndef TAPID_TOKEN_BUFFERS
 #ifndef TAPID_N_TOKEN_BUFFER
 #define TAPID_N_TOKEN_BUFFER 16
 #endif
-static const size_t N_TOKEN_BUFFER    = TAPID_N_TOKEN_BUFFER;  // ring of input buffers; must be >= 2
+#define TAPID_TOKEN_BUFFERS TAPID_N_TOKEN_BUFFER
+#endif
+static const size_t N_TOKEN_BUFFER    = TAPID_TOKEN_BUFFERS;
+static_assert(N_TOKEN_BUFFER >= 2 && N_TOKEN_BUFFER <= 16,
+              "TOKEN_BUFFERS must be 2..16; all ABI participants must use the same value");
 static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
 
 // --- Phase 3 runtime pipeline control ---
