@@ -111,7 +111,7 @@ All 392 endpoint hashes also match the frozen full control. This verifies native
 - **Purpose:** Align normalization and routing arithmetic with the pinned HF reference.
 - **Changes:** Replace the relevant normalization/router reduction orders, retain diagnostic accumulation modes and probability-ordered slots, and reserve warp-row shared memory for every applicable router mode. Defer probes that depend on later native symbols to #224.
 - **Accuracy/correctness:** Frozen feature ablation `no_router_norm` fails first at L28/T1024. Final relative RMS=2.83692%, max abs=2.7661, out-of-tolerance elements=586,779. The matching all-feature ON control passes; final T1024 relative RMS/max abs/bad elements are zero. This is removal from a complete stack, not proof that this intermediate PR alone passes full48.
-- **Performance:** Four-layer prefill P50 OFF→ON: T1024 1137.511→1033.337 ms (-9.16%); T64 309.177→205.455 ms (-33.55%). Each side has 21 profile-off samples. 
+- **Performance:** Four-layer prefill P50 OFF→ON: T1024 1137.511→1033.337 ms (-9.16%); T64 309.177→205.455 ms (-33.55%). Each side has 21 profile-off samples.
 - **Full CPU evidence:** 393 passed, 10 skipped in 4.41s. Recorded test commit `bbfce0feb1801eef54ba5f58f4e28ce3314e09e0`. Inspected head `5fd6fcef0a7f7836d65903ff73f59fd4e2cd6758`; base `codex/besttoolbox-1013-moe-profile-window`.
 - **Audit delta:** only EOF whitespace differs in Python source from the previously submitted/tested head; parsed ASTs are identical. The complete evidence branch is rerun after cleanup.
 - **Online gate:** the old trusted default-branch trace parser blocks architecture until #232 lands and fresh runs use it. Independent current-head review/GPU smoke remain pending.
@@ -151,7 +151,7 @@ All 392 endpoint hashes also match the frozen full control. This verifies native
 - **Purpose:** Align routed and shared expert FFN arithmetic using actual expert spans.
 - **Changes:** Select GateUp/SiLU and Down reduction orders by the full contiguous expert span length, including small-M vector cases. Assert hidden=3072/intermediate=1024/256 threads and retain generic fallbacks. MOE_HF_FFN is opt-in and calibrated to sm80/Torch 2.6; shared GateUp's HF path is T1024-specific.
 - **Accuracy/correctness:** Frozen feature ablation `no_expert_ffn` fails first at L22/T1024. Final relative RMS=6.37612%, max abs=6.53988, out-of-tolerance elements=834,761. The matching all-feature ON control passes; final T1024 relative RMS/max abs/bad elements are zero. This is removal from a complete stack, not proof that this intermediate PR alone passes full48.
-- **Performance:** Four-layer prefill P50 OFF→ON: T1024 817.912→1032.826 ms (+26.28%); T64 157.513→205.768 ms (+30.64%). Each side has 21 profile-off samples. 
+- **Performance:** Four-layer prefill P50 OFF→ON: T1024 817.912→1032.826 ms (+26.28%); T64 157.513→205.768 ms (+30.64%). Each side has 21 profile-off samples.
 - **Full CPU evidence:** 393 passed, 10 skipped in 4.45s. Recorded test commit `1bed3246fddc2f11ffc86fa64dac03454a8ffa2d`. Inspected head `9d941d054947e4a9049f866138176478e2de8414`; base `codex/besttoolbox-1013-precision-fa`.
 - **Audit delta:** only EOF whitespace differs in Python source from the previously submitted/tested head; parsed ASTs are identical. The complete evidence branch is rerun after cleanup.
 - **Online gate:** the old trusted default-branch trace parser blocks architecture until #232 lands and fresh runs use it. Independent current-head review/GPU smoke remain pending.
@@ -171,7 +171,7 @@ All 392 endpoint hashes also match the frozen full control. This verifies native
 - **Purpose:** Reproduce the pinned reference's top-8 ordering when expert probabilities tie.
 - **Changes:** Use the probability-based gather/unstable bitonic tie helper for 256 experts/top-8, without fixed expert IDs. Reject HF tie mode on raw-logit router modes. Make the actual helper host-callable and test rank-eight ties against a captured Torch 2.6 CUDA oracle.
 - **Accuracy/correctness:** Frozen feature ablation `no_topk_ties` fails first at L46/T1024. Final relative RMS=0.20670%, max abs=1.21856, out-of-tolerance elements=2,624. The matching all-feature ON control passes; final T1024 relative RMS/max abs/bad elements are zero. This is removal from a complete stack, not proof that this intermediate PR alone passes full48.
-- **Performance:** Four-layer prefill P50 OFF→ON: T1024 1032.773→1033.337 ms (+0.05%); T64 205.630→205.455 ms (-0.09%). Each side has 21 profile-off samples. 
+- **Performance:** Four-layer prefill P50 OFF→ON: T1024 1032.773→1033.337 ms (+0.05%); T64 205.630→205.455 ms (-0.09%). Each side has 21 profile-off samples.
 - **Full CPU evidence:** 393 passed, 10 skipped in 4.49s. Recorded test commit `4ee5ce7a6167415d18298831943aa382a22acb82`. Inspected head `9ed4c5b2ffbc7dfe38f9638043a0f0681e8c7207`; base `codex/besttoolbox-1013-precision-ep-combine`.
 - **Audit delta:** only EOF whitespace differs in Python source from the previously submitted/tested head; parsed ASTs are identical. The complete evidence branch is rerun after cleanup.
 - **Online gate:** the old trusted default-branch trace parser blocks architecture until #232 lands and fresh runs use it. Independent current-head review/GPU smoke remain pending.
