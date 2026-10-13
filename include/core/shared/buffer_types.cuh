@@ -1133,6 +1133,9 @@ struct ScoreBoard {
     // one bucket per routed expert plus shared and SELF. Count/prefix/scatter
     // stages are separated by full barriers, so each body owns one phase.
     uint32_t ep_route_counts[MAX_DEVICES][MAX_EXPERTS_PER_LAYER + 2u]{};
+    // Placement can change after count. Scatter must consume the same owner
+    // set or its cursors no longer describe the destination reservations.
+    uint32_t ep_owner_masks[MAX_EXPERTS_PER_LAYER]{};
     volatile uint32_t active_workers[N_WORKERS_PER_DEVICE]; // bit map for workers working on this job
     cuda::atomic<uint32_t, cuda::thread_scope_device> in_use;
 
@@ -1171,13 +1174,18 @@ struct ExpertRouterMap {
     // should be a 2D map. For demo purpose, I just did arrays of uint32_t for expert availability on each device
     // no lock design -- only providers would modify the (transposed) array of their corresponding gpu
     uint32_t expert_to_devices[MAX_EXPERT_ID][MAX_DEVICES];
+    // Real MoE bindings are layer-specific. The legacy matrix demo continues
+    // to use the map above; it cannot advertise a missing real layer weight.
+    uint32_t layer_expert_to_devices[MAX_LAYERS][MAX_EXPERTS_PER_LAYER][MAX_DEVICES];
+    uint32_t layer_table_bound[MAX_DEVICES];
 };
 
 // C-EP1/issue #188: compute one device's ExpertRouterMap column from a bound
 // ExpertWeightTable. Pure and host-side — writes ONLY expert_to_devices[e][logical_id].
-// The map has no layer dimension, so a routed expert is published only when it is
-// resident across EVERY active layer of the table; a heterogeneous placement
-// publishes nothing rather than mis-route. The shared expert (id ==
+// The legacy map publishes only experts resident across EVERY active layer.
+// The real EP map publishes each (layer, expert) independently, so adding one
+// hot layer's replica does not require replicating that expert in all 48 layers.
+// The shared expert (id ==
 // MAX_EXPERTS_PER_LAYER) is deliberately skipped: it has no map slot
 // (MAX_EXPERT_ID == MAX_EXPERTS_PER_LAYER) and resolves via the SHARED_EXPERT_ID
 // self-lane path in ResolveExpertOwner. `active_layers` is the number of leading
@@ -1186,6 +1194,11 @@ struct ExpertRouterMap {
 __host__ inline void ComputeExpertPlacement(ExpertRouterMap& map, uint32_t logical_id,
                                             const ExpertWeightTable& table)
 {
+    for (uint32_t l = 0; l < (uint32_t)MAX_LAYERS; ++l)
+        for (uint32_t e = 0; e < (uint32_t)MAX_EXPERTS_PER_LAYER; ++e)
+            map.layer_expert_to_devices[l][e][logical_id] =
+                table.local_slot[l][e] != EXPERT_SLOT_UNBOUND ? 1u : 0u;
+    map.layer_table_bound[logical_id] = 1u;
     uint32_t active_layers = 0u;
     for (uint32_t l = 0u; l < (uint32_t)MAX_LAYERS; ++l) {
         bool bound = false;

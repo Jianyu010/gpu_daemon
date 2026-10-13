@@ -139,6 +139,21 @@ static void TestEmptyTableResetsColumnToZero() {
 }
 
 int main() {
+    {
+        ExpertWeightTable t{};
+        ClearTable(t);
+        Bind(t, 0, 7); Bind(t, 1, 11);
+        ExpertRouterMap m{};
+        ComputeExpertPlacement(m, 0, t);
+        report("layer-specific helper cannot claim an unbound layer",
+            m.layer_table_bound[0] == 1 && m.layer_expert_to_devices[0][7][0] == 1 &&
+            m.layer_expert_to_devices[1][7][0] == 0 && m.layer_expert_to_devices[1][11][0] == 1);
+        ClearTable(t);
+        ComputeExpertPlacement(m, 0, t);
+        report("clear revokes every layer-specific helper",
+            m.layer_table_bound[0] == 1 && m.layer_expert_to_devices[0][7][0] == 0 &&
+            m.layer_expert_to_devices[1][11][0] == 0);
+    }
     TestConsistentPlacement();
     TestHeterogeneousPlacementPublishesNothing();
     TestSharedExpertStaysOffRoutedLanes();
