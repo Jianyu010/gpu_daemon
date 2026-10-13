@@ -22,6 +22,19 @@ Run (same env as the prefill tests; TAPID_PY_LIB defaults in-process):
     ... --prompt "The capital of France is" --prompt "写一首关于秋天的诗" \
         --max-tokens 32
 
+The heavy part of main() is factored into three reusable calls so the load
+matrix runner (scripts/benchmark/decode_load_matrix.py) can arm the persistent
+kernel ONCE and sweep many (input length x concurrency) cells in-process:
+
+    session, eos, _ = arm_session(checkpoint, max_len=2048)   # bind+launch+program
+    session.reset_trace(0)                                    # bound the snapshot
+    slot_state = run_sequences(session, seqs, tokenizer, ...) # submit+drain one cell
+    worker_load_report(session, out_dir, stem, title)         # per-cell JSON+PNG
+    for slot in slot_state: session.kv_release(slot)          # slots recycle
+
+TAPID's kernel is persistent and stays resident; nothing in the cell loop
+re-binds weights or re-launches.
+
 Classification of drained rows (head SOP contract): the prefill terminal is
 [T, 2] — one per-position argmax row per prompt token, of which ONLY the last
 row (pos == prompt_len-1) is the sampled token; every decode step's terminal
@@ -54,6 +67,10 @@ from tapid_vllm import TapidVllmSession
 from models.model_assembly.qwen3_6_27b_dense import vllm_adapter
 
 
+class StallError(RuntimeError):
+    """No token from any slot for the stall guard's window; dumps are printed."""
+
+
 def resolve_eos(checkpoint: Path) -> int:
     """eos_token_id straight from config.json (first entry when it is a list)."""
     cfg = json.loads((checkpoint / "config.json").read_text(encoding="utf-8"))
@@ -67,53 +84,31 @@ def resolve_eos(checkpoint: Path) -> int:
     return int(eos)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="TAPID decode smoke: prompt in, timed tokens out, no vLLM"
-    )
-    parser.add_argument("--checkpoint", required=True,
-                        help="Local HF checkpoint dir of Qwen3.6-27B")
-    parser.add_argument("--prompt", action="append", default=[],
-                        help="Prompt text; repeat for concurrent prompts "
-                             "(bounded by the terminal pool, checked after "
-                             "the device opens). Default: the France one.")
-    parser.add_argument("--max-tokens", type=int, default=16,
-                        help="Token budget per prompt (device EOS/budget also "
-                             "stops a slot earlier)")
-    parser.add_argument("--max-len", type=int, default=2048,
-                        help="kv_cache max sequence length (prompt+generated)")
-    parser.add_argument("--gpu", type=int, default=0,
-                        help="Logical device index inside CUDA_VISIBLE_DEVICES")
-    parser.add_argument("--eos", type=int, default=None,
-                        help="Override the eos id read from config.json")
-    parser.add_argument("--timeout-s", type=float, default=60.0,
-                        help="Stall guard: no token from any slot for this "
-                             "long -> debug dump and exit 1")
-    parser.add_argument("--stagger-sec", type=float, default=0.0,
-                        help="Sleep this long before each prompt's "
-                             "alloc+submit (except the first), emulating "
-                             "real-world arrival gaps; 0 = back-to-back")
-    parser.add_argument("--audit", action="store_true",
-                        help="Print the kv_cache descriptor audit at the end")
-    args = parser.parse_args()
+def synthetic_ids(n_tokens: int) -> list[int]:
+    """Deterministic non-EOS token ids for a length-pinned synthetic prompt.
 
-    prompts = args.prompt or ["The capital of France is"]
-    checkpoint = Path(args.checkpoint)
-    eos = args.eos if args.eos is not None else resolve_eos(checkpoint)
+    The device gathers vocab rows from the ids themselves (review 1.3), so
+    content is irrelevant to the load; ids stay in [7, 100007) — well under
+    the Qwen vocab and clear of the real eos ids (151643/151645), so a
+    synthetic run can never trip an early EOS stop.
+    """
+    return [(i * 104729 + 7) % 100000 + 7 for i in range(n_tokens)]
 
-    from transformers import AutoTokenizer
-    tokenizer = AutoTokenizer.from_pretrained(str(checkpoint))
 
-    # ---- arm: bind -> launch -> program -> configure (runner order) ----
-    session = TapidVllmSession([args.gpu])
+def arm_session(checkpoint, gpu: int = 0, max_len: int = 2048,
+                eos: int | None = None):
+    """bind -> launch -> set_program -> configure_decode (the runner order).
+
+    The expensive half of the setup (weight arena upload) happens here ONCE;
+    every later run_sequences on the returned session reuses the resident
+    persistent kernel. Returns (session, eos, max_slots).
+    """
+    checkpoint = Path(checkpoint)
+    eos = eos if eos is not None else resolve_eos(checkpoint)
+    session = TapidVllmSession([gpu])
     # N_TERMINAL is an INDEX into the abi sizes table (see _configure_tapid_
     # decode in the vLLM runner); the pool size is the value stored at it.
     max_slots = int(session.abi[N_TERMINAL])
-    if len(prompts) > max_slots:
-        raise SystemExit(
-            f"{len(prompts)} prompts but only {max_slots} decode slots; "
-            f"drop some --prompt flags"
-        )
     t0 = time.perf_counter()
     weights = vllm_adapter.load_decoder_weights(checkpoint)
     tail = vllm_adapter.load_decode_tail_weights(checkpoint)
@@ -133,29 +128,43 @@ def main() -> int:
         timeout_ms=600_000,
     )
     vllm_adapter.configure_decode(
-        session, max_slots=max_slots, max_len=args.max_len, eos_id=eos
+        session, max_slots=max_slots, max_len=max_len, eos_id=eos
     )
-    print(f"armed: eos={eos}, slots={max_slots}, max_len={args.max_len}",
+    print(f"armed: eos={eos}, slots={max_slots}, max_len={max_len}",
           flush=True)
+    return session, eos, max_slots
 
-    # ---- submit every prefill up front: real slot-level concurrency ----
+
+def run_sequences(session: TapidVllmSession, seqs, tokenizer, *,
+                  max_tokens: int, max_len: int, eos: int,
+                  timeout_s: float = 60.0, stagger_sec: float = 0.0):
+    """Submit every prefill up front, then drain all slots to completion.
+
+    ``seqs`` is a list of ("syn", n_tokens) / ("text", prompt) pairs in
+    submission order — slot-level concurrency is exactly len(seqs). Returns
+    the per-slot state dict; raises StallError (after dumping device state)
+    when no slot produces a token for ``timeout_s``.
+    """
     t_arm_done = time.perf_counter()
     slot_state: dict[int, dict] = {}
-    for slot, text in enumerate(prompts):
-        if args.stagger_sec > 0 and slot > 0:
-            time.sleep(args.stagger_sec)
-        ids = tokenizer(text).input_ids
+    for slot, (kind, val) in enumerate(seqs):
+        if stagger_sec > 0 and slot > 0:
+            time.sleep(stagger_sec)
+        if kind == "syn":
+            ids, text = synthetic_ids(int(val)), f"<synthetic:{val}tok>"
+        else:
+            ids, text = tokenizer(val).input_ids, val
         prompt_len = len(ids)
-        if prompt_len + args.max_tokens > args.max_len:
+        if prompt_len + max_tokens > max_len:
             print(f"[slot {slot}] WARNING: prompt_len({prompt_len}) + "
-                  f"max_tokens({args.max_tokens}) > max_len({args.max_len}); "
+                  f"max_tokens({max_tokens}) > max_len({max_len}); "
                   f"the device budget will cut the sequence short",
                   file=sys.stderr)
         # Review 1.3: submit TOKEN IDS as [T, 1] F32 — the program's entry
         # Embed SOP gathers the vocabulary rows on-device. A plain python list
         # costs nothing at this size and JITs nothing after the persistent
         # kernel went resident.
-        session.kv_alloc(slot, prompt_len, args.max_tokens)
+        session.kv_alloc(slot, prompt_len, max_tokens)
         session.submit(slot, ids, prompt_len, 1, dtype=DTYPE_F32)
         slot_state[slot] = {
             "ids": ids, "prompt_len": prompt_len, "text": text,
@@ -163,7 +172,7 @@ def main() -> int:
             "t_first": None, "t_last": None,
         }
         print(f"[slot {slot}] prefill submitted: prompt_len={prompt_len} "
-              f"budget={args.max_tokens}", flush=True)
+              f"budget={max_tokens}", flush=True)
 
     # ---- drain loop: round-robin the slots until each is done ----
     active = set(slot_state)
@@ -179,7 +188,7 @@ def main() -> int:
                 # cover it, not just the decode tail (long-prompt crash,
                 # review #190 §3 T5).
                 payload, rows, cols, mirrors = session.fetch_with_token_ids(
-                    slot, 2 * (prompt_len + args.max_tokens + 8),
+                    slot, 2 * (prompt_len + max_tokens + 8),
                     timeout_ms=200,
                 )
             except TapidError as exc:
@@ -220,14 +229,14 @@ def main() -> int:
                           f"{len(st['generated'])} tokens", flush=True)
                     active.discard(slot)
                     break
-                if len(st["generated"]) >= args.max_tokens:
+                if len(st["generated"]) >= max_tokens:
                     print(f"[slot {slot}] budget reached "
-                          f"({args.max_tokens} tokens)", flush=True)
+                          f"({max_tokens} tokens)", flush=True)
                     active.discard(slot)
                     break
-        if not progressed and time.perf_counter() - last_progress > args.timeout_s:
+        if not progressed and time.perf_counter() - last_progress > timeout_s:
             waiting = {s: len(slot_state[s]["generated"]) for s in sorted(active)}
-            print(f"STALL: no token for {args.timeout_s:.0f}s; pending slots "
+            print(f"STALL: no token for {timeout_s:.0f}s; pending slots "
                   f"(generated so far): {waiting}; dumping device state",
                   file=sys.stderr)
             # Stall diagnosis: the per-slot turn ledger (feeds/turn_wm) says
@@ -245,15 +254,22 @@ def main() -> int:
             session.debug_dump()
             time.sleep(3.0)
             session.debug_dump()
-            return 1
+            raise StallError(
+                f"no token for {timeout_s:.0f}s; pending: {waiting}")
 
-    # ---- report ----
-    wall_arm = time.perf_counter() - t_arm_done
-    print(f"\nall {len(slot_state)} prompt(s) done in {wall_arm:.2f}s "
-          f"(incl. arm)", flush=True)
+    print(f"\nall {len(slot_state)} sequence(s) done in "
+          f"{time.perf_counter() - t_arm_done:.2f}s (submit+drain)",
+          flush=True)
+    return slot_state
+
+
+def print_report(session: TapidVllmSession, slot_state: dict, tokenizer,
+                 audit: bool = False) -> None:
+    """Per-slot token/timing summary (same lines decode_smoke always printed)."""
     for slot, st in sorted(slot_state.items()):
         n = len(st["generated"])
-        gen = tokenizer.decode(st["generated"], skip_special_tokens=False)
+        gen = (tokenizer.decode(st["generated"], skip_special_tokens=False)
+               if tokenizer is not None else "<no tokenizer: synthetic ids>")
         ttft = (st["t_first"] - st["t_submit"]) if st["t_first"] else float("nan")
         decode_t = (st["t_last"] - st["t_first"]) if n > 1 else 0.0
         rate = (n - 1) / decode_t if n > 1 and decode_t > 0 else float("nan")
@@ -262,8 +278,175 @@ def main() -> int:
         print(f"[slot {slot}] text: {gen!r}")
         print(f"[slot {slot}] ttft={ttft * 1e3:.1f}ms "
               f"decode={decode_t:.3f}s ({n - 1} steps, {rate:.1f} tok/s)")
-    if args.audit:
+    if audit:
         print("\nkv_audit:\n" + session.kv_audit())
+
+
+def worker_load_report(session: TapidVllmSession, out_dir, stem: str,
+                       title: str):
+    """Decode the trace ring into the whole-flow load graph + busy table.
+
+    Writes ``<stem>.json`` (intervals + stats) and ``<stem>.png`` (Gantt) into
+    ``out_dir``; returns the payload dict, or None when the ring held no
+    worker records.
+    """
+    from tapid.bench.worker_gantt import (
+        format_busy_table, try_render_worker_gantt, worker_busy_stats,
+    )
+
+    intervals = session.read_worker_intervals(0)
+    if not intervals:
+        print("\nworker-load: no WorkerStart/WorkerEnd records in the "
+              "trace ring — was the library built with "
+              "TAPID_TEST_PIPELINE_TRACE, and did any job run?", flush=True)
+        return None
+    # Big-cell guard: a fully-captured in1024 x 8 cell carries millions of
+    # intervals — the intervals array alone would be a multi-hundred-MB JSON
+    # and the Gantt a minutes-long render. Above the limit, keep the stats
+    # (JSON still feeds summary.csv/md) and skip the interval array + Gantt.
+    _FULL_DUMP_INTERVAL_LIMIT = 2_000_000
+    full_dump = len(intervals) <= _FULL_DUMP_INTERVAL_LIMIT
+    if not full_dump:
+        print(f"\nworker-load: {len(intervals)} intervals > "
+              f"{_FULL_DUMP_INTERVAL_LIMIT} — writing stats-only JSON, "
+              f"skipping the Gantt PNG", flush=True)
+    t0_ns = min(iv["start_ns"] for iv in intervals)
+    stats = worker_busy_stats(intervals)
+    print("\nworker-load (prefill + decode, whole flow):\n"
+          + format_busy_table(stats), flush=True)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    gantt = (try_render_worker_gantt(intervals, t0_ns, out_dir / f"{stem}.png",
+                                     title)
+             if full_dump else None)
+    payload = {
+        "baseline_ns": t0_ns,
+        "span_ms": stats["span_ms"],
+        "overall_busy_pct": stats["overall_busy_pct"],
+        "workers": stats["workers"],
+        "per_op_ms": stats["per_op_ms"],
+        "gantt_png": str(gantt) if gantt else None,
+        "intervals": [
+            {
+                "worker": iv["worker"], "func_name": iv["func_name"],
+                "func_id": iv["func_id"], "stage": iv["stage"],
+                "job_id": iv["job_id"], "sb_idx": iv["sb_idx"],
+                "start_us": (iv["start_ns"] - t0_ns) / 1000.0,
+                "end_us": (iv["end_ns"] - t0_ns) / 1000.0,
+                "ns": iv["ns"],
+            }
+            for iv in intervals
+        ] if full_dump else [],
+    }
+    json_path = out_dir / f"{stem}.json"
+    json_path.write_text(json.dumps(payload, indent=1), encoding="utf-8")
+    print(f"worker-load: {json_path}"
+          + (f" + {gantt}" if gantt
+             else ("" if not full_dump else " (matplotlib missing, no PNG)")),
+          flush=True)
+    return payload
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="TAPID decode smoke: prompt in, timed tokens out, no vLLM"
+    )
+    parser.add_argument("--checkpoint", required=True,
+                        help="Local HF checkpoint dir of Qwen3.6-27B")
+    parser.add_argument("--prompt", action="append", default=[],
+                        help="Prompt text; repeat for concurrent prompts "
+                             "(bounded by the terminal pool, checked after "
+                             "the device opens). Default: the France one.")
+    parser.add_argument("--n-input-tokens", type=int, action="append",
+                        default=[],
+                        help="Synthetic prompt of exactly N token ids (no "
+                             "tokenizer, deterministic non-EOS ids — the "
+                             "device gathers vocab rows on-device, so content "
+                             "is irrelevant to the load). Repeat for "
+                             "concurrent sequences; the load matrix runner "
+                             "uses this to pin input length 4/16/64/1024.")
+    parser.add_argument("--max-tokens", type=int, default=16,
+                        help="Token budget per prompt (device EOS/budget also "
+                             "stops a slot earlier)")
+    parser.add_argument("--max-len", type=int, default=2048,
+                        help="kv_cache max sequence length (prompt+generated)")
+    parser.add_argument("--gpu", type=int, default=0,
+                        help="Logical device index inside CUDA_VISIBLE_DEVICES")
+    parser.add_argument("--eos", type=int, default=None,
+                        help="Override the eos id read from config.json")
+    parser.add_argument("--timeout-s", type=float, default=60.0,
+                        help="Stall guard: no token from any slot for this "
+                             "long -> debug dump and exit 1")
+    parser.add_argument("--stagger-sec", type=float, default=0.0,
+                        help="Sleep this long before each prompt's "
+                             "alloc+submit (except the first), emulating "
+                             "real-world arrival gaps; 0 = back-to-back")
+    parser.add_argument("--audit", action="store_true",
+                        help="Print the kv_cache descriptor audit at the end")
+    parser.add_argument("--worker-load", action="store_true",
+                        help="Profile the WHOLE flow's worker occupancy: reset "
+                             "the device trace ring before the prefill submit, "
+                             "then after the run decode WorkerStart/WorkerEnd "
+                             "(and Cleanup) intervals into a load graph PNG "
+                             "and a per-worker busy-percentage table. Needs a "
+                             "TAPID_TEST_PIPELINE_TRACE build (pyshim is one).")
+    parser.add_argument("--worker-load-dir",
+                        default=str(_TAPID_REPO / "bench_results"
+                                    / "decode_smoke"),
+                        help="Directory for the worker-load JSON + PNG "
+                             "(default: <repo>/bench_results/decode_smoke)")
+    args = parser.parse_args()
+
+    # Sequences in submission order: synthetic token-id runs first (--n-input-
+    # tokens; the load matrix runner pins input length with these), then text
+    # prompts. No sequences at all -> the France default, as before.
+    seqs: list[tuple[str, object]] = (
+        [("syn", n) for n in args.n_input_tokens]
+        + [("text", t) for t in (args.prompt or ["The capital of France is"])]
+    )
+    checkpoint = Path(args.checkpoint)
+    eos = args.eos if args.eos is not None else resolve_eos(checkpoint)
+
+    tokenizer = None
+    if any(kind == "text" for kind, _ in seqs):
+        from transformers import AutoTokenizer
+        tokenizer = AutoTokenizer.from_pretrained(str(checkpoint))
+
+    session, eos, max_slots = arm_session(checkpoint, gpu=args.gpu,
+                                          max_len=args.max_len, eos=eos)
+    if len(seqs) > max_slots:
+        raise SystemExit(
+            f"{len(seqs)} sequences but only {max_slots} decode slots; "
+            f"drop some --prompt / --n-input-tokens flags"
+        )
+
+    # ---- worker-load profile: bound the trace snapshot to this run ----
+    if args.worker_load:
+        session.reset_trace(0)
+        print("worker-load: trace ring reset", flush=True)
+
+    try:
+        slot_state = run_sequences(
+            session, seqs, tokenizer,
+            max_tokens=args.max_tokens, max_len=args.max_len, eos=eos,
+            timeout_s=args.timeout_s, stagger_sec=args.stagger_sec,
+        )
+    except StallError as exc:
+        print(f"decode_smoke: {exc}", file=sys.stderr)
+        return 1
+
+    print_report(session, slot_state, tokenizer, audit=args.audit)
+
+    # ---- worker-load report: the WHOLE flow's per-worker occupancy ----
+    if args.worker_load:
+        worker_load_report(
+            session, args.worker_load_dir,
+            stem=(f"worker_load_seq{len(seqs)}_in"
+                  f"{max(st['prompt_len'] for st in slot_state.values())}"
+                  f"_maxtok{args.max_tokens}"),
+            title=(f"worker load — {len(seqs)} seq(s), "
+                   f"max {args.max_tokens} tokens"),
+        )
 
     for slot in slot_state:
         session.kv_release(slot)
