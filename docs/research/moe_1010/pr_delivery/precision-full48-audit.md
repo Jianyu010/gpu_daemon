@@ -10,7 +10,7 @@ The frozen combined implementation was validated on real A800 GPUs before these 
 
 Frozen evidence: [precision report](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/PRECISION_20261013.md)
 
-CPU checks for this scope: `python -m py_compile python/tapid/bench/qwen35/qwen35_122b_streamed.py python/tapid/bench/qwen35/qwen35_122b_streamed_identity.py; full Python unit suite`. Per-branch results are recorded in the PR body.
+CPU checks for this scope: `python -m py_compile python/benchmarks/qwen35/qwen35_122b_streamed.py python/benchmarks/qwen35/qwen35_122b_streamed_identity.py; full Python unit suite`. Per-branch results are recorded in the PR body.
 
 Frozen T4/T32/T64/T1024 runs pass the original atol=0.01/rtol=0.01 gate twice. T1024 all-layer outputs and final norm match HF bytes; short-sequence HF byte identity is not claimed. This is streamed validation, not a fully resident 48-layer prompt-to-token generation benchmark. Raw frozen evidence links belong to BESTTOOLBOX/gpu_daemon@98e1004 even when the document is reviewed in Jianyu's repository.
 

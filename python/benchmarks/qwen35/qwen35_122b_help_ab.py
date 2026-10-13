@@ -15,7 +15,7 @@ import statistics
 import sys
 import time
 
-ROOT = Path(__file__).resolve().parents[4]
+ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT), str(ROOT / "python"), str(Path(__file__).parent)]
 from tapid.bench.moe_acceptance import (atomic_json, expert_compute_evidence,
     expert_job_count, run_provenance, sha256_file)
