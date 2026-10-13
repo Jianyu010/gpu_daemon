@@ -22,10 +22,13 @@ namespace tapid::capacity {
 // N_OMNI_LAUNCH_SM_HEADROOM boundary. If an A100 run still hangs at launch,
 // drop to 98 (PROFILE=a100 N_WORKERS=98) and re-measure — the residency guard
 // turns the mismatch into a fail-fast error, not a hang.
+#ifndef TAPID_WORKERS
 #ifndef TAPID_WORKERS_PER_DEVICE
 #define TAPID_WORKERS_PER_DEVICE 120u
 #endif
-inline constexpr uint32_t kWorkersPerDevice = TAPID_WORKERS_PER_DEVICE;
+#define TAPID_WORKERS TAPID_WORKERS_PER_DEVICE
+#endif
+inline constexpr uint32_t kWorkersPerDevice = TAPID_WORKERS;
 inline constexpr uint32_t kThreadsPerWorker = 256u;
 // Carrier envelope row capacity (multiple of the private 128-row micro-tile
 // used by the body implementations). Deployment profiles override via -D:
@@ -36,6 +39,10 @@ inline constexpr uint32_t kThreadsPerWorker = 256u;
 #define TAPID_MAX_TOKENS 10240u
 #endif
 inline constexpr uint32_t kMaxTokens = TAPID_MAX_TOKENS;
+static_assert(kWorkersPerDevice > 0 && kWorkersPerDevice <= 120,
+              "WORKERS must fit the supported storage envelope");
+static_assert(kMaxTokens > 0 && kMaxTokens <= 10240 && kMaxTokens % 128 == 0,
+              "MAX_TOKENS must be a positive multiple of 128 up to 10240");
 inline constexpr uint32_t kListGroupCap = kWorkersPerDevice;
 inline constexpr uint32_t kMaxStagesPerNode = 7u;
 // Dynamic-smem reservation of the persistent worker launch (omni_entry).

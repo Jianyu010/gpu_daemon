@@ -120,10 +120,15 @@ static const size_t BUFFER_SIZE       = sizeof(float) * N_ROWS_BUFFER * TOKEN_CO
 // sets 8 — each buffer is BUFFER_SIZE (~680 MiB at 10240 rows), and both
 // terminal pools scale with this depth, so the ring is the first thing an
 // 80 GB card co-resident with the vLLM weight arena runs out of room for.
+#ifndef TAPID_TOKEN_BUFFERS
 #ifndef TAPID_N_TOKEN_BUFFER
 #define TAPID_N_TOKEN_BUFFER 16
 #endif
-static const size_t N_TOKEN_BUFFER    = TAPID_N_TOKEN_BUFFER;  // ring of input buffers; must be >= 2
+#define TAPID_TOKEN_BUFFERS TAPID_N_TOKEN_BUFFER
+#endif
+static const size_t N_TOKEN_BUFFER    = TAPID_TOKEN_BUFFERS;  // ring of input buffers; must be >= 2
+static_assert(N_TOKEN_BUFFER >= 2 && N_TOKEN_BUFFER <= 16,
+              "TOKEN_BUFFERS must be 2..16; all ABI participants must use the same value");
 static const size_t N_SCORE_BOARD     = N_TOKEN_BUFFER;
 
 // --- Phase 3 runtime pipeline control ---
