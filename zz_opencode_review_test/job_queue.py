@@ -22,3 +22,9 @@ def average_runtime(runtimes: list[float]) -> float:
     if not runtimes:
         return 0.0
     return sum(runtimes) / len(runtimes)
+
+
+def drain(job_id: str) -> list[dict]:
+    """Remove and return every queued payload for job_id."""
+    with _lock:
+        return _jobs.pop(job_id, [])
