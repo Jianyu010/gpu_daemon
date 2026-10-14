@@ -1,0 +1,56 @@
+name: OpenCode Review
+
+# Security model (self-hosted runner inside the company network):
+# - pull_request_target runs THIS file from the default branch, so a PR cannot change
+#   what runs on the runner by editing the workflow.
+# - Nothing from the PR is checked out or executed. The review script on hp-laptop
+#   fetches the diff through the GitHub API as data and sends it to a tool-less OpenCode
+#   agent; its output is validated before posting.
+# - No third-party actions, no secrets, no ${{ }} expressions inside `run:`. Untrusted
+#   values reach the script only through env.
+# - Automatic runs only for PRs by OWNER/MEMBER/COLLABORATOR. Anyone else's PR is
+#   reviewed only after a maintainer adds the `opencode-review` label.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number to review
+        required: true
+      force:
+        description: Review again even if this commit was already reviewed
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  # One review per PR at a time; a newer commit cancels the older run.
+  group: opencode-review-${{ github.repository }}-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'opencode-review') ||
+      (github.event.action != 'labeled' && !github.event.pull_request.draft &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))
+    runs-on: [self-hosted, opencode-review]
+    timeout-minutes: 40
+    steps:
+      - name: Review pull request with OpenCode
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          FORCE: ${{ (github.event.action == 'labeled' || inputs.force) && '1' || '0' }}
+        run: |
+          if [ -z "${OPENCODE_REVIEW_HOME:-}" ] || [ ! -x "$OPENCODE_REVIEW_HOME/bin/review-pr" ]; then
+            echo "::error::This runner has no OpenCode review install (OPENCODE_REVIEW_HOME unset)"
+            exit 1
+          fi
+          exec python3 -I "$OPENCODE_REVIEW_HOME/bin/review-pr"
