@@ -38,6 +38,13 @@ flags=(-Iinclude -I. "-I$TAPID_CCCL_INCLUDE" -std=c++17 -O2 -rdc=true
 "$TAPID_ISOLATION_OUT/dense_moe_coexistence" --require-moe-isolation \
     --golden-dir "$TAPID_ISOLATION_OUT/golden/tiny" \
     > "$TAPID_ISOLATION_OUT/coexistence-f32.log" 2>&1
+grep -Eq '^ALL PASS  +[1-9][0-9]* passed, 0 failed, 0 skipped$' \
+    "$TAPID_ISOLATION_OUT/coexistence-f32.log"
+make MODEL=qwen3_5_122b_moe ARCH="$TAPID_ARCH" \
+    CCCL_INCLUDE="$TAPID_CCCL_INCLUDE" BUILD_DIR="$TAPID_ISOLATION_OUT/build-contract" \
+    qwen35-sop-registration-test > "$TAPID_ISOLATION_OUT/sop-build.log" 2>&1
+"$TAPID_ISOLATION_OUT/build-contract/qwen35_sop_registration_test" \
+    > "$TAPID_ISOLATION_OUT/sop-registration.log" 2>&1
 
 make -j4 MODEL=qwen3_6_27b_dense ARCH="$TAPID_ARCH" WORKERS=80 \
     MAX_DEVICES=8 MAX_TOKENS=10240 TOKEN_BUFFERS=15 \

@@ -210,6 +210,11 @@ __global__ void RunBodyKernel(FuncType op,
     ctx.out_   = out;
     ctx.n_in   = n_in;
     ctx.n_wt   = n_wt;
+    // This direct launcher is outside TP, matching BuildTileCtx's production
+    // defaults. Zero initialization would wrongly suppress the residual.
+    ctx.tp_degree_ = 1u;
+    ctx.tp_rank_ = 0u;
+    ctx.adds_residual_ = true;
     ctx.in_dtype = storage_dtype;
     ctx.out_dtype = storage_dtype;
     for (uint32_t i = 0u; i < MAX_JOB_WEIGHTS; i++) {
