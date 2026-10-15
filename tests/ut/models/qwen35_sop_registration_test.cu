@@ -6,8 +6,8 @@
 #include "tapid/weights.cuh"
 #include "models/model_assembly/qwen3_5_122b_moe/model_spec.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
-#include "models/workerop/qwen3_6_27b_dense/gdn_prefill_e2e.cuh"
-#include "models/workerop/qwen3_6_27b_dense/fa_prefill_e2e.cuh"
+#include "models/workerop/qwen3_5_122b_moe/gdn_prefill_e2e.cuh"
+#include "models/workerop/qwen3_5_122b_moe/fa_prefill_e2e.cuh"
 
 namespace {
 
@@ -44,8 +44,8 @@ int main()
     ok &= Require(final_norm != nullptr, "final RMSNorm node 87 is registered");
     if (!ok) return 1;
 
-    constexpr qwen27b::gdn_e2e::Dims gdn_dims{16u, 128u, 64u, 128u};
-    constexpr qwen27b::fa_e2e::Dims fa_dims{32u, 2u, 256u};
+    constexpr qwen35_122b::mixer::gdn_e2e::Dims gdn_dims{16u, 128u, 64u, 128u};
+    constexpr qwen35_122b::mixer::fa_e2e::Dims fa_dims{32u, 2u, 256u};
     constexpr uint32_t gdn_qkvz =
         2u * gdn_dims.nk * gdn_dims.dk + gdn_dims.nv * gdn_dims.dv +
         gdn_dims.nv * gdn_dims.dv;
@@ -58,16 +58,16 @@ int main()
     ok &= Require(fa_packed == 17408u, "FA packed QKV width is 17408");
 
     ok &= Require(gdn->n_stages == 7u &&
-                      (uint16_t)gdn->stage[0].func == (uint16_t)qwen27b::op::RmsNorm &&
-                      (uint16_t)gdn->stage[1].func == (uint16_t)qwen27b::op::GdnInputProj &&
-                      (uint16_t)gdn->stage[2].func == (uint16_t)qwen27b::op::GdnConvSiLU &&
-                      (uint16_t)gdn->stage[3].func == (uint16_t)qwen27b::op::GdnScanPrep &&
-                      (uint16_t)gdn->stage[4].func == (uint16_t)qwen27b::op::GdnScan &&
-                      (uint16_t)gdn->stage[5].func == (uint16_t)qwen27b::op::GdnGateNorm &&
-                      (uint16_t)gdn->stage[6].func == (uint16_t)qwen27b::op::OutProjAccum,
-                  "GDN registers the seven Qwen3.6 WorkerOP stages in order");
+                      (uint16_t)gdn->stage[0].func == (uint16_t)qwen35_122b::op::RmsNorm &&
+                      (uint16_t)gdn->stage[1].func == (uint16_t)qwen35_122b::op::GdnInputProj &&
+                      (uint16_t)gdn->stage[2].func == (uint16_t)qwen35_122b::op::GdnConvSiLU &&
+                      (uint16_t)gdn->stage[3].func == (uint16_t)qwen35_122b::op::GdnScanPrep &&
+                      (uint16_t)gdn->stage[4].func == (uint16_t)qwen35_122b::op::GdnScan &&
+                      (uint16_t)gdn->stage[5].func == (uint16_t)qwen35_122b::op::GdnGateNorm &&
+                      (uint16_t)gdn->stage[6].func == (uint16_t)qwen35_122b::op::OutProjAccum,
+                  "GDN registers the seven model-private Qwen3.5 WorkerOP stages in order");
     ok &= Require(gdn->stage[0].params.gemm.tile_m ==
-                      qwen27b::gdn_e2e::EncodeParams(gdn_dims) &&
+                      qwen35_122b::mixer::gdn_e2e::EncodeParams(gdn_dims) &&
                       gdn->stage[1].params.gemm.tile_n == gdn_projected &&
                       gdn->stage[2].params.gemm.tile_n == gdn_projected &&
                       gdn->stage[3].params.gemm.tile_n == gdn_projected &&
@@ -86,20 +86,20 @@ int main()
                   "GDN mixer has a registered tiling policy");
 
     ok &= Require(fa->n_stages == 5u &&
-                      (uint16_t)fa->stage[0].func == (uint16_t)qwen27b::op::RmsNorm &&
-                      (uint16_t)fa->stage[1].func == (uint16_t)qwen27b::op::QkvProj &&
-                      (uint16_t)fa->stage[2].func == (uint16_t)qwen27b::op::QkNormRope &&
-                      (uint16_t)fa->stage[3].func == (uint16_t)qwen27b::op::FullAttnPrefill &&
-                      (uint16_t)fa->stage[4].func == (uint16_t)qwen27b::op::FaOutProjAccum,
-                  "FA registers the five Qwen3.6 WorkerOP stages in order");
+                      (uint16_t)fa->stage[0].func == (uint16_t)qwen35_122b::op::RmsNorm &&
+                      (uint16_t)fa->stage[1].func == (uint16_t)qwen35_122b::op::QkvProj &&
+                      (uint16_t)fa->stage[2].func == (uint16_t)qwen35_122b::op::QkNormRope &&
+                      (uint16_t)fa->stage[3].func == (uint16_t)qwen35_122b::op::FullAttnPrefill &&
+                      (uint16_t)fa->stage[4].func == (uint16_t)qwen35_122b::op::FaOutProjAccum,
+                  "FA registers the five model-private Qwen3.5 WorkerOP stages in order");
     ok &= Require(fa->stage[0].params.gemm.tile_m ==
-                      qwen27b::fa_e2e::EncodeParams(fa_dims) &&
+                      qwen35_122b::mixer::fa_e2e::EncodeParams(fa_dims) &&
                       fa->stage[1].params.gemm.tile_n == fa_packed &&
                       fa->stage[2].params.gemm.tile_k == fa_packed &&
                       fa->stage[2].params.gemm.tile_n == fa_packed &&
                       fa->stage[3].params.gemm.tile_n == fa_q &&
                       fa->stage[3].dep ==
-                          qwen27b::fa_e2e::kFullAttnOutputDependency &&
+                          qwen35_122b::mixer::fa_e2e::kFullAttnOutputDependency &&
                       fa->stage[4].params.gemm.tile_k == fa_q &&
                       fa->stage[4].params.gemm.tile_n == kHidden,
                   "FA descriptor carries 32/2/256 metadata and model-sized widths");
@@ -124,7 +124,7 @@ int main()
 
     ok &= Require(final_norm->n_stages == 1u &&
                       (uint16_t)final_norm->stage[0].func ==
-                          (uint16_t)qwen27b::op::RmsNorm &&
+                          (uint16_t)qwen35_122b::op::RmsNorm &&
                       final_norm->stage[0].params.gemm.tile_n == kHidden &&
                       final_norm->stage[0].params.gemm.tile_k == kHidden &&
                       HasRoles(*final_norm, 0u, role::GdnNormScale),
