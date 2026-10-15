@@ -1,0 +1,80 @@
+[
+  {
+    "branch": "codex/besttoolbox-1013-precision-router-norm",
+    "sha": "dd8c90a4e476a59c8df77902f232b1f8905d5c8f",
+    "returncode": 0,
+    "summary": "396 passed, 10 skipped in 5.32s"
+  },
+  {
+    "branch": "codex/besttoolbox-1013-precision-gdn-projections",
+    "sha": "6646512078cc9eaf7de26db98c1bf290fc328a60",
+    "returncode": 0,
+    "summary": "396 passed, 10 skipped in 4.33s"
+  },
+  {
+    "branch": "codex/besttoolbox-1013-precision-gdn-chunk",
+    "sha": "92bf78e6fc1a1a3f393969e6fa0a6d70c4379c26",
+    "returncode": 0,
+    "summary": "396 passed, 10 skipped in 4.29s"
+  },
+  {
+    "branch": "codex/besttoolbox-1013-precision-fa",
+    "sha": "8c4017657b22e046ea2ebdeb7848a1b91e10f3ac",
+    "returncode": 0,
+    "summary": "396 passed, 10 skipped in 4.27s"
+  },
+  {
+    "branch": "codex/besttoolbox-1013-precision-expert-ffn",
+    "sha": "456c25f6fb6248fd964e5699087bd8e3ce3e68e4",
+    "returncode": 0,
+    "summary": "396 passed, 10 skipped in 4.48s"
+  },
+  {
+    "branch": "codex/besttoolbox-1013-precision-ep-combine",
+    "sha": "39df6ed5374df165464bf57da90c48f641f67f13",
+    "returncode": 0,
+    "summary": "396 passed, 10 skipped in 4.42s"
+  },
+  {
+    "branch": "codex/besttoolbox-1013-precision-topk-ties",
+    "sha": "0b659192bda3962184c9643b348cf079ba0feb88",
+    "returncode": 0,
+    "summary": "396 passed, 10 skipped in 4.38s"
+  },
+  {
+    "branch": "codex/besttoolbox-1013-worker-timeline",
+    "sha": "25eca20ae7e301372f69129f65a1b0f97fef33f9",
+    "returncode": 0,
+    "summary": "409 passed, 10 skipped in 4.36s"
+  },
+  {
+    "branch": "codex/besttoolbox-1013-moe-migration",
+    "sha": "09d850601ff60f8f4437b2b8204516a2aec8ca56",
+    "returncode": 0,
+    "summary": "429 passed, 10 skipped in 4.44s"
+  },
+  {
+    "branch": "codex/besttoolbox-1013-simulation-help",
+    "sha": "dfd4d9ec5a4d7626e2a80a83b26e931d41a9365f",
+    "returncode": 0,
+    "summary": "432 passed, 10 skipped in 4.40s"
+  },
+  {
+    "branch": "codex/besttoolbox-1013-precision-full48-audit",
+    "sha": "81fec3e97467f237325914cf57e4f3c5d0e6a5ab",
+    "returncode": 0,
+    "summary": "439 passed, 10 skipped in 4.45s"
+  },
+  {
+    "branch": "codex/besttoolbox-1013-experimental-controller",
+    "sha": "f8879ddf41c1b2bb4f39d36f3cb443956dfc2534",
+    "returncode": 0,
+    "summary": "456 passed, 10 skipped in 4.63s"
+  },
+  {
+    "branch": "codex/besttoolbox-1013-delivery-docs",
+    "sha": "f14d41450d564fc698baee6d77138458fea90e03",
+    "returncode": 0,
+    "summary": "444 passed, 10 skipped in 5.73s"
+  }
+]

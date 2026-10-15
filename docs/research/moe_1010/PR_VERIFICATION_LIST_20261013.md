@@ -2,7 +2,12 @@
 
 October 13, 2026. Scope: #210–#229 and the directly necessary CI repair #232 in Jianyu010/gpu_daemon. PR #231 is a separate benchmark used as a reference; it is not an authored fix in this checklist. Repository documentation remains English.
 
-## What is verified
+> **October 15 update:** The mixer WorkerOPs are now private to the MoE model.
+> [Isolation changes, current tests, and reproduction](QWEN_WORKEROP_ISOLATION_20261015.md)
+> supersede the head/source-identity statements below. The October 13 ablation
+> numbers and inspected SHAs remain historical evidence, not results for the renamed heads.
+
+## Verification recorded on October 13
 
 - All 21 inspected PR diffs pass `git diff --check` after removing five extra EOF blank lines. The cleanup changes no Python AST and no native CUDA/source bytes. No new functionality was added in this audit.
 - The complete current evidence checkout passes **441 CPU tests, 10 skipped**. Actual C++ host replica selection and top-k tie tests also pass. Per-implementation-head full-suite results and their exact tested commits are preserved below; native-library/CUDA/model-dependent skips do not count as GPU passes.
@@ -37,7 +42,7 @@ In the feature table, OFF removes one feature while the other precision features
 
 The matched T1024 ON controls have zero final error. Short ON inputs pass tolerance and repeat identity, without a claim of exact HF bytes. [All P95/sample/body-time and layer details](precision_pr_validation_20261013/PRECISION_PR_DETAILS.md) retain the complete raw-derived tables.
 
-## Complete repaired-stack accuracy
+## Repaired-stack accuracy recorded on October 13
 
 | Tokens | Layers + final norm | Repeats | Final max abs | Final relative RMS | Bad elements | Routes/repeats | All endpoints equal HF bytes |
 |---:|---|---:|---:|---:|---:|---|---|
@@ -48,7 +53,7 @@ The matched T1024 ON controls have zero final error. Short ON inputs pass tolera
 
 All 392 endpoint hashes also match the frozen full control. This verifies native hidden-state propagation, not resident generated-token inference.
 
-## Per-PR purpose, changes and evidence
+## Per-PR purpose, changes and evidence recorded on October 13
 
 ### [PR #210](https://github.com/Jianyu010/gpu_daemon/pull/210) — build(moe): merge the validated development snapshot into issue188 EP
 

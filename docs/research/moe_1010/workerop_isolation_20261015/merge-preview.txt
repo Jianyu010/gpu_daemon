@@ -1,0 +1,47 @@
+d392cd56e05f6ec771d93dd50fe6195299255aea
+100644 9b669c036c9c3931ea70f341908b2ee58aa18aee 1	Makefile
+100644 0bac9cb492f359f009a49406101781720bb944c4 2	Makefile
+100644 5d34a383aad62e0fbed1536bddc64fcab93c940b 3	Makefile
+100644 d8952ddf6f6857eb7f81c021fb1f6d414fa16c94 1	include/core/shared/capacity.cuh
+100644 94733979b43a6e90cd7ced00ae52c7d4305409de 2	include/core/shared/capacity.cuh
+100644 82c03c453deaf592deb17e00ad3bf729e6927e02 3	include/core/shared/capacity.cuh
+100644 f9977e277d65dc7c07925b4a86c5b5d1873bf100 1	include/core/shared/config.cuh
+100644 cb0dd314d5b8f0d76eb4b4df9c064cedc9c4a322 2	include/core/shared/config.cuh
+100644 d0ad7ecb961472abadcf37547aa18bf8051e349d 3	include/core/shared/config.cuh
+100644 6a3d4294ea77c1ef355d22bcb127305dc0a6b774 1	python/tapid/bench/abi.py
+100644 71cad5505b1508c7d07132c75668c8325e293daa 2	python/tapid/bench/abi.py
+100644 771c04ed10b5a74d07cf5d0a888678df7218e9e5 3	python/tapid/bench/abi.py
+100644 e5255e2d18ef8555a0935b640e08cc622b47ebc4 1	src/core/host_side/host_scheduler.cu
+100644 10dd06e45ba4bd946d505271ae8f098f0a3978d8 2	src/core/host_side/host_scheduler.cu
+100644 f5e319995b8855c2654b32c910911cf452753524 3	src/core/host_side/host_scheduler.cu
+100644 8a0ccbe46234807bde73a7b6e2e238c5f99b1aab 1	src/core/host_side/pyshim.cu
+100644 7f88b3f4479aec0fda228226ef9be2043354c2ca 2	src/core/host_side/pyshim.cu
+100644 37fdbc0ec5fc9a35241883c267c1ce13fcb8492c 3	src/core/host_side/pyshim.cu
+100644 23618866987f34e944bac06166ff4a46a8b3b221 1	tests/ut/python/test_bench_abi.py
+100644 b51fa3b194f014a5a1dfd9849f32e3693413306f 2	tests/ut/python/test_bench_abi.py
+100644 130b889a07b05ed57b0cb868241f2b42f1119312 3	tests/ut/python/test_bench_abi.py
+
+Auto-merging Makefile
+CONFLICT (content): Merge conflict in Makefile
+Auto-merging include/core/host_side/device_agent.cuh
+Auto-merging include/core/host_side/host_scheduler.cuh
+Auto-merging include/core/shared/buffer_types.cuh
+Auto-merging include/core/shared/capacity.cuh
+CONFLICT (content): Merge conflict in include/core/shared/capacity.cuh
+Auto-merging include/core/shared/config.cuh
+CONFLICT (content): Merge conflict in include/core/shared/config.cuh
+Auto-merging include/core/shared/device_config.cuh
+Auto-merging include/tapid/worker_op.cuh
+Auto-merging python/tapid/bench/abi.py
+CONFLICT (content): Merge conflict in python/tapid/bench/abi.py
+Auto-merging python/tapid/bench/session.py
+Auto-merging src/core/device_side/daemon/scheduler_daemons.cu
+Auto-merging src/core/host_side/device_agent.cu
+Auto-merging src/core/host_side/host_scheduler.cu
+CONFLICT (content): Merge conflict in src/core/host_side/host_scheduler.cu
+Auto-merging src/core/host_side/io_interface.cu
+Auto-merging src/core/host_side/pyshim.cu
+CONFLICT (content): Merge conflict in src/core/host_side/pyshim.cu
+Auto-merging tests/ut/core/phase3_contracts.cu
+Auto-merging tests/ut/python/test_bench_abi.py
+CONFLICT (content): Merge conflict in tests/ut/python/test_bench_abi.py

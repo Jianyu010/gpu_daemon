@@ -8,6 +8,7 @@ repeats at every endpoint. This is single-card prefill arithmetic validation.
 Eight-card EP/help and resident MoE prompt-to-token inference remain pending.
 
 - [PR review repairs, progress and new real-GPU results](docs/research/moe_1010/PR_REVIEW_20261013.md)
+- [Qwen3.5 MoE / Qwen3.6 dense WorkerOP isolation and regression results](docs/research/moe_1010/QWEN_WORKEROP_ISOLATION_20261015.md)
 - [Complete per-PR purpose, changes, precision/performance and verification list](docs/research/moe_1010/PR_VERIFICATION_LIST_20261013.md)
 - [Online gate status and Jianyu's four-GPU handoff](docs/research/moe_1010/GATE_STATUS_20261013.md)
 - [Detailed per-fix accuracy and prefill performance tables](docs/research/moe_1010/precision_pr_validation_20261013/PRECISION_PR_DETAILS.md)

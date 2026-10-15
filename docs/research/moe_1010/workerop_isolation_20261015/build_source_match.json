@@ -1,0 +1,11 @@
+{
+  "native_files_matched": 137,
+  "all_match": true,
+  "build_source_sha256": "c3c82a4c623d52948690dd17cc3315ecdd05d6c277006e510d0510467ac99e0c",
+  "compared_worktree_commit": "f14d41450d564fc698baee6d77138458fea90e03",
+  "gpu_harness_files_matched": {
+    "tests/ut/models/qwen27b_kernel_test.cu": "3344d779dc1a9ce491826ecab9b9965a4d650771165c5477c9a838242ed03444",
+    "tests/st/real_weights/qwen36_mlp_gate.py": "5db4a3855ae9749d420627bf033c8c46c7552a0974b24d585e36e60dc156e9f6",
+    "scripts/benchmark/run_qwen_workerop_isolation.sh": "5a9d027c26c41418cdbf8f05ba5bd95d0d2abfa0ae81045557274023e5c6c513"
+  }
+}
