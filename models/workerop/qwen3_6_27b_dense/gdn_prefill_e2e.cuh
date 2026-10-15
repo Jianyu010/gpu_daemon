@@ -38,7 +38,7 @@ __host__ __device__ constexpr bool ValidDims(Dims d)
 {
     return d.nk != 0u && d.nk <= 0x3fu &&
            d.dk != 0u && d.dk <= 0xffu &&
-           d.nv != 0u && d.nv <= 64u &&
+           d.nv != 0u && d.nv <= 0x3fu &&
            d.dv != 0u && d.dv <= 0xffu && d.nv % d.nk == 0u;
 }
 
@@ -46,17 +46,15 @@ __host__ __device__ constexpr uint32_t EncodeParams(Dims d)
 {
     return ValidDims(d)
         ? (kEncodedDimsFlag | d.nk | (d.dk << 6u) |
-           ((d.nv & 0x3fu) << 14u) | (d.dv << 20u))
+           (d.nv << 14u) | (d.dv << 20u))
         : 0u;
 }
 
 __host__ __device__ constexpr bool DecodeParams(uint32_t word, Dims* d)
 {
     if (d == nullptr) return false;
-    const uint32_t encoded_nv = (word >> 14u) & 0x3fu;
     *d = Dims{word & 0x3fu, (word >> 6u) & 0xffu,
-              encoded_nv == 0u ? 64u : encoded_nv,
-              (word >> 20u) & 0xffu};
+              (word >> 14u) & 0x3fu, (word >> 20u) & 0xffu};
     return ValidDims(*d);
 }
 
