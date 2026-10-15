@@ -323,27 +323,8 @@ PHASE5B_STEP1_MODEL_FORMAT_TEST_TARGET := $(BUILD_DIR)/phase5b_step1_model_forma
 # Add new kernel TUs to MODEL_WORKEROP_SRCS; nothing else in the Makefile changes.
 MODEL_WORKEROP_SRCS := $(wildcard $(MODELS_DIR)/workerop/$(MODEL)/*.cu)
 
-# Issue #188: the Qwen3.5 mixer/final-norm SOPs reuse the Qwen3.6-27B WorkerOP
-# bodies (RmsNorm, GdnInputProj/ConvSiLU/ScanPrep/Scan/GateNorm, OutProjAccum,
-# QkvProj, QkNormRope, FullAttnPrefill, FaOutProjAccum). A MODEL=qwen3_5_122b_moe
-# build links exactly those TUs -- not the whole qwen3_6_27b_dense wildcard, which
-# would also register the unrelated dense down_accum / attn_out_gate / dense_gemm /
-# example ops the MoE path replaces.
-QWEN36_MIXER_WORKEROP_SRCS := \
-  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/rmsnorm_workerop.cu \
-  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_input_proj.cu \
-  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_conv_silu.cu \
-  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_scan_prep.cu \
-  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_scan.cu \
-  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_gate_norm.cu \
-  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/gdn_out_proj_accum.cu \
-  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/qkv_proj.cu \
-  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/qk_norm_rope.cu \
-  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/full_attn_prefill.cu \
-  $(MODELS_DIR)/workerop/qwen3_6_27b_dense/fa_out_proj_accum.cu
-ifeq ($(MODEL),qwen3_5_122b_moe)
-  MODEL_WORKEROP_SRCS += $(QWEN36_MIXER_WORKEROP_SRCS)
-endif
+# MoE owns its mixer TUs and registrations in workerop/qwen3_5_122b_moe.
+# Never link the dense mixer TUs into a MoE model build.
 QWEN27B_KERNEL_TEST_TARGET := $(BUILD_DIR)/qwen27b_kernel_test
 QWEN35_MODEL_CONTRACT_TEST_TARGET := $(BUILD_DIR)/qwen35_model_contract_test
 QWEN35_SOP_REGISTRATION_TEST_TARGET := $(BUILD_DIR)/qwen35_sop_registration_test
