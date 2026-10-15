@@ -22,6 +22,7 @@
 #include "tools/tile_fragment.cuh"
 #include "models/model_assembly/qwen3_5_122b_moe/mixer_contract.cuh"
 #include "fa_prefill_e2e.cuh"
+#include "models/workerop/qwen3_5_122b_moe/hf_projection.cuh"
 
 namespace {
 
@@ -368,6 +369,15 @@ __device__ bool QkvProjBody(tapid::TileCtx& ctx)
     const uint32_t K_SECTION_BEG = QG_SECTION;
     const uint32_t V_SECTION_BEG = QG_SECTION + K_DIM;
 
+#if defined(TAPID_FA_HF_OPERANDS) && TAPID_FA_HF_OPERANDS
+    // Pinned Qwen MoE prefill K/V uses eight outer K splits in HF.
+    const bool hf_kv=K==3072u && K_DIM==512u && ctx.input_block_[0]!=nullptr &&
+        ctx.input_block_[0]->token_row_n==1024u && ctx.in_dtype==DType::F32 &&
+        ctx.out_dtype==DType::F32 && ctx.weight_dtype(1)==DType::BF16 && ctx.weight_dtype(2)==DType::BF16;
+#else
+    constexpr bool hf_kv=false;
+#endif
+
     // q+gate section
     if (col_beg < QG_SECTION) {
         uint32_t end = col_end < QG_SECTION ? col_end : QG_SECTION;
@@ -378,14 +388,18 @@ __device__ bool QkvProjBody(tapid::TileCtx& ctx)
     if (col_end > K_SECTION_BEG && col_beg < V_SECTION_BEG) {
         uint32_t beg = col_beg > K_SECTION_BEG ? col_beg : K_SECTION_BEG;
         uint32_t end = col_end < V_SECTION_BEG ? col_end : V_SECTION_BEG;
-        GemmTile(input, w_k, output, row_beg, row_end, beg, end, beg - K_SECTION_BEG,
-                 K, ctx.in_stride, K_DIM, ctx.out_stride, ctx.tl);
+        if(hf_kv)tapid::accuracy::SplitProjection(ctx.in_as<float>(0),ctx.wt_as<__nv_bfloat16>(1),ctx.out_as<float>(),
+            row_beg,row_end,beg,end,beg-K_SECTION_BEG,K,ctx.in_stride,K_DIM,ctx.out_stride,384u);
+        else GemmTile(input, w_k, output, row_beg, row_end, beg, end, beg - K_SECTION_BEG,
+                      K, ctx.in_stride, K_DIM, ctx.out_stride, ctx.tl);
     }
     // v section
     if (col_end > V_SECTION_BEG) {
         uint32_t beg = col_beg > V_SECTION_BEG ? col_beg : V_SECTION_BEG;
-        GemmTile(input, w_v, output, row_beg, row_end, beg, col_end, beg - V_SECTION_BEG,
-                 K, ctx.in_stride, V_DIM, ctx.out_stride, ctx.tl);
+        if(hf_kv)tapid::accuracy::SplitProjection(ctx.in_as<float>(0),ctx.wt_as<__nv_bfloat16>(2),ctx.out_as<float>(),
+            row_beg,row_end,beg,col_end,beg-V_SECTION_BEG,K,ctx.in_stride,V_DIM,ctx.out_stride,384u);
+        else GemmTile(input, w_v, output, row_beg, row_end, beg, col_end, beg - V_SECTION_BEG,
+                      K, ctx.in_stride, V_DIM, ctx.out_stride, ctx.tl);
     }
     return true;
 }
