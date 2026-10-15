@@ -1,0 +1,63 @@
+{
+  "before_commit": "fb102ecbb05d85199b5507ac991e41b13cca4a60",
+  "inspected_commit": "5beb29ceb1cc8de3316b9a77b3880462712439f1",
+  "renamed_workers": [
+    {
+      "file": "models/workerop/qwen3_5_122b_moe/qwen35_rmsnorm_workerop.cu",
+      "arithmetic_and_control_flow_unchanged": true,
+      "sha256": "e8d0d818debe59ff5e35511ec8f976b5beee304656c827f8b409978248e2cbda"
+    },
+    {
+      "file": "models/workerop/qwen3_5_122b_moe/qwen35_gdn_input_proj.cu",
+      "arithmetic_and_control_flow_unchanged": true,
+      "sha256": "9e27fbae63b5daea15458e321e7f0a10225c259848e7ab1795b075f29aebb1a4"
+    },
+    {
+      "file": "models/workerop/qwen3_5_122b_moe/qwen35_gdn_conv_silu.cu",
+      "arithmetic_and_control_flow_unchanged": true,
+      "sha256": "2292c9e5d7b15f76ee4e9d12d0fa23a7064f158f19b7a4690ce37ae70f09da2f"
+    },
+    {
+      "file": "models/workerop/qwen3_5_122b_moe/qwen35_gdn_scan_prep.cu",
+      "arithmetic_and_control_flow_unchanged": true,
+      "sha256": "9a8a2ecd254a1753beaac4bc5bc49f60cb0213ad42134f1fad47da63c2282484"
+    },
+    {
+      "file": "models/workerop/qwen3_5_122b_moe/qwen35_gdn_scan.cu",
+      "arithmetic_and_control_flow_unchanged": true,
+      "sha256": "966ff600163661195f5bbb9b8f240623e3447fad26f8ff26fef9957e04a748ea"
+    },
+    {
+      "file": "models/workerop/qwen3_5_122b_moe/qwen35_gdn_gate_norm.cu",
+      "arithmetic_and_control_flow_unchanged": true,
+      "sha256": "0ad71e810a5cc5cf6b0e5f199b22383d033a29733a7cd5a735cfe7fa26024a80"
+    },
+    {
+      "file": "models/workerop/qwen3_5_122b_moe/qwen35_gdn_out_proj_accum.cu",
+      "arithmetic_and_control_flow_unchanged": true,
+      "sha256": "024bea5303f009f4d5b578a5604e435615bc201af1590a7c3a5c92e1d3129c2b"
+    },
+    {
+      "file": "models/workerop/qwen3_5_122b_moe/qwen35_qkv_proj.cu",
+      "arithmetic_and_control_flow_unchanged": true,
+      "sha256": "46222d964f9a2d43afc662f27f068a5f0cac027ee6bd45533cf88bbaa80f5b5f"
+    },
+    {
+      "file": "models/workerop/qwen3_5_122b_moe/qwen35_qk_norm_rope.cu",
+      "arithmetic_and_control_flow_unchanged": true,
+      "sha256": "2bc1f2728207f130d97b50e3f10cf2b7414adb175d9330d363959bacec778351"
+    },
+    {
+      "file": "models/workerop/qwen3_5_122b_moe/qwen35_full_attn_prefill.cu",
+      "arithmetic_and_control_flow_unchanged": true,
+      "sha256": "67c02c19f25fde6033a744d217e7ca90c61dce3317e8acd3a9d67186a676be9d"
+    },
+    {
+      "file": "models/workerop/qwen3_5_122b_moe/qwen35_fa_out_proj_accum.cu",
+      "arithmetic_and_control_flow_unchanged": true,
+      "sha256": "7b9c92854bef1bdd1dad1b17210cf66dc71d132a075c77bf77c6f9b2c2f4f344"
+    }
+  ],
+  "dense_merge_ancestor": "7dd5cfc81096ff5fa1ed3a36738138c4e887dc56",
+  "dense_model_and_common_trees_unchanged": true
+}

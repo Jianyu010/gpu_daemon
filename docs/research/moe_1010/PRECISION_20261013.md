@@ -1,5 +1,9 @@
 # Native MoE precision work, October 13
 
+> Frozen validation: BESTTOOLBOX/gpu_daemon@98e1004, including Jianyu development snapshot 7dd5cfc.
+> These are combined-stack GPU results from before dense decode merge b88f89b (PR #201).
+> The split review heads have CPU checks; CUDA/GPU reruns and eight-GPU validation remain pending.
+
 ## Gate and current status
 
 🟢 **The final v12 full48 numerical propagation gate passed on October 13.**
@@ -122,21 +126,21 @@ python python/tapid/bench/qwen35/qwen35_122b_streamed.py \
   --require-build-provenance --work-slabs 9
 ```
 
-- [Passing v12 full48 native report](evidence/night_20261012/codex_20261013_night_stream48_hf_v12.json)
-- [Independent saved-output SHA256 audit](evidence/night_20261012/codex_20261013_streamed_identity_v12.json)
-- [Full48 execution log](evidence/night_20261012/codex_20261013_stream48_hf_v12.log)
-- [Complete FFN component probe](evidence/night_20261012/codex_20261013_night_moe_probe_v8.json)
-- [All 196 complete L0 FFN outputs, including small-row Down reductions](evidence/night_20261012/codex_20261013_night_moe_probe_v9.json.gz)
-- [Grouped-expert reduction reconstruction](evidence/night_20261012/codex_20261013_moe_grouped_sum.json.gz)
-- [Actual L34 top-k tie-order probe, v11](evidence/night_20261012/codex_20261013_router_tie_v11.json)
-- [Complete FA component probe](evidence/night_20261012/codex_20261013_night_fa_probe_v8.json)
-- [Attention launch metadata](evidence/night_20261012/codex_20261013_fa_attention_launches.json)
-- [Failed v7 full48 report](evidence/night_20261012/codex_20261013_night_stream48_hf_ffn_v7.json)
-- [v8 full48 report](evidence/night_20261012/codex_20261013_night_stream48_hf_v8.json)
-- [Failed v10 full48 report](evidence/night_20261012/codex_20261013_night_stream48_hf_v10.json.gz)
-- [v12 long build seal](evidence/night_20261012/build-night-20261013-r5-hf-w80-v12.build.json)
-- [v12 short/timeline build seal](evidence/night_20261012/build-night-20261013-r5-hf-w32-v12.build.json)
-- [Final SDK boundary check](evidence/night_20261012/codex_20261013_night_sdk_v12.log)
+- [Passing v12 full48 native report](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/codex_20261013_night_stream48_hf_v12.json)
+- [Independent saved-output SHA256 audit](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/codex_20261013_streamed_identity_v12.json)
+- [Full48 execution log](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/codex_20261013_stream48_hf_v12.log)
+- [Complete FFN component probe](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/codex_20261013_night_moe_probe_v8.json)
+- [All 196 complete L0 FFN outputs, including small-row Down reductions](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/codex_20261013_night_moe_probe_v9.json.gz)
+- [Grouped-expert reduction reconstruction](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/codex_20261013_moe_grouped_sum.json.gz)
+- [Actual L34 top-k tie-order probe, v11](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/codex_20261013_router_tie_v11.json)
+- [Complete FA component probe](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/codex_20261013_night_fa_probe_v8.json)
+- [Attention launch metadata](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/codex_20261013_fa_attention_launches.json)
+- [Failed v7 full48 report](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/codex_20261013_night_stream48_hf_ffn_v7.json)
+- [v8 full48 report](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/codex_20261013_night_stream48_hf_v8.json)
+- [Failed v10 full48 report](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/codex_20261013_night_stream48_hf_v10.json.gz)
+- [v12 long build seal](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/build-night-20261013-r5-hf-w80-v12.build.json)
+- [v12 short/timeline build seal](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/build-night-20261013-r5-hf-w32-v12.build.json)
+- [Final SDK boundary check](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/evidence/night_20261012/codex_20261013_night_sdk_v12.log)
 
 Raw native/HF component carriers, full propagated outputs, diagnostic launches,
 and failure logs remain under the server project's `data/results` and `logs`.

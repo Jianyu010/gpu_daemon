@@ -1,5 +1,40 @@
 # TAPID / gpu_daemon
 
+## MoE prefill precision and review repairs — 2026-10-13
+
+The repaired combined native tree passes all 48 streamed layers and final norm
+for T4/32/64/1024 twice, including router set/order equality and byte-identical
+repeats at every endpoint. This is single-card prefill arithmetic validation.
+Eight-card EP/help and resident MoE prompt-to-token inference remain pending.
+
+- [PR review repairs, progress and new real-GPU results](docs/research/moe_1010/PR_REVIEW_20261013.md)
+- [Qwen3.5 MoE / Qwen3.6 dense WorkerOP isolation and regression results](docs/research/moe_1010/QWEN_WORKEROP_ISOLATION_20261015.md)
+- [Complete per-PR purpose, changes, precision/performance and verification list](docs/research/moe_1010/PR_VERIFICATION_LIST_20261013.md)
+- [Online gate status and Jianyu's four-GPU handoff](docs/research/moe_1010/GATE_STATUS_20261013.md)
+- [Detailed per-fix accuracy and prefill performance tables](docs/research/moe_1010/precision_pr_validation_20261013/PRECISION_PR_DETAILS.md)
+- [Complete reproduction instructions](docs/research/moe_1010/precision_pr_validation_20261013/README.md)
+- [Stack order and target branches](docs/research/moe_1010/PR_DELIVERY_20261013.md)
+
+Runnable model Python scripts live in `python/benchmarks/qwen35/`; shell
+launchers live in `scripts/benchmark/`. To regenerate every published numerical
+table and figure **without a GPU**, use a fresh output directory:
+
+```bash
+python3 -m venv .venv-report
+. .venv-report/bin/activate
+python -m pip install -r python/benchmarks/qwen35/precision/requirements-report.txt
+TAPID_PYTHON=python bash scripts/benchmark/run_precision_pr_ablation.sh \
+  from-evidence --work-dir /absolute/path/new-precision-report
+```
+
+The command checks both raw-report archives and requires exact agreement with
+14 accuracy configurations, 3,778 endpoint rows and 72 native timing cases.
+For GPU reruns, the reproduction README gives the pinned software/checkpoint,
+reference generation, explicit GPU selection, build flags, full stage order
+and commands for the repaired implementation. The historical cost table
+remains tied to its frozen source and is not a new-head or eight-card timing.
+
+
 ## Latest baseline — dev `d77242d` (2026-09-23)
 
 Qwen3.6-27B prefill on 1 × NVIDIA L20X (sm_89): TAPID uses BF16 weights, FP32 compute and

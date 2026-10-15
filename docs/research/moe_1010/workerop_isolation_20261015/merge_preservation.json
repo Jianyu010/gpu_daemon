@@ -1,0 +1,24 @@
+{
+  "upstream": "8f9d6053dce28d040cbae6b890d5e485f099d5d2",
+  "stack_native_commit": "5beb29ceb1cc8de3316b9a77b3880462712439f1",
+  "merge_preview_tree": "d392cd56e05f6ec771d93dd50fe6195299255aea",
+  "trees": [
+    {
+      "path": "models/workerop/qwen3_6_27b_dense",
+      "equal_upstream_in_merge_preview": true
+    },
+    {
+      "path": "models/sop/qwen3_6_27b_dense",
+      "equal_upstream_in_merge_preview": true
+    },
+    {
+      "path": "models/model_assembly/qwen3_6_27b_dense",
+      "equal_upstream_in_merge_preview": true
+    },
+    {
+      "path": "models/workerop/common",
+      "equal_upstream_in_merge_preview": true
+    }
+  ],
+  "has_integration_conflicts": true
+}

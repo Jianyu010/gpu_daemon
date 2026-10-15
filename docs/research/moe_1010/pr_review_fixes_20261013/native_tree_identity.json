@@ -1,0 +1,14 @@
+{
+  "full48_tested_sha": "a8f6f2d1f0d2e8c3a46ea031863bbf63e376e9b6",
+  "relocation_tested_sha": "96e2f0c6c2fad08f710a7e666f0d377fc574a783",
+  "native_tree_sha256": "2df393e08d7d9b90916297da18e63d79bd740f6471407b6f56081a4180037822",
+  "native_tree_identical": true,
+  "compared_paths": [
+    "Makefile",
+    "include",
+    "src",
+    "models"
+  ],
+  "abi_test_repair_sha": "ff9c794b416f5b9c1a92c29a1678bda42edbdf37",
+  "abi_test_repair_native_identical": true
+}

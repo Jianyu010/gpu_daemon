@@ -1,0 +1,349 @@
+{
+  "schema": "tapid.workerop-isolation.validation.v1",
+  "gpu": "NVIDIA A800 80GB PCIe",
+  "moe_full48_passed": true,
+  "completed_layers": 48,
+  "identity_audit_passed": true,
+  "endpoint_comparison": {
+    "count": 392,
+    "all_equal_previous": true
+  },
+  "coexistence": {
+    "passed": 15,
+    "failed": 0,
+    "skipped": 0,
+    "log": "coexistence-f32-r2.log"
+  },
+  "moe_sop_registration_passed": true,
+  "finals": {
+    "4-r0": {
+      "max_abs": 0.0006351470947265625,
+      "max_rel": 0.8323699235916138,
+      "rel_rms": 5.193351572578708e-06,
+      "worst_flat_index": 260,
+      "finite": true,
+      "mismatched_elements": 0,
+      "passed": true,
+      "sha256": "813b3d6818a4ec2dc835650bba2025003a9bc45615d09801559014fd9a552897",
+      "raw_output": "/datapool/BESTTOOLBOX/gpu-daemon/data/results/workerop_isolation_20261015/full48/tokens-4-r0-final.f32"
+    },
+    "4-r1": {
+      "max_abs": 0.0006351470947265625,
+      "max_rel": 0.8323699235916138,
+      "rel_rms": 5.193351572578708e-06,
+      "worst_flat_index": 260,
+      "finite": true,
+      "mismatched_elements": 0,
+      "passed": true,
+      "sha256": "813b3d6818a4ec2dc835650bba2025003a9bc45615d09801559014fd9a552897",
+      "raw_output": "/datapool/BESTTOOLBOX/gpu-daemon/data/results/workerop_isolation_20261015/full48/tokens-4-r1-final.f32"
+    },
+    "32-r0": {
+      "max_abs": 0.0005044937133789062,
+      "max_rel": 1.1608188152313232,
+      "rel_rms": 2.6863057261556756e-06,
+      "worst_flat_index": 681,
+      "finite": true,
+      "mismatched_elements": 0,
+      "passed": true,
+      "sha256": "f8da47b7be4cf07b906cd1ed51b92cade48ea7ada17c80ef64a55460ada60b98",
+      "raw_output": "/datapool/BESTTOOLBOX/gpu-daemon/data/results/workerop_isolation_20261015/full48/tokens-32-r0-final.f32"
+    },
+    "32-r1": {
+      "max_abs": 0.0005044937133789062,
+      "max_rel": 1.1608188152313232,
+      "rel_rms": 2.6863057261556756e-06,
+      "worst_flat_index": 681,
+      "finite": true,
+      "mismatched_elements": 0,
+      "passed": true,
+      "sha256": "f8da47b7be4cf07b906cd1ed51b92cade48ea7ada17c80ef64a55460ada60b98",
+      "raw_output": "/datapool/BESTTOOLBOX/gpu-daemon/data/results/workerop_isolation_20261015/full48/tokens-32-r1-final.f32"
+    },
+    "64-r0": {
+      "max_abs": 0.0003528594970703125,
+      "max_rel": 6.725005149841309,
+      "rel_rms": 2.666036073862957e-06,
+      "worst_flat_index": 681,
+      "finite": true,
+      "mismatched_elements": 0,
+      "passed": true,
+      "sha256": "888db602399e64a49f508be223001bb40fa72ca34710d1d1a146522bba106a94",
+      "raw_output": "/datapool/BESTTOOLBOX/gpu-daemon/data/results/workerop_isolation_20261015/full48/tokens-64-r0-final.f32"
+    },
+    "64-r1": {
+      "max_abs": 0.0003528594970703125,
+      "max_rel": 6.725005149841309,
+      "rel_rms": 2.666036073862957e-06,
+      "worst_flat_index": 681,
+      "finite": true,
+      "mismatched_elements": 0,
+      "passed": true,
+      "sha256": "888db602399e64a49f508be223001bb40fa72ca34710d1d1a146522bba106a94",
+      "raw_output": "/datapool/BESTTOOLBOX/gpu-daemon/data/results/workerop_isolation_20261015/full48/tokens-64-r1-final.f32"
+    },
+    "1024-r0": {
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "rel_rms": 0.0,
+      "worst_flat_index": 0,
+      "finite": true,
+      "mismatched_elements": 0,
+      "passed": true,
+      "sha256": "950353d593cff0303d23b862e376e098a4769747e99e615af1751754dbe7ff6a",
+      "raw_output": "/datapool/BESTTOOLBOX/gpu-daemon/data/results/workerop_isolation_20261015/full48/tokens-1024-r0-final.f32"
+    },
+    "1024-r1": {
+      "max_abs": 0.0,
+      "max_rel": 0.0,
+      "rel_rms": 0.0,
+      "worst_flat_index": 0,
+      "finite": true,
+      "mismatched_elements": 0,
+      "passed": true,
+      "sha256": "950353d593cff0303d23b862e376e098a4769747e99e615af1751754dbe7ff6a",
+      "raw_output": "/datapool/BESTTOOLBOX/gpu-daemon/data/results/workerop_isolation_20261015/full48/tokens-1024-r1-final.f32"
+    }
+  },
+  "dense_mlp": {
+    "4": {
+      "activation_dtype": "f32",
+      "atol": 0.01,
+      "checkpoint": "/datapool/BESTTOOLBOX/gpu-daemon/data/Qwen3.6-27B",
+      "checkpoint_dtypes": {
+        "model.language_model.layers.0.mlp.down_proj.weight": "torch.bfloat16",
+        "model.language_model.layers.0.mlp.gate_proj.weight": "torch.bfloat16",
+        "model.language_model.layers.0.mlp.up_proj.weight": "torch.bfloat16",
+        "model.language_model.layers.0.post_attention_layernorm.weight": "torch.bfloat16"
+      },
+      "checkpoint_shapes": {
+        "model.language_model.layers.0.mlp.down_proj.weight": [
+          5120,
+          17408
+        ],
+        "model.language_model.layers.0.mlp.gate_proj.weight": [
+          17408,
+          5120
+        ],
+        "model.language_model.layers.0.mlp.up_proj.weight": [
+          17408,
+          5120
+        ],
+        "model.language_model.layers.0.post_attention_layernorm.weight": [
+          5120
+        ]
+      },
+      "cuda": "12.4",
+      "gpu": "NVIDIA A800 80GB PCIe",
+      "hf_endpoint": "https://huggingface.co",
+      "index_sha256": "a8ad2c26fb707ff8c245806315b03e3b4b74595528492423af5dae0ce39b4d9b",
+      "layer": 0,
+      "max_abs": 1.0013580322265625e-05,
+      "max_rel": 0.011425732634961605,
+      "model_id": null,
+      "passed": true,
+      "python": "3.10.0",
+      "resolved_shards": {
+        "model-00001-of-00015.safetensors": "/datapool/BESTTOOLBOX/gpu-daemon/data/Qwen3.6-27B/model-00001-of-00015.safetensors",
+        "model-00008-of-00015.safetensors": "/datapool/BESTTOOLBOX/gpu-daemon/data/Qwen3.6-27B/model-00008-of-00015.safetensors"
+      },
+      "revision": null,
+      "rows": 4,
+      "rtol": 0.01,
+      "schema": "tapid.qwen36.real_mlp_gate.v1",
+      "tapid_elapsed_seconds": 0.5612117471173406,
+      "tapid_library": "/datapool/BESTTOOLBOX/gpu-daemon/data/results/workerop_isolation_20261015/build-dense/libtapid_py.so",
+      "tensor_shards": {
+        "model.language_model.layers.0.mlp.down_proj.weight": "model-00001-of-00015.safetensors",
+        "model.language_model.layers.0.mlp.gate_proj.weight": "model-00001-of-00015.safetensors",
+        "model.language_model.layers.0.mlp.up_proj.weight": "model-00001-of-00015.safetensors",
+        "model.language_model.layers.0.post_attention_layernorm.weight": "model-00008-of-00015.safetensors"
+      },
+      "torch": "2.6.0+cu124",
+      "total_elapsed_seconds": 6.3177510178647935,
+      "worst_flat_index": 14234
+    },
+    "32": {
+      "activation_dtype": "f32",
+      "atol": 0.01,
+      "checkpoint": "/datapool/BESTTOOLBOX/gpu-daemon/data/Qwen3.6-27B",
+      "checkpoint_dtypes": {
+        "model.language_model.layers.0.mlp.down_proj.weight": "torch.bfloat16",
+        "model.language_model.layers.0.mlp.gate_proj.weight": "torch.bfloat16",
+        "model.language_model.layers.0.mlp.up_proj.weight": "torch.bfloat16",
+        "model.language_model.layers.0.post_attention_layernorm.weight": "torch.bfloat16"
+      },
+      "checkpoint_shapes": {
+        "model.language_model.layers.0.mlp.down_proj.weight": [
+          5120,
+          17408
+        ],
+        "model.language_model.layers.0.mlp.gate_proj.weight": [
+          17408,
+          5120
+        ],
+        "model.language_model.layers.0.mlp.up_proj.weight": [
+          17408,
+          5120
+        ],
+        "model.language_model.layers.0.post_attention_layernorm.weight": [
+          5120
+        ]
+      },
+      "cuda": "12.4",
+      "gpu": "NVIDIA A800 80GB PCIe",
+      "hf_endpoint": "https://huggingface.co",
+      "index_sha256": "a8ad2c26fb707ff8c245806315b03e3b4b74595528492423af5dae0ce39b4d9b",
+      "layer": 0,
+      "max_abs": 2.1457672119140625e-05,
+      "max_rel": 0.15087425708770752,
+      "model_id": null,
+      "passed": true,
+      "python": "3.10.0",
+      "resolved_shards": {
+        "model-00001-of-00015.safetensors": "/datapool/BESTTOOLBOX/gpu-daemon/data/Qwen3.6-27B/model-00001-of-00015.safetensors",
+        "model-00008-of-00015.safetensors": "/datapool/BESTTOOLBOX/gpu-daemon/data/Qwen3.6-27B/model-00008-of-00015.safetensors"
+      },
+      "revision": null,
+      "rows": 32,
+      "rtol": 0.01,
+      "schema": "tapid.qwen36.real_mlp_gate.v1",
+      "tapid_elapsed_seconds": 0.526806834153831,
+      "tapid_library": "/datapool/BESTTOOLBOX/gpu-daemon/data/results/workerop_isolation_20261015/build-dense/libtapid_py.so",
+      "tensor_shards": {
+        "model.language_model.layers.0.mlp.down_proj.weight": "model-00001-of-00015.safetensors",
+        "model.language_model.layers.0.mlp.gate_proj.weight": "model-00001-of-00015.safetensors",
+        "model.language_model.layers.0.mlp.up_proj.weight": "model-00001-of-00015.safetensors",
+        "model.language_model.layers.0.post_attention_layernorm.weight": "model-00008-of-00015.safetensors"
+      },
+      "torch": "2.6.0+cu124",
+      "total_elapsed_seconds": 6.21239111572504,
+      "worst_flat_index": 116634
+    },
+    "64": {
+      "activation_dtype": "f32",
+      "atol": 0.01,
+      "checkpoint": "/datapool/BESTTOOLBOX/gpu-daemon/data/Qwen3.6-27B",
+      "checkpoint_dtypes": {
+        "model.language_model.layers.0.mlp.down_proj.weight": "torch.bfloat16",
+        "model.language_model.layers.0.mlp.gate_proj.weight": "torch.bfloat16",
+        "model.language_model.layers.0.mlp.up_proj.weight": "torch.bfloat16",
+        "model.language_model.layers.0.post_attention_layernorm.weight": "torch.bfloat16"
+      },
+      "checkpoint_shapes": {
+        "model.language_model.layers.0.mlp.down_proj.weight": [
+          5120,
+          17408
+        ],
+        "model.language_model.layers.0.mlp.gate_proj.weight": [
+          17408,
+          5120
+        ],
+        "model.language_model.layers.0.mlp.up_proj.weight": [
+          17408,
+          5120
+        ],
+        "model.language_model.layers.0.post_attention_layernorm.weight": [
+          5120
+        ]
+      },
+      "cuda": "12.4",
+      "gpu": "NVIDIA A800 80GB PCIe",
+      "hf_endpoint": "https://huggingface.co",
+      "index_sha256": "a8ad2c26fb707ff8c245806315b03e3b4b74595528492423af5dae0ce39b4d9b",
+      "layer": 0,
+      "max_abs": 2.09808349609375e-05,
+      "max_rel": 0.13783574104309082,
+      "model_id": null,
+      "passed": true,
+      "python": "3.10.0",
+      "resolved_shards": {
+        "model-00001-of-00015.safetensors": "/datapool/BESTTOOLBOX/gpu-daemon/data/Qwen3.6-27B/model-00001-of-00015.safetensors",
+        "model-00008-of-00015.safetensors": "/datapool/BESTTOOLBOX/gpu-daemon/data/Qwen3.6-27B/model-00008-of-00015.safetensors"
+      },
+      "revision": null,
+      "rows": 64,
+      "rtol": 0.01,
+      "schema": "tapid.qwen36.real_mlp_gate.v1",
+      "tapid_elapsed_seconds": 0.5630866219289601,
+      "tapid_library": "/datapool/BESTTOOLBOX/gpu-daemon/data/results/workerop_isolation_20261015/build-dense/libtapid_py.so",
+      "tensor_shards": {
+        "model.language_model.layers.0.mlp.down_proj.weight": "model-00001-of-00015.safetensors",
+        "model.language_model.layers.0.mlp.gate_proj.weight": "model-00001-of-00015.safetensors",
+        "model.language_model.layers.0.mlp.up_proj.weight": "model-00001-of-00015.safetensors",
+        "model.language_model.layers.0.post_attention_layernorm.weight": "model-00008-of-00015.safetensors"
+      },
+      "torch": "2.6.0+cu124",
+      "total_elapsed_seconds": 6.2592225051485,
+      "worst_flat_index": 147354
+    },
+    "1024": {
+      "activation_dtype": "f32",
+      "atol": 0.01,
+      "checkpoint": "/datapool/BESTTOOLBOX/gpu-daemon/data/Qwen3.6-27B",
+      "checkpoint_dtypes": {
+        "model.language_model.layers.0.mlp.down_proj.weight": "torch.bfloat16",
+        "model.language_model.layers.0.mlp.gate_proj.weight": "torch.bfloat16",
+        "model.language_model.layers.0.mlp.up_proj.weight": "torch.bfloat16",
+        "model.language_model.layers.0.post_attention_layernorm.weight": "torch.bfloat16"
+      },
+      "checkpoint_shapes": {
+        "model.language_model.layers.0.mlp.down_proj.weight": [
+          5120,
+          17408
+        ],
+        "model.language_model.layers.0.mlp.gate_proj.weight": [
+          17408,
+          5120
+        ],
+        "model.language_model.layers.0.mlp.up_proj.weight": [
+          17408,
+          5120
+        ],
+        "model.language_model.layers.0.post_attention_layernorm.weight": [
+          5120
+        ]
+      },
+      "cuda": "12.4",
+      "gpu": "NVIDIA A800 80GB PCIe",
+      "hf_endpoint": "https://huggingface.co",
+      "index_sha256": "a8ad2c26fb707ff8c245806315b03e3b4b74595528492423af5dae0ce39b4d9b",
+      "layer": 0,
+      "max_abs": 4.2438507080078125e-05,
+      "max_rel": 0.13969838619232178,
+      "model_id": null,
+      "passed": true,
+      "python": "3.10.0",
+      "resolved_shards": {
+        "model-00001-of-00015.safetensors": "/datapool/BESTTOOLBOX/gpu-daemon/data/Qwen3.6-27B/model-00001-of-00015.safetensors",
+        "model-00008-of-00015.safetensors": "/datapool/BESTTOOLBOX/gpu-daemon/data/Qwen3.6-27B/model-00008-of-00015.safetensors"
+      },
+      "revision": null,
+      "rows": 1024,
+      "rtol": 0.01,
+      "schema": "tapid.qwen36.real_mlp_gate.v1",
+      "tapid_elapsed_seconds": 1.5042385011911392,
+      "tapid_library": "/datapool/BESTTOOLBOX/gpu-daemon/data/results/workerop_isolation_20261015/build-dense/libtapid_py.so",
+      "tensor_shards": {
+        "model.language_model.layers.0.mlp.down_proj.weight": "model-00001-of-00015.safetensors",
+        "model.language_model.layers.0.mlp.gate_proj.weight": "model-00001-of-00015.safetensors",
+        "model.language_model.layers.0.mlp.up_proj.weight": "model-00001-of-00015.safetensors",
+        "model.language_model.layers.0.post_attention_layernorm.weight": "model-00008-of-00015.safetensors"
+      },
+      "torch": "2.6.0+cu124",
+      "total_elapsed_seconds": 7.120963219087571,
+      "worst_flat_index": 3383194
+    }
+  },
+  "binary_sha256": {
+    "dense_moe_coexistence": "47c1e0ec151b149c6598e026f47ea1358cbb5c75d076af76996116ecaefd70b8",
+    "build-dense/libtapid_py.so": "ddbb1961881a7985ac284ee0b4f81c7473a923a08e22eabe834fb048630b8d58",
+    "build-moe/libtapid_profile_py.so": "f2abb1c4c18f5f2a9ffc8f66efdd12d1d0f47d9889cab5cfb194a2f386bc671c"
+  },
+  "test_source_sha256": {
+    "tests/ut/models/qwen27b_kernel_test.cu": "3344d779dc1a9ce491826ecab9b9965a4d650771165c5477c9a838242ed03444",
+    "tests/st/real_weights/qwen36_mlp_gate.py": "5db4a3855ae9749d420627bf033c8c46c7552a0974b24d585e36e60dc156e9f6",
+    "scripts/benchmark/run_qwen_workerop_isolation.sh": "5a9d027c26c41418cdbf8f05ba5bd95d0d2abfa0ae81045557274023e5c6c513"
+  },
+  "measurement_boundary": "Single A800, f32 activations, combined source. No new timing A/B, dense full-model, fresh multi-GPU or resident generation acceptance."
+}

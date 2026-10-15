@@ -1,3 +1,24 @@
+# MoE precision reproduction and GPU review checks
+
+All new shell launchers live here; their Python implementations live under
+`python/benchmarks/qwen35/`. The [complete precision README](../../docs/research/moe_1010/precision_pr_validation_20261013/README.md)
+provides prerequisites, weight/reference setup, build flags and the exact
+commands that produce the [reported tables](../../docs/research/moe_1010/precision_pr_validation_20261013/PRECISION_PR_DETAILS.md).
+
+| Launcher | Purpose |
+|---|---|
+| `run_precision_pr_ablation.sh from-evidence --work-dir /fresh/path` | Verify archives and regenerate all 14-variant / 3,778-endpoint / 72-case tables and figures, with no GPU. |
+| `run_precision_pr_ablation.sh prepare ...` then `run --config /path/config.json` | Export the frozen native source, build independent arms, run all original and supplemental precision/timing stages, and render new results. |
+| `run_precision_supplement.sh` | Supplemental tie/router controls only; requires completed original stages and `TAPID_PRECISION_CONFIG`. The complete launcher runs this stage itself. |
+| `run_moe_review_smoke.sh` | Fresh current-tree builds, real two-request prefill Window, strict full48 numerical/router/repeat gate and saved-byte audit; environment configuration is in the reproduction README. |
+
+The MoE launchers use an explicitly selected authorized GPU and a shared Linux
+GPU lock. If the host is managed by `gpu run`, enter its reservation first and
+retain its device mask. Never run concurrent timing arms or compilation during
+a timing wave. CPU report regeneration needs no reservation.
+
+---
+
 # `scripts/benchmark/` — real-model A/B and profiling harness
 
 These are the scripts that produced the #136 rework results and the #139 component

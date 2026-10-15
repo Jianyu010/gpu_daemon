@@ -1,0 +1,83 @@
+{
+  "schema": "tapid.pr_review_fixes.v1",
+  "phase": "prefill",
+  "hardware": "physical GPU3, NVIDIA A800 80GB PCIe",
+  "gpu_uuid": "GPU-a5cde4be-5c7b-eaf0-a2a6-3602e57d808d",
+  "tested_full48_commit": "a8f6f2d1f0d2e8c3a46ea031863bbf63e376e9b6",
+  "build_source_sha256": "2df393e08d7d9b90916297da18e63d79bd740f6471407b6f56081a4180037822",
+  "full48_passed": true,
+  "numerical_gate_passed": true,
+  "router_gate_passed": true,
+  "intermediate_repeat_identity": {
+    "4": true,
+    "32": true,
+    "64": true,
+    "1024": true
+  },
+  "final_repeat_identity": {
+    "4": true,
+    "32": true,
+    "64": true,
+    "1024": true
+  },
+  "frozen_control_endpoint_hashes_matched": 392,
+  "cases": {
+    "4": {
+      "final": {
+        "max_abs": 0.0006351470947265625,
+        "rel_rms": 5.193351572578708e-06,
+        "mismatched_elements": 0,
+        "sha256": "813b3d6818a4ec2dc835650bba2025003a9bc45615d09801559014fd9a552897"
+      },
+      "all_hf_bytes_identical": false
+    },
+    "32": {
+      "final": {
+        "max_abs": 0.0005044937133789062,
+        "rel_rms": 2.6863057261556756e-06,
+        "mismatched_elements": 0,
+        "sha256": "f8da47b7be4cf07b906cd1ed51b92cade48ea7ada17c80ef64a55460ada60b98"
+      },
+      "all_hf_bytes_identical": false
+    },
+    "64": {
+      "final": {
+        "max_abs": 0.0003528594970703125,
+        "rel_rms": 2.666036073862957e-06,
+        "mismatched_elements": 0,
+        "sha256": "888db602399e64a49f508be223001bb40fa72ca34710d1d1a146522bba106a94"
+      },
+      "all_hf_bytes_identical": false
+    },
+    "1024": {
+      "final": {
+        "max_abs": 0.0,
+        "rel_rms": 0.0,
+        "mismatched_elements": 0,
+        "sha256": "950353d593cff0303d23b862e376e098a4769747e99e615af1751754dbe7ff6a"
+      },
+      "all_hf_bytes_identical": true
+    }
+  },
+  "window": {
+    "passed": true,
+    "trace_capacity": 65536,
+    "worker_count": 32,
+    "actual_body_intervals": 2654,
+    "aggregate_jobs": 2654,
+    "interval_body_ns": 984497152,
+    "aggregate_body_ns": 984497152.0,
+    "requests_observed": {
+      "1946157057": 1327,
+      "1946157058": 1327
+    }
+  },
+  "window_worker_op_fraction": 0.27933272048569147,
+  "limitations": [
+    "combined native tree validated, not every intermediate CUDA PR head",
+    "eight-GPU EP/help pending",
+    "new cost table remains a frozen-source feature ablation",
+    "single-card one-layer Window smoke, not cross-card throughput",
+    "full48 streamed, not resident full48 prompt-to-token inference"
+  ]
+}

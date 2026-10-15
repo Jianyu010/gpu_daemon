@@ -210,6 +210,11 @@ __global__ void RunBodyKernel(FuncType op,
     ctx.out_   = out;
     ctx.n_in   = n_in;
     ctx.n_wt   = n_wt;
+    // This direct launcher is outside TP, matching BuildTileCtx's production
+    // defaults. Zero initialization would wrongly suppress the residual.
+    ctx.tp_degree_ = 1u;
+    ctx.tp_rank_ = 0u;
+    ctx.adds_residual_ = true;
     ctx.in_dtype = storage_dtype;
     ctx.out_dtype = storage_dtype;
     for (uint32_t i = 0u; i < MAX_JOB_WEIGHTS; i++) {
@@ -422,6 +427,7 @@ static bool RunOne(const KernelSpec& spec, const std::string& golden_dir,
 int main(int argc, char** argv) {
     std::string golden_dir = "tests/golden/tiny";
     DType storage_dtype = DType::F32;
+    bool require_moe_isolation = false;
     std::vector<std::string> selected;
 
     for (int i = 1; i < argc; i++) {
@@ -431,6 +437,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (a == "--golden-dir" && i + 1 < argc) { golden_dir = argv[++i]; continue; }
+        if (a == "--require-moe-isolation") { require_moe_isolation = true; continue; }
         if (a == "--storage" && i + 1 < argc) {
             const std::string value = argv[++i];
             if (value == "f32") storage_dtype = DType::F32;
@@ -444,6 +451,34 @@ int main(int argc, char** argv) {
     if (!tapid::InitRegistries()) {
         std::printf("FATAL: tapid::InitRegistries() failed (no GPU?)\n");
         return 2;
+    }
+
+    if (require_moe_isolation) {
+        // Build this existing numerical runner with both sets of mixer TUs.
+        // All HF flags may be enabled: dense IDs must retain dense bodies.
+        const uint16_t dense_ids[] = {64, 76, 73, 77, 74, 75, 69, 78, 70, 71, 79};
+        const char* suffixes[] = {"rmsnorm", "gdn_input_proj", "gdn_conv_silu",
+            "gdn_scan_prep", "gdn_scan", "gdn_gate_norm", "out_proj_accum",
+            "qkv_proj", "qk_norm_rope", "full_attn_prefill", "fa_out_proj_accum"};
+        const auto& registry = tapid::RegistryList();
+        for (uint16_t i = 0; i < 11; ++i) {
+            unsigned dense_count = 0, moe_count = 0;
+            for (uint32_t j = 0; j < registry.n; ++j) {
+                const auto& item = registry.items[j];
+                if (item.plane != tapid::Plane::WorkerOp) continue;
+                if (item.id == dense_ids[i] &&
+                    std::string(item.name) == std::string("qwen27b_") + suffixes[i])
+                    ++dense_count;
+                if (item.id == 186 + i &&
+                    std::string(item.name) == std::string("qwen35_122b_") + suffixes[i])
+                    ++moe_count;
+            }
+            if (dense_count != 1 || moe_count != 1) {
+                std::printf("FAIL: isolated registration pair %s\n", suffixes[i]);
+                return 2;
+            }
+        }
+        std::puts("PASS: 11 dense/MoE mixer pairs coexist with distinct IDs and tags");
     }
 
     std::printf("qwen27b_kernel_test  (goldens: %s, storage: %s)\n",
