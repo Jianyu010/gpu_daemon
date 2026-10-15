@@ -2,6 +2,7 @@
 #define DEVICE_AGENT_CUH
 
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cuda_runtime.h>
@@ -74,10 +75,13 @@ public:
 
     // Called by DataFeeder thread to enqueue a token batch for this device.
     // Copies data into an owned buffer. Blocks when queue is at capacity.
+    // False means stopped, or the legacy replica started draining before admission;
+    // the scheduler must re-read residency and retry without losing this request.
     // feed_seq (issue #187 I3): host-global admission order; 0 outside TP.
-    void FeedToken(uint64_t request_id, const void* h_data,
+    bool FeedToken(uint64_t request_id, const void* h_data,
                    size_t n_elements, DType dtype, uint32_t rows,
-                   uint32_t cols, uint32_t expert_hint, uint64_t feed_seq = 0u);
+                   uint32_t cols, uint32_t expert_hint, uint64_t feed_seq = 0u,
+                   const volatile uint32_t* expert_residency = nullptr);
 
     // Wire the shared ResultStore (owned by HostScheduler). Must be called before StartMoveOut.
     void SetResultStore(ResultStore* rs) { result_store_ = rs; }
@@ -601,6 +605,7 @@ private:
 
     // Producer-consumer queue for incoming token batches (host → device)
     std::queue<TokenBatchRequest> token_queue_;
+    std::array<uint32_t, MAX_EXPERT_ID> queued_per_expert_{};  // under token_queue_mutex_
     mutable std::mutex            token_queue_mutex_;
     std::condition_variable       token_queue_cv_;
     bool                          feed_stop_{false};

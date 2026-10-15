@@ -677,12 +677,14 @@ void HostScheduler::Shutdown()
         feeder_stop_ = true;
     }
     feeder_cv_.notify_all();
-    if (feeder_thread_.joinable())    feeder_thread_.join();
-    if (self_test_thread_.joinable()) self_test_thread_.join();
-
+    // A feeder can be blocked in a full per-device queue after a failed request.
+    // Wake those admissions before joining; buffers remain alive until all joins.
     for (int i = 0; i < (int)active_device_count_; i++) {
         if (agents_[i]) agents_[i]->Stop();
     }
+    if (feeder_thread_.joinable())    feeder_thread_.join();
+    if (self_test_thread_.joinable()) self_test_thread_.join();
+
     for (int i = 0; i < (int)active_device_count_; i++) {
         if (agents_[i]) agents_[i]->StopAllThreads();
     }
