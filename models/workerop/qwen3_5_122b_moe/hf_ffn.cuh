@@ -2,7 +2,7 @@
 #define TAPID_QWEN35_HF_FFN_CUH
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
-#include "models/workerop/common/hf_projection.cuh"
+#include "hf_projection.cuh"
 #include "models/model_assembly/qwen3_5_122b_moe/model_spec.cuh"
 
 namespace qwen35_122b::accuracy {
