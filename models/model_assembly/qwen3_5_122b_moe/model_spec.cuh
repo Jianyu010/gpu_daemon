@@ -108,6 +108,18 @@ inline constexpr FuncType EpCombine   = (FuncType)183;
 // Qwen MoE wrappers reuse the common FFN math bodies and add routed-lane handling.
 inline constexpr FuncType MoeGateUp = (FuncType)184;
 inline constexpr FuncType MoeDown = (FuncType)185;
+// Dedicated mixer IDs: never replace the dense registrations (64-79).
+inline constexpr FuncType RmsNorm = (FuncType)186;
+inline constexpr FuncType GdnInputProj = (FuncType)187;
+inline constexpr FuncType GdnConvSiLU = (FuncType)188;
+inline constexpr FuncType GdnScanPrep = (FuncType)189;
+inline constexpr FuncType GdnScan = (FuncType)190;
+inline constexpr FuncType GdnGateNorm = (FuncType)191;
+inline constexpr FuncType OutProjAccum = (FuncType)192;
+inline constexpr FuncType QkvProj = (FuncType)193;
+inline constexpr FuncType QkNormRope = (FuncType)194;
+inline constexpr FuncType FullAttnPrefill = (FuncType)195;
+inline constexpr FuncType FaOutProjAccum = (FuncType)196;
 }
 
 // ---- BlockClass allocation (80-95) ----
