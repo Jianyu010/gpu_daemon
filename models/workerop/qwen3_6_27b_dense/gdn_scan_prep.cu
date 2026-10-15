@@ -16,13 +16,7 @@ static constexpr uint32_t BARE_K  = qwen27b::kLinQkvDim + qwen27b::kLinVDim + 2u
 static constexpr float    EPS     = 1e-6f;
 
 __device__ float sigmoid(float x)       { return 1.0f / (1.0f + expf(-x)); }
-__device__ float softplus(float x) {
-#if defined(TAPID_GDN_HF_OPERANDS) && TAPID_GDN_HF_OPERANDS
-    return (x > 20.0f) ? x : log1pf(expf(x));
-#else
-    return (x > 20.0f) ? x : logf(1.0f + expf(x));
-#endif
-}
+__device__ float softplus(float x)      { return (x > 20.0f) ? x : logf(1.0f + expf(x)); }
 
 __device__ bool GdnScanPrepBody(tapid::TileCtx& ctx)
 {
@@ -63,32 +57,6 @@ __device__ bool GdnScanPrepBody(tapid::TileCtx& ctx)
     const uint32_t n_thr = ctx.tl.stride;
 
     // ---- compute per-head L2 norms (use local row index) ----
-#if defined(TAPID_GDN_HF_OPERANDS) && TAPID_GDN_HF_OPERANDS
-    if(DK==128u && ctx.in_dtype==DType::F32 && n_thr%32u==0u) {
-        const uint32_t lane=tid%32u,warp=tid/32u,warps=n_thr/32u;
-        for(uint32_t i=warp;i<n_rows*NK;i+=warps) {
-            const uint32_t gr=row_beg+i/NK,hk=i%NK;
-            float qv[4],kv[4];
-            #pragma unroll
-            for(uint32_t j=0;j<4u;j++) {
-                float q=input[(uint64_t)gr*ctx.in_stride+hk*DK+lane+32u*j];
-                float k=input[(uint64_t)gr*ctx.in_stride+NK*DK+hk*DK+lane+32u*j];
-                qv[j]=__fmul_rn(q,q);kv[j]=__fmul_rn(k,k);
-            }
-            float qs=__fadd_rn(__fadd_rn(__fadd_rn(qv[0],qv[1]),qv[2]),qv[3]);
-            float ks=__fadd_rn(__fadd_rn(__fadd_rn(kv[0],kv[1]),kv[2]),kv[3]);
-            #pragma unroll
-            for(uint32_t off=1u;off<32u;off*=2u) {
-                qs=__fadd_rn(qs,__shfl_down_sync(0xffffffffu,qs,off));
-                ks=__fadd_rn(ks,__shfl_down_sync(0xffffffffu,ks,off));
-            }
-            if(lane==0u) {
-                q_norm_inv[i]=rsqrtf(__fadd_rn(qs,EPS));
-                k_norm_inv[i]=rsqrtf(__fadd_rn(ks,EPS));
-            }
-        }
-    } else
-#endif
     for (uint32_t i = tid; i < n_rows * NK; i += n_thr) {
         const uint32_t local_r = i / NK;
         const uint32_t hk      = i % NK;

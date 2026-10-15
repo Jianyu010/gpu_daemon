@@ -1,35 +1,35 @@
 // Qwen3.5-122B mixer and final-normalization SOPs (issue #188).
-// These reuse the production Qwen3.6-27B WorkerOP bodies with this model's
-// head dimensions and DenseWeight role ABI.
+// These select model-private Qwen3.5 WorkerOP IDs (186-196), with this
+// model's head dimensions and DenseWeight role ABI.
 #include "models/workerop/common/op_ids.cuh"
 #include "tapid/sop.cuh"
 #include "tapid/weights.cuh"
 #include "models/model_assembly/qwen3_5_122b_moe/model_spec.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
-#include "models/workerop/qwen3_6_27b_dense/gdn_prefill_e2e.cuh"
-#include "models/workerop/qwen3_6_27b_dense/fa_prefill_e2e.cuh"
+#include "models/workerop/qwen3_5_122b_moe/gdn_prefill_e2e.cuh"
+#include "models/workerop/qwen3_5_122b_moe/fa_prefill_e2e.cuh"
 #include "models/sop/qwen3_6_27b_dense/qwen_tiling.cuh"
 
 namespace {
 
-using qwen27b::op::FaOutProjAccum;
-using qwen27b::op::FullAttnPrefill;
-using qwen27b::op::GdnConvSiLU;
-using qwen27b::op::GdnGateNorm;
-using qwen27b::op::GdnInputProj;
-using qwen27b::op::GdnScan;
-using qwen27b::op::GdnScanPrep;
-using qwen27b::op::OutProjAccum;
-using qwen27b::op::QkNormRope;
-using qwen27b::op::QkvProj;
-using qwen27b::op::RmsNorm;
+using qwen35_122b::op::FaOutProjAccum;
+using qwen35_122b::op::FullAttnPrefill;
+using qwen35_122b::op::GdnConvSiLU;
+using qwen35_122b::op::GdnGateNorm;
+using qwen35_122b::op::GdnInputProj;
+using qwen35_122b::op::GdnScan;
+using qwen35_122b::op::GdnScanPrep;
+using qwen35_122b::op::OutProjAccum;
+using qwen35_122b::op::QkNormRope;
+using qwen35_122b::op::QkvProj;
+using qwen35_122b::op::RmsNorm;
 
-constexpr qwen27b::gdn_e2e::Dims kGdnDims{
+constexpr qwen35_122b::mixer::gdn_e2e::Dims kGdnDims{
     qwen35_122b::kGdnNumKHeads,
     qwen35_122b::kGdnHeadDim,
     qwen35_122b::kGdnNumVHeads,
     qwen35_122b::kGdnHeadDim};
-constexpr qwen27b::fa_e2e::Dims kFaDims{
+constexpr qwen35_122b::mixer::fa_e2e::Dims kFaDims{
     qwen35_122b::kFaNumQHeads,
     qwen35_122b::kFaNumKvHeads,
     qwen35_122b::kFaHeadDim};
@@ -37,13 +37,13 @@ constexpr qwen27b::fa_e2e::Dims kFaDims{
 constexpr KernelParams GdnParams(uint32_t k, uint32_t n)
 {
     return KernelParams{GemmParams{
-        qwen27b::gdn_e2e::EncodeParams(kGdnDims), n, k, 0u}};
+        qwen35_122b::mixer::gdn_e2e::EncodeParams(kGdnDims), n, k, 0u}};
 }
 
 constexpr KernelParams FaParams(uint32_t k, uint32_t n)
 {
     return KernelParams{GemmParams{
-        qwen27b::fa_e2e::EncodeParams(kFaDims), n, k, 0u}};
+        qwen35_122b::mixer::fa_e2e::EncodeParams(kFaDims), n, k, 0u}};
 }
 
 constexpr SOP MakeGdnMixerSop()
@@ -159,7 +159,7 @@ constexpr SOP MakeFaMixerSop()
         qwen35_122b::role::AttnQNorm, qwen35_122b::role::AttnKNorm);
 
     s.stage[3].func = FullAttnPrefill;
-    s.stage[3].dep = qwen27b::fa_e2e::kFullAttnOutputDependency;
+    s.stage[3].dep = qwen35_122b::mixer::fa_e2e::kFullAttnOutputDependency;
     s.stage[3].params = FaParams(packed_qkv, q_dim);
 
     s.stage[4].func = FaOutProjAccum;
