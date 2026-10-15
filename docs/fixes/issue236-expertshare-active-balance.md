@@ -20,7 +20,13 @@ or a time-based heterogeneous-GPU cost model. A later change of execution plan
 must preserve this contract; the mode does not infer it from arbitrary SOPs.
 
 The host counts admitted rows from queue admission through successful output
-copy, per GPU and expert. It provides telemetry; **the device coordination wheel
+copy, per GPU and expert. This ledger begins at `DeviceAgent::FeedToken`;
+requests still in the global `HostScheduler::feeder_queue_` are not counted.
+Consequently it is not a complete estimate of all caller-submitted future work:
+full bounded device queues can mask a larger global imbalance, and a gap before
+further admission can expire a request. This is an explicit remaining policy
+limitation, not proof of immediate balancing for every hotspot.
+It provides telemetry; **the device coordination wheel
 still detects the hotspot, chooses the provider, issues the existing weight
 transport, and publishes the router map**. No host controller creates replicas.
 
