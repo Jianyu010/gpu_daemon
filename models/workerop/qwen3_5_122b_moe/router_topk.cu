@@ -21,6 +21,7 @@
 #include <math_constants.h>
 
 #include "tapid/worker_op.cuh"
+#include "hf_topk.cuh"
 #include "models/model_assembly/qwen3_5_122b_moe/model_spec.cuh"
 
 #ifndef TAPID_ROUTER_ACCUMULATION
@@ -211,6 +212,9 @@ __device__ __forceinline__ void RouterTopkWarp(
         #pragma unroll
         for(uint32_t i=0;i<kTopK;i++){top_val[i]=-CUDART_INF_F;top_id[i]=0;}
         for(uint32_t e=0;e<kNumExperts;e++)TopKInsert(logits[e],e,top_val,top_id);
+#if defined(TAPID_MOE_HF_FFN) && TAPID_MOE_HF_FFN
+        qwen35_122b::accuracy::Topk256Eight(logits,top_val,top_id);
+#endif
 #if TAPID_ROUTER_ACCUMULATION >= 2
         // The HF sum over eight contiguous values reduces across eight lanes:
         // shfl_down offsets 1,2,4. Preserve this tree, not a serial sum.
@@ -353,3 +357,7 @@ constexpr tapid::KernelDescriptor ROUTER_TOPK_DESC{
 
 REGISTER_WORKER_OP(qwen35_122b_router_topk, qwen35_122b::op::RouterTopk,
                    RouterTopkBody, ROUTER_TOPK_DESC);
+
+#if defined(TAPID_MOE_HF_FFN) && TAPID_MOE_HF_FFN
+static_assert(TAPID_ROUTER_ACCUMULATION >= 2, "HF top-k ties require softmax probabilities");
+#endif
