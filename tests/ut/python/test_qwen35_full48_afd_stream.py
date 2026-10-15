@@ -5,7 +5,7 @@ import json
 import sys
 import torch
 
-PATH = Path(__file__).resolve().parents[2] / "st/real_weights/qwen35_122b_full48_afd2a2f.py"
+PATH = Path(__file__).resolve().parents[3] / "python/benchmarks/qwen35/qwen35_122b_full48_afd2a2f.py"
 spec = importlib.util.spec_from_file_location("afd_full48", PATH)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)

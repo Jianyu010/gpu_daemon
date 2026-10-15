@@ -25,7 +25,7 @@ stages/carriers and need a core readback feature; see `layer_reference_keys`.
 
 Run (queued, never `gpu reserve`):
     gpu run --gpus 1 --wait 30m --timeout 90m -- \
-      python3 tests/st/real_weights/qwen35_122b_g2_1.py \
+      python3 python/benchmarks/qwen35/qwen35_122b_g2_1.py \
         --checkpoint /data/models/Qwen3.5-122B-A10B \
         --reference-dir /data/ljy/g2_1/qwen35-122b-4layer-reference-20260925 \
         --lib /data/ljy/worktrees/mc-ep/build/libtapid_py.so --gpu 0 \
@@ -89,6 +89,7 @@ def write_report(report: dict, path, phase: str) -> None:
         return
     try:
         path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
             json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True),
             encoding="utf-8",
@@ -97,6 +98,7 @@ def write_report(report: dict, path, phase: str) -> None:
     except OSError as exc:
         print(f"[runner] failed to write {phase} report to {path}: {exc}",
               flush=True)
+        raise
 
 
 def error_metrics(got, want) -> dict:
@@ -215,7 +217,7 @@ def _n_parameters(raw: Mapping[str, object]) -> int:
 
 def run(args) -> dict:
     import torch
-    from tapid.bench.abi import Abi, DTYPE_F32
+    from tapid.bench.abi import Abi, DTYPE_F32, N_ROWS_BUFFER
     from tapid.bench.session import Deployment, Session
 
     checkpoint = args.checkpoint.resolve()
@@ -279,6 +281,8 @@ def run(args) -> dict:
         raise ValueError("--lib is required for a CUDA run (omit it only with --check-only)")
 
     abi = Abi(args.lib)
+    if max(token_lengths) * (moe_loader.TOPK + 2) > abi[N_ROWS_BUFFER]:
+        raise ValueError("ten-contribution combine exceeds library row capacity")
     loaded = moe_loader.build_loaded_model(raw, device=f"cuda:{args.gpu}")
     del raw
     report["weight_prepare_seconds"] = time.monotonic() - load_started

@@ -10,7 +10,7 @@ The frozen combined implementation was validated on real A800 GPUs before these 
 
 Frozen evidence: [GPU acceptance](https://github.com/BESTTOOLBOX/gpu_daemon/blob/98e10045d5660e38b91f5b8c0cb776bccd793593/docs/research/moe_1010/NIGHT_20261012.md)
 
-CPU checks for this scope: `git diff --check; python -m py_compile python/tapid/bench/moe_worker_timeline.py scripts/research/moe_1010/plot_worker_timeline.py`. Per-branch results are recorded in the PR body.
+CPU checks for this scope: `git diff --check; python -m py_compile python/tapid/bench/moe_worker_timeline.py python/benchmarks/qwen35/plot_worker_timeline.py`. Per-branch results are recorded in the PR body.
 
 The frozen capture contains 293748 complete native intervals with no unmatched pairs or ring wrap. The sum of interval durations exactly matches aggregate WorkerOP body time for every captured window.
 

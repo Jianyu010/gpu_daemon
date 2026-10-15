@@ -5,7 +5,7 @@ import sys
 import pytest
 import torch
 
-PATH = Path(__file__).resolve().parents[2] / 'st/real_weights/qwen35_122b_g2_multi.py'
+PATH = Path(__file__).resolve().parents[3] / 'python/benchmarks/qwen35/qwen35_122b_g2_multi.py'
 spec = importlib.util.spec_from_file_location('ep_multi_control', PATH)
 multi = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(multi)

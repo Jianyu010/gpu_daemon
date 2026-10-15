@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""EP4 causal suffix splices at FA23 and FA27 (GPU only via queued gpu run).
+"""EP4 causal suffix splice at FA3 (GPU only via queued gpu run).
 
-A23/H23: actual/HF residual entering FA23 -> layers 23..terminal router34.
-A27/H27: actual/HF residual entering FA27 -> layers 27..terminal router34.
-Each arm runs twice in one model/session. Actual arms must reproduce the saved
-full-prefix baseline. Device carrier and IDs are captured;
+A: saved actual residual entering FA3 -> layers 3..terminal router34.
+B: exact HF residual entering FA3 -> the same suffix.
+Each arm runs twice in one model/session. Device carrier and IDs are captured;
 logits are explicitly CPU-recomputed from carrier xnorm and exact BF16 weight.
 """
 from __future__ import annotations
@@ -23,9 +22,8 @@ EXPECTED = {
     "router_source": "07b912a5c2c5470f4df9465b3f5d8b2f36e69c30120b6d7b26b91d46ce4f1829",
     "manifest": "8ed658f5e15e612ba8d35a2e53896e1278db260062d6c6cc5cad1fd250fb4e93",
     "reference": "08a058881e33ca0b14b59c885c3152220da2dae10b40e5d7f0fbaddfac414ea6",
-    "fa23_capture": "b3d298f235f77e9f7445246d76c001cf26934566fb185b8dad7f77386e4e2bc2",
-    "fa27_capture": "e9078d9998829cf3be706ba9b4625d3c642a59ae27a76b53b4f0d77e2f6f1d61",
-    "fa_report": "586cbd0ac580f0abccaf0f3ac243a555b895057d61ce931611ad323279202f0a",
+    "fa3_capture": "f782a4525af6233e3bc8e467e9122880ae127cff52d06fbcdefb0fad8a642d10",
+    "fa3_report": "586cbd0ac580f0abccaf0f3ac243a555b895057d61ce931611ad323279202f0a",
     "baseline_router": "bceedd7b5d30ce4e1b907942630a9eacc8dc4dd5cd9e7c8fc930775fb0a6c7ce",
     "baseline_report": "40b38c868951aee3f688978c1e94fb8e19c9a7d1b35af59ab12a67dcb7efd983",
     "checkpoint_index": "c77116075a29fc3472512618b981645c84752348c350e34a87ca87d7bf6d2ba7",
@@ -80,14 +78,13 @@ def nodes(loader, Node, layer, delta=0):
                  marks=loader.EP_RETURN_MARK))
 
 
-def suffix_program(loader, Node, Pipeline, Repeat, abi, start):
-    assert start in (23, 27) and start % 4 == 3
-    # Flat starting FA; repeated 4-layer cadence to layer31; flat tail
-    # 32..terminal router34. Three sections and 3*(35-start)-1 steps.
-    out = list(nodes(loader, Node, start))
+def suffix_program(loader, Node, Pipeline, Repeat, abi):
+    # Flat FA3; seven repeated 4-layer cadence groups cover 4..31; flat tail
+    # 32..terminal router34. This is 95 unrolled steps in three sections.
+    out = list(nodes(loader, Node, 3))
     body = tuple(node for delta in range(4)
                  for node in nodes(loader, Node, delta, delta=delta))
-    out.append(Repeat(body, count=(31-start)//4, stride=4, base=start+1))
+    out.append(Repeat(body, count=7, stride=4, base=4))
     for layer in (32, 33):
         out.extend(nodes(loader, Node, layer))
     out.extend(nodes(loader, Node, 34)[:2])
@@ -102,9 +99,8 @@ def preflight(args, torch, safe_open, loader):
         "loader_source": checkout / "models/model_assembly/qwen3_5_122b_moe/loader.py",
         "router_source": checkout / "models/workerop/qwen3_5_122b_moe/router_topk.cu",
         "manifest": args.reference_dir / "manifest.json",
-        "fa23_capture": root / "fa-earlier-input-decomposition/layer-23-inputs-and-outputs.safetensors",
-        "fa27_capture": root / "fa-earlier-input-decomposition/layer-27-inputs-and-outputs.safetensors",
-        "fa_report": root / "fa-earlier-input-decomposition/report.json",
+        "fa3_capture": root / "fa-earlier-input-decomposition/layer-3-inputs-and-outputs.safetensors",
+        "fa3_report": root / "fa-earlier-input-decomposition/report.json",
         "baseline_router": root / "full48-route-at34/34.router.safetensors",
         "baseline_report": root / "full48-route-at34/report.json",
         "checkpoint_index": args.checkpoint / loader.INDEX_FILENAME,
@@ -117,11 +113,10 @@ def preflight(args, torch, safe_open, loader):
     paths["reference"] = reference_path
     hashes = {name: sha256(path) for name, path in paths.items()}
     assert hashes == {name: EXPECTED[name] for name in paths}, hashes
-    fa_report = json.loads(paths["fa_report"].read_text())
+    fa3_report = json.loads(paths["fa3_report"].read_text())
     baseline_report = json.loads(paths["baseline_report"].read_text())
-    assert fa_report["source_sha256"]["lib"] == EXPECTED["lib"]
-    for layer in (23, 27):
-        assert fa_report["cases"][str(layer)]["raw_capture_sha256"] == EXPECTED[f"fa{layer}_capture"]
+    assert fa3_report["source_sha256"]["lib"] == EXPECTED["lib"]
+    assert fa3_report["cases"]["3"]["raw_capture_sha256"] == EXPECTED["fa3_capture"]
     assert baseline_report["library_sha256"] == EXPECTED["lib"]
     assert hasattr(loader, "stream_loaded_model")
     index = json.loads(paths["checkpoint_index"].read_text())["weight_map"]
@@ -132,23 +127,18 @@ def preflight(args, torch, safe_open, loader):
     assert tuple(router_weight.shape) == (256, 3072)
     hashes["router_weight_tensor"] = tensor_sha256(torch, router_weight)
     assert hashes["router_weight_tensor"] == EXPECTED["router_weight_tensor"]
-    feeds = {}
-    for layer in (23, 27):
-        with safe_open(str(paths[f"fa{layer}_capture"]), framework="pt", device="cpu") as f:
-            feeds[f"A_actual{layer}"] = f.get_tensor("actual_residual_in")
-            feeds[f"H_hf{layer}"] = f.get_tensor("hf_residual_in")
-        for name in (f"A_actual{layer}", f"H_hf{layer}"):
-            assert feeds[name].dtype == torch.float32
-            assert tuple(feeds[name].shape) == (1024, 3072)
+    with safe_open(str(paths["fa3_capture"]), framework="pt", device="cpu") as f:
+        actual3 = f.get_tensor("actual_residual_in")
+        hf3 = f.get_tensor("hf_residual_in")
+    assert actual3.dtype == hf3.dtype == torch.float32
+    assert tuple(actual3.shape) == tuple(hf3.shape) == (1024, 3072)
     with safe_open(str(reference_path), framework="pt", device="cpu") as f:
-        ref22 = f.get_tensor("layer.22.residual_out")
-        ref26 = f.get_tensor("layer.26.residual_out")
+        ref2 = f.get_tensor("layer.2.residual_out")
         hf34 = f.get_tensor("layer.33.residual_out")
         hf34_h1 = hf34 + f.get_tensor("layer.34.mixer_out")
         hf_ids = f.get_tensor("layer.34.router_topk_ids").int()
         hf_logits = f.get_tensor("layer.34.router_logits")
-    assert torch.equal(feeds["H_hf23"], ref22)
-    assert torch.equal(feeds["H_hf27"], ref26)
+    assert torch.equal(hf3, ref2)
     assert tuple(hf34.shape) == tuple(hf34_h1.shape) == (1024, 3072)
     assert tuple(hf_ids.shape) == (1024, 8)
     assert tuple(hf_logits.shape) == (1024, 256)
@@ -171,28 +161,27 @@ def preflight(args, torch, safe_open, loader):
                                    stable=True)[:, :8].int()
     assert torch.equal(recomputed_ids, baseline_ids)
     assert all(bool(torch.isfinite(x).all()) for x in
-               (*feeds.values(), hf34, baseline[:, :6144], hf_logits, scores))
+               (actual3, hf3, hf34, baseline[:, :6144], hf_logits, scores))
     from tapid.bench.abi import Abi
     from tapid.bench.pipeline import Node, Pipeline, Repeat
     abi = Abi(args.lib)
-    for start, count, total in ((23, 2, 35), (27, 1, 23)):
-        program = suffix_program(loader, Node, Pipeline, Repeat, abi, start)
-        payload = program.payload()
-        assert program._n_steps == total and payload.n_sections == 3
-        assert payload.sections[0].n_steps == 3
-        assert payload.sections[0].steps[0].layer_idx == start
-        assert payload.sections[1].n_steps == 12
-        assert (payload.sections[1].base_layer, payload.sections[1].count,
-                payload.sections[1].layer_stride) == (start+1, count, 4)
-        assert payload.sections[1].steps[0].layer_delta == 0
-        assert payload.sections[1].steps[11].layer_delta == 3
-        assert payload.sections[2].n_steps == 8
-        assert payload.sections[2].steps[0].layer_idx == 32
-        assert payload.sections[2].steps[6].layer_idx == 34
+    program = suffix_program(loader, Node, Pipeline, Repeat, abi)
+    payload = program.payload()
+    assert program._n_steps == 95 and payload.n_sections == 3
+    assert payload.sections[0].n_steps == 3
+    assert payload.sections[0].steps[0].layer_idx == 3
+    assert payload.sections[1].n_steps == 12
+    assert (payload.sections[1].base_layer, payload.sections[1].count,
+            payload.sections[1].layer_stride) == (4, 7, 4)
+    assert payload.sections[1].steps[0].layer_delta == 0
+    assert payload.sections[1].steps[11].layer_delta == 3
+    assert payload.sections[2].n_steps == 8
+    assert payload.sections[2].steps[0].layer_idx == 32
+    assert payload.sections[2].steps[6].layer_idx == 34
     assert not torch.cuda.is_initialized()
     return {
         "paths": paths, "hashes": hashes,
-        "feeds": feeds,
+        "actual3": actual3, "hf3": hf3,
         "hf34_h1": hf34_h1, "hf_ids": hf_ids, "hf_logits": hf_logits,
         "baseline": baseline, "baseline_ids": baseline_ids,
         "router_weight": router_weight,
@@ -203,7 +192,7 @@ def preflight(args, torch, safe_open, loader):
 def main():
     args = cli()
     sys.path[:0] = [str(args.repo_root), str(args.repo_root / "python"),
-                    str(args.repo_root / "tests/st/real_weights")]
+                    str(args.repo_root / "python/benchmarks/qwen35")]
     import torch
     from safetensors import safe_open
     from models.model_assembly.qwen3_5_122b_moe import loader
@@ -211,8 +200,6 @@ def main():
     data = preflight(args, torch, safe_open, loader)
     if args.cpu_preflight:
         print(json.dumps({"cpu_preflight": "passed", "source_hashes": data["hashes"],
-                          "feed_sources": {k: list(v.shape) for k, v in data["feeds"].items()},
-                          "suffix_steps": {"23": 35, "27": 23},
                           "baseline_route_mismatch_rows": list(ROWS),
                           "cpu_baseline_recomputed_ids_match_all_1024": True}, indent=2),
               flush=True)
@@ -232,17 +219,17 @@ def main():
     assert len(bound_router) == 1
     assert torch.equal(bound_router[0], data["router_weight"])
     plan = Deployment(ep_group=15, mixer_group=1, inflight_quota=1)
-    programs = {start: suffix_program(loader, Node, Pipeline, Repeat, abi, start)
-                for start in (23, 27)}
+    program = suffix_program(loader, Node, Pipeline, Repeat, abi)
     captures = {}
     with Session([0, 1, 2, 3], synthetic_experts=False, abi=abi,
                  work_slabs=16) as session:
         first = Pipeline([nodes(loader, Node, 0)[0]], abi)
         session.load_model(first, lambda _: model, plan, timeout_ms=120000)
-        for arm, start in (("A_actual23", 23), ("H_hf23", 23),
-                           ("A_actual27", 27), ("H_hf27", 27)):
-            feed = data["feeds"][arm]
-            session.load_program(programs[start].payload(), plan, timeout_ms=120000)
+        for arm, feed in (
+            ("A_actual3", data["actual3"]),
+            ("B_hf3", data["hf3"]),
+        ):
+            session.load_program(program.payload(), plan, timeout_ms=120000)
             for repeat in range(2):
                 rid = next(multi.REQUEST_IDS)
                 session.submit(rid, feed, 1024, 3072, dtype=DTYPE_F32)
@@ -255,14 +242,12 @@ def main():
                 print(f"captured {arm} repeat {repeat}", flush=True)
 
     checks = {
-        f"A{start}_carrier_matches_saved_baseline_bitwise": torch.equal(
-            captures[f"A_actual{start}_r0"], data["baseline"])
-        for start in (23, 27)
+        "A_carrier_matches_saved_baseline_bitwise": torch.equal(
+            captures["A_actual3_r0"], data["baseline"]),
+        "A_ids_match_saved_baseline_bitwise": torch.equal(
+            ids_from_carrier(torch, captures["A_actual3_r0"]), data["baseline_ids"]),
     }
-    for start in (23, 27):
-        checks[f"A{start}_ids_match_saved_baseline_bitwise"] = torch.equal(
-            ids_from_carrier(torch, captures[f"A_actual{start}_r0"]), data["baseline_ids"])
-    for arm in ("A_actual23", "H_hf23", "A_actual27", "H_hf27"):
+    for arm in ("A_actual3", "B_hf3"):
         checks[f"{arm}_repeats_bitwise"] = torch.equal(
             captures[f"{arm}_r0"], captures[f"{arm}_r1"])
     # Saved logits are CPU recomputations from the raw device xnorm carrier.
@@ -305,23 +290,20 @@ def main():
         out[f"device_ids_{name}"] = ids.contiguous()
         out[f"recomputed_logits_fp64_{name}"] = logits64.contiguous()
         out[f"recomputed_logits_fp32_{name}"] = logits32.contiguous()
-    for start in (23, 27):
-        checks[f"A{start}_recomputed_top8_matches_device_all_rows"] = (
-            report_cases[f"A_actual{start}_r0"]["recomputed_top8_vs_device_mismatch_rows"] == [])
+    checks["A_recomputed_top8_matches_device_all_rows"] = (
+        report_cases["A_actual3_r0"]["recomputed_top8_vs_device_mismatch_rows"] == [])
     out["hf_router_logits"] = data["hf_logits"].contiguous()
     out["hf_router_ids"] = hf_ids.contiguous()
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    raw_path = args.output_dir / "suffix-splice-23-27-34.safetensors"
+    raw_path = args.output_dir / "suffix-splice-3-34.safetensors"
     save_file(out, str(raw_path))
     report = {
-        "schema": "ep188.suffix_splice_23_27_34.v1",
+        "schema": "ep188.suffix_splice_3_34.v1",
         "source_sha256": {"script": sha256(Path(__file__)), **data["hashes"]},
         "raw_path": str(raw_path), "raw_sha256": sha256(raw_path),
         "feed_origins": {
-            **{f"A_actual{start}": str(data["paths"][f"fa{start}_capture"]) + ":actual_residual_in"
-               for start in (23, 27)},
-            **{f"H_hf{start}": str(data["paths"][f"fa{start}_capture"]) + ":hf_residual_in"
-               for start in (23, 27)},
+            "A_actual3": str(data["paths"]["fa3_capture"]) + ":actual_residual_in",
+            "B_hf3": str(data["paths"]["fa3_capture"]) + ":hf_residual_in",
         },
         "logits_provenance": "CPU FP64 matmul of device-captured normalized carrier and exact BF16 checkpoint router weight, rounded to FP32 separately; not raw device logits",
         "controls": checks,

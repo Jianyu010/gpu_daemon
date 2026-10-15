@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Direct no-residual capture of GDN stage-2 conv/SiLU and z/b/a at HF layer-34 input.
+"""Direct no-residual capture of GDN stage-1 raw q/k/v/z/b/a projections at HF layer-34 input.
 
-Seven debug-only one-node SOPs preserve stages 0-2 and copy 3072-column
-slices directly from stage-2 scratch to the terminal output. Run GPU only
+Seven debug-only one-node SOPs preserve stages 0-1 and copy 3072-column
+slices directly from stage-1 scratch to the terminal output. Run GPU only
 inside a queued gpu run allocation.
 """
 from __future__ import annotations
@@ -20,7 +20,7 @@ def parse_args():
     p.add_argument("--checkpoint", type=Path, required=True)
     p.add_argument("--reference", type=Path, required=True)
     p.add_argument("--lib", type=Path, required=True)
-    p.add_argument("--stage3-capture", type=Path)
+    p.add_argument("--stage2-capture", type=Path)
     p.add_argument("--output-dir", type=Path, required=True)
     p.add_argument("--layer", type=int, default=34)
     p.add_argument("--rows", type=int, nargs="+", default=[147, 890])
@@ -50,9 +50,9 @@ def cpu_preflight(torch, loader, args):
     assert expected[-1] == (18432, 20612)
     for i, (lo, hi) in enumerate(expected):
         assert f"GdnStage3SliceBody<{lo}u>" in op
-        assert f"qwen35_122b_gdn_stage2_slice{i}" in sop
+        assert f"qwen35_122b_gdn_stage1_slice{i}" in sop
         assert hi - lo <= loader.HIDDEN
-        print(f"direct stage2 slice {i}: [{lo},{hi})", flush=True)
+        print(f"direct stage1 slice {i}: [{lo},{hi})", flush=True)
     return expected
 
 
@@ -68,7 +68,7 @@ def error_metrics(torch, a, b):
 def main():
     args = parse_args()
     sys.path[:0] = [str(args.repo_root), str(args.repo_root / "python"),
-                    str(args.repo_root / "tests/st/real_weights")]
+                    str(args.repo_root / "python/benchmarks/qwen35")]
     import torch
     from safetensors import safe_open
     from safetensors.torch import save_file
@@ -100,21 +100,22 @@ def main():
         raise ValueError("Expected 1024-token, 3072-column exact HF reference")
 
     names = loader.tensor_names(args.layer)
-    fields = ("input_norm", "in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a",
-              "conv")
+    fields = ("input_norm", "in_proj_qkv", "in_proj_z", "in_proj_b", "in_proj_a")
     weight_map = json.loads((args.checkpoint / loader.INDEX_FILENAME).read_text())["weight_map"]
     raw = {}
     for field in fields:
         key = names[field]
         with safe_open(str(args.checkpoint / weight_map[key]), framework="pt", device="cpu") as f:
             raw[field] = f.get_tensor(key)
-    proj = loader.layout_gdn_projections(raw["in_proj_qkv"], raw["in_proj_z"],
-                                          raw["in_proj_b"], raw["in_proj_a"], raw["conv"])
+    # Match loader.layout_gdn_projections for the two roles stage 1 uses.
+    proj = {
+        "qkvz": torch.cat((raw["in_proj_qkv"].t(), raw["in_proj_z"].t()), dim=1).contiguous(),
+        "ba": torch.cat((raw["in_proj_b"].t(), raw["in_proj_a"].t()), dim=1).contiguous(),
+    }
     source_weights = (
         (loader.ROLE_GDN_NORM_SCALE, loader.qwen_rms_scale(raw["input_norm"])),
         (loader.ROLE_GDN_INPUT_QKVZ, proj["qkvz"]),
         (loader.ROLE_GDN_INPUT_BA, proj["ba"]),
-        (loader.ROLE_GDN_CONV, proj["conv"]),
     )
     dense = []
     for i, (lo, _hi) in enumerate(slices):
@@ -140,23 +141,16 @@ def main():
     if mixer.out_proj.bias is not None:
         raise RuntimeError("HF out_proj unexpectedly has bias")
     mixer.eval()
-    if mixer.causal_conv1d_fn is not None:
-        raise RuntimeError("HF uses causal-conv fast path; Conv1d hook would not observe it")
     captured = {}
     def hook_proj(key):
         def hook(_module, _inputs, output):
             captured[key] = output.detach()[0, args.rows].cpu().float().clone()
         return hook
-    def hook_conv(_module, _inputs, output):
-        if tuple(output.shape) != (1, 12288, 1027):
-            raise ValueError(f"unexpected HF causal Conv1d output shape: {tuple(output.shape)}")
-        conv_silu = torch.nn.functional.silu(output[:, :, :1024])
-        captured["conv"] = conv_silu.transpose(1, 2)[0, args.rows].cpu().float().clone()
     handles = [
+        mixer.in_proj_qkv.register_forward_hook(hook_proj("qkv")),
         mixer.in_proj_z.register_forward_hook(hook_proj("z")),
         mixer.in_proj_b.register_forward_hook(hook_proj("b")),
         mixer.in_proj_a.register_forward_hook(hook_proj("a")),
-        mixer.conv1d.register_forward_hook(hook_conv),
     ]
     with torch.inference_mode():
         chunk = mixer(hf_norm_input.unsqueeze(0).to("cuda:0"))
@@ -164,7 +158,7 @@ def main():
         handle.remove()
     if not torch.equal(chunk.cpu()[0], hf_mixer_out):
         raise ValueError("HF chunk replay does not reproduce saved mixer output bitwise")
-    for key, shape in (("conv", (len(args.rows), 12288)),
+    for key, shape in (("qkv", (len(args.rows), 12288)),
                        ("z", (len(args.rows), 8192)),
                        ("b", (len(args.rows), 64)),
                        ("a", (len(args.rows), 64))):
@@ -179,12 +173,12 @@ def main():
     with Session([0], synthetic_experts=True, abi=abi, work_slabs=9) as session:
         # One model bind and one session; node kind selects the debug copy
         # offset, while duplicated layer slots select identical source weights.
-        first = Pipeline([Node("qwen35_122b_gdn_stage2_slice0", args.layer)], abi)
+        first = Pipeline([Node("qwen35_122b_gdn_stage1_slice0", args.layer)], abi)
         session.load_model(first, lambda _: LoadedModel(dense={0: dense}), plan,
                            timeout_ms=120000)
         for i, (lo, hi) in enumerate(slices):
             diag_layer = args.layer + i
-            program = Pipeline([Node(f"qwen35_122b_gdn_stage2_slice{i}", diag_layer)], abi)
+            program = Pipeline([Node(f"qwen35_122b_gdn_stage1_slice{i}", diag_layer)], abi)
             if i:
                 session.load_program(program.payload(), plan, timeout_ms=120000)
             rid = next(multi.REQUEST_IDS)
@@ -195,56 +189,58 @@ def main():
             out_parts.append(out[args.rows, :hi-lo].clone())
             if i == 6 and bool(torch.count_nonzero(out[args.rows, hi-lo:])):
                 raise ValueError("seventh debug slice padding is not zero")
-            print(f"TAPID direct stage-2 slice {i} [{lo},{hi}) fetched", flush=True)
-    tapid_stage2 = torch.cat(out_parts, dim=1)
-    if tuple(tapid_stage2.shape) != (len(args.rows), 20612):
-        raise ValueError("Direct stage-2 capture shape mismatch")
+            print(f"TAPID direct stage-1 slice {i} [{lo},{hi}) fetched", flush=True)
+    tapid_stage1 = torch.cat(out_parts, dim=1)
+    if tuple(tapid_stage1.shape) != (len(args.rows), 20612):
+        raise ValueError("Direct stage-1 capture shape mismatch")
     tapid = {
-        "conv_q": tapid_stage2[:, :2048],
-        "conv_k": tapid_stage2[:, 2048:4096],
-        "conv_v": tapid_stage2[:, 4096:12288],
-        "z": tapid_stage2[:, 12288:20480],
-        "b": tapid_stage2[:, 20480:20544],
-        "a": tapid_stage2[:, 20544:20608],
+        "q": tapid_stage1[:, :2048],
+        "k": tapid_stage1[:, 2048:4096],
+        "v": tapid_stage1[:, 4096:12288],
+        "z": tapid_stage1[:, 12288:20480],
+        "b": tapid_stage1[:, 20480:20544],
+        "a": tapid_stage1[:, 20544:20608],
     }
     expected_dims = torch.tensor([16, 128, 64, 128], dtype=torch.float32)
-    if not torch.equal(tapid_stage2[:, 20608:], expected_dims.expand(len(args.rows), 4)):
-        raise ValueError("TAPID stage2 dimension tail differs from model contract")
+    if not torch.equal(tapid_stage1[:, 20608:], expected_dims.expand(len(args.rows), 4)):
+        raise ValueError("TAPID stage1 dimension tail differs from model contract")
     cross_stage = None
-    if args.stage3_capture is not None:
-        with safe_open(str(args.stage3_capture), framework="pt", device="cpu") as prior:
+    if args.stage2_capture is not None:
+        with safe_open(str(args.stage2_capture), framework="pt", device="cpu") as prior:
             prior_z = prior.get_tensor("tapid_z")
-            prior_v = prior.get_tensor("tapid_v")
-        if not torch.equal(tapid["z"], prior_z) or not torch.equal(tapid["conv_v"], prior_v):
-            raise ValueError("Stage2 z/v differs from stage3 pass-through capture")
+            prior_b = prior.get_tensor("tapid_b")
+            prior_a = prior.get_tensor("tapid_a")
+        if not all(torch.equal(tapid[field], previous) for field, previous in
+                   (("z", prior_z), ("b", prior_b), ("a", prior_a))):
+            raise ValueError("Stage1 z/b/a differs from stage2 pass-through capture")
         cross_stage = True
     hf = {
-        "conv_q": captured["conv"][:, :2048],
-        "conv_k": captured["conv"][:, 2048:4096],
-        "conv_v": captured["conv"][:, 4096:12288],
+        "q": captured["qkv"][:, :2048],
+        "k": captured["qkv"][:, 2048:4096],
+        "v": captured["qkv"][:, 4096:12288],
         "z": captured["z"],
         "b": captured["b"],
         "a": captured["a"],
     }
     report = {
-        "schema": "ep188.gdn.stage2_direct_no_residual.v1",
+        "schema": "ep188.gdn.stage1_direct_no_residual.v1",
         "layer": args.layer,
         "rows": args.rows,
         "reference_sha256": sha256(args.reference),
         "library_sha256": sha256(args.lib),
         "hf_chunk_mixer_replays_reference_bitwise": True,
-        "stage2_z_v_equal_prior_stage3_bitwise": cross_stage,
-        "method": "debug-only terminal copies raw stage2 [conv_q|conv_k|conv_v|z|b|a|dims] scratch",
+        "stage1_z_b_a_equal_prior_stage2_bitwise": cross_stage,
+        "method": "debug-only terminal copies raw stage1 [q|k|v|z|b|a|dims] scratch",
         "per_row": {},
     }
     for j, row in enumerate(args.rows):
         report["per_row"][str(row)] = {
             field: error_metrics(torch, tapid[field][j], hf[field][j])
-            for field in ("conv_q", "conv_k", "conv_v", "z", "b", "a")
+            for field in ("q", "k", "v", "z", "b", "a")
         }
     saved = {"tapid_" + key: value.contiguous() for key, value in tapid.items()}
     saved.update({"hf_" + key: value.contiguous() for key, value in hf.items()})
-    save_file(saved, str(args.output_dir / "gdn-stage2-direct-rows.safetensors"))
+    save_file(saved, str(args.output_dir / "gdn-stage1-direct-rows.safetensors"))
     (args.output_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2), flush=True)
     return 0

@@ -25,7 +25,7 @@ def cli():
 
 args = cli()
 sys.path[:0] = [str(args.repo_root), str(args.repo_root / 'python'),
-                str(args.repo_root / 'tests/st/real_weights')]
+                str(args.repo_root / 'python/benchmarks/qwen35')]
 import torch
 from safetensors import safe_open
 from tapid.bench.abi import Abi, DTYPE_F32

@@ -44,7 +44,7 @@ def metrics(torch, actual, golden):
 def main():
     args = parse_args()
     sys.path[:0] = [str(args.repo_root), str(args.repo_root / "python"),
-                    str(args.repo_root / "tests/st/real_weights")]
+                    str(args.repo_root / "python/benchmarks/qwen35")]
     import torch
     from safetensors import safe_open
     from safetensors.torch import save_file
