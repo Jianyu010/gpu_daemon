@@ -10,6 +10,8 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <functional>
+#include <unordered_map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -81,7 +83,18 @@ public:
     bool FeedToken(uint64_t request_id, const void* h_data,
                    size_t n_elements, DType dtype, uint32_t rows,
                    uint32_t cols, uint32_t expert_hint, uint64_t feed_seq = 0u,
-                   const volatile uint32_t* expert_residency = nullptr);
+                   const volatile uint32_t* expert_residency = nullptr,
+                   bool nonblocking = false, bool allow_reroute = true);
+    using ExpertReroute = std::function<bool(int, uint64_t, const void*, size_t,
+                                           DType, uint32_t, uint32_t, uint32_t)>;
+    void SetExpertReroute(ExpertReroute callback) { expert_reroute_ = std::move(callback); }
+    void SetActiveExpertBalance(bool enabled) {
+        h_drain_sig_->active_balance.store(enabled ? 1u : 0u, cuda::memory_order_release);
+    }
+    bool HasAcceptedInput() const { return has_accepted_input_.load(); }
+    uint32_t OutstandingExpertRows() const {
+        return h_drain_sig_->outstanding_rows.load(cuda::memory_order_acquire);
+    }
 
     // Wire the shared ResultStore (owned by HostScheduler). Must be called before StartMoveOut.
     void SetResultStore(ResultStore* rs) { result_store_ = rs; }
@@ -343,6 +356,7 @@ private:
     bool DeviceMemAlloc();
 
     void DrainTokenQueue();
+    void CompleteExpertDemand(uint64_t request_id);
     void MonitorAndMoveDataToHost();
     bool MoveDataToHost(void* src, DType dtype, uint64_t request_id,
                         uint32_t rows, uint32_t cols, uint32_t row_stride,
@@ -365,6 +379,7 @@ private:
         uint32_t          cols;
         uint32_t          expert_hint;
         uint64_t          feed_seq;   // issue #187: stamped onto the terminal-input block
+        bool              reroutable{false}; // at most one queued handoff, never a running task
     };
 
     int gpu_;
@@ -606,6 +621,10 @@ private:
     // Producer-consumer queue for incoming token batches (host → device)
     std::queue<TokenBatchRequest> token_queue_;
     std::array<uint32_t, MAX_EXPERT_ID> queued_per_expert_{};  // under token_queue_mutex_
+    struct ExpertDemand { uint32_t expert; uint32_t rows; };
+    std::unordered_map<uint64_t, ExpertDemand> expert_demands_; // same mutex
+    ExpertReroute expert_reroute_; // installed before MoveIn starts
+    std::atomic<bool> has_accepted_input_{false};
     mutable std::mutex            token_queue_mutex_;
     std::condition_variable       token_queue_cv_;
     bool                          feed_stop_{false};

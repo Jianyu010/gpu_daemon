@@ -449,6 +449,10 @@ struct RuntimeConfig {
     uint32_t coord_daemon_pass_max_steps; // Step 5 test/debug: cap per selected coord pass; 0 = default
     uint32_t coord_grant_audit_budget;    // D5.11: Grant-daemon audit-scan slots per pass; 0 = full pool
     uint32_t coord_request_audit_budget;  // D5.11: Request-daemon audit-scan slots per pass; 0 = full pool
+    uint32_t expert_share_active_balance{0}; // opt-in row-preserving expert replay, issue #236
+    uint32_t expert_share_busy_claims{0};    // diagnostics, provider is sole writer
+    uint32_t expert_share_expired_claims{0};
+    uint32_t expert_share_transports{0};    // grant tracker is sole writer
 #ifdef TAPID_TEST_COORD
     // Test-only: host writes 1 to ask the CoordRequester to post one request.
     // The requester resets it to 0 after posting. Compiled out of production builds.
@@ -564,6 +568,7 @@ enum class ConfigField : uint32_t {
     CoordDaemonPassMaxSteps  = 6,
     CoordGrantAuditBudget    = 7,  // D5.11: Grant-daemon audit-scan slice per pass; 0 = full pool
     CoordRequestAuditBudget  = 8,  // D5.11: Request-daemon audit-scan slice per pass; 0 = full pool
+    ExpertShareActiveBalance = 10, // opt-in demand-aware sharing; before first input
     NanosleepPollMaxNs       = 9,  // #130: idle-poll backoff ceiling; <= poll delay disables backoff
 };
 
@@ -1334,6 +1339,7 @@ enum CoordGrantStatus {
 };
 
 struct CoordGrant {
+    uint32_t reserved_rows{0}; // admitted incoming work estimate, held until grant reclaim
     uint32_t generation{0};
     uint32_t expert_id;             // copied from request
     uint32_t provider_device_id;    // copied from request, double checked with iterator
@@ -1403,6 +1409,11 @@ using HostActionQueue = HostSignalPool;
 // host DrainTokenQueue writes 2 to ack after flushing pending tokens for that expert.
 // Reset to 0 by device after swap slot cleanup completes.
 struct HostDrainSignal {
+    // Host-only RMW writers; device readers never modify these counters. Count accepted
+    // row-preserving expert requests until output collection, including queued/in-flight work.
+    cuda::atomic<uint32_t, cuda::thread_scope_system> active_balance{0};
+    cuda::atomic<uint32_t, cuda::thread_scope_system> outstanding_rows{0};
+    cuda::atomic<uint32_t, cuda::thread_scope_system> expert_rows[MAX_EXPERT_ID];
     cuda::atomic<uint32_t, cuda::thread_scope_system> expert_drain[MAX_EXPERT_ID];
 };
 

@@ -130,6 +130,9 @@ __device__ HostCommandResult ApplyUpdateConfig(const UpdateConfigPayload& payloa
             rc->coord_grant_audit_budget = payload.value; break;
         case ConfigField::CoordRequestAuditBudget:
             rc->coord_request_audit_budget = payload.value; break;
+        case ConfigField::ExpertShareActiveBalance:
+            if (payload.value > 1u) return HostCommandResult::InvalidPayload;
+            rc->expert_share_active_balance = payload.value; break;
         default:
             return HostCommandResult::InvalidPayload;
     }
@@ -348,6 +351,57 @@ __device__ bool HotSpotIdentifier(uint32_t* s_hot_expert)
     return s_found;
 }
 
+__device__ bool IsProviderBusy();
+
+// Issue #236: opt-in demand-aware ExpertShare. Telemetry counts admitted rows
+// through output collection, so terminal gaps do not falsely expire queued work.
+__device__ bool ActiveExpertBalance()
+{
+    return d_config.rt_cfg->expert_share_active_balance != 0u &&
+        d_config.drain_sig->active_balance.load(cuda::memory_order_acquire) != 0u;
+}
+
+__device__ bool TrackedExpertDemand(const CoordRequest& req)
+{
+    return req.type == CoordType::ExpertShare && ActiveExpertBalance() &&
+        req.requester_device_id < d_config.active_device_count &&
+        req.expert_id < MAX_EXPERT_ID &&
+        d_config.peer_drain_sig[req.requester_device_id]->active_balance.load(
+            cuda::memory_order_acquire) != 0u;
+}
+
+__device__ uint32_t SourceExpertRows(const CoordRequest& req)
+{
+    // The seeker observes without owning the request cell. Snapshot and validate
+    // indices locally; the winner repeats admission after its CAS claim.
+    const uint32_t source = req.requester_device_id;
+    const uint32_t expert = req.expert_id;
+    if (source >= d_config.active_device_count || expert >= MAX_EXPERT_ID) return 0u;
+    return d_config.peer_drain_sig[source]->expert_rows[expert]
+        .load(cuda::memory_order_acquire);
+}
+
+__device__ uint32_t ActiveAdmissionRows(const CoordRequest& req)
+{
+    const uint32_t source_id = req.requester_device_id;
+    if (source_id >= d_config.active_device_count) return 0u;
+    const uint32_t expert = SourceExpertRows(req);
+    const uint32_t source = d_config.peer_drain_sig[source_id]->outstanding_rows
+        .load(cuda::memory_order_acquire);
+    uint64_t target = d_config.drain_sig->outstanding_rows.load(cuda::memory_order_acquire);
+    // Provider is the single claim writer. Account for accepted incoming work
+    // before subsequent claims, including an ACTIVE replica not yet used.
+    for (uint32_t i = 0; i < GRANT_LIST_CAPACITY; ++i) {
+        const CoordGrant& g = d_config.local_cgl->slots[i];
+        const CoordGrantStatus st = g.status.load(cuda::memory_order_acquire);
+        if (st == CG_PENDING || st == CG_GRANTED || st == CG_ACTIVE)
+            target += g.reserved_rows;
+    }
+    if (source <= target) return 0u;
+    const uint32_t budget = (uint32_t)((source - target) / 2u);
+    return expert < budget ? expert : budget;
+}
+
 __device__ void CoordRequesterPoster(uint32_t hot_expert)
 {
     // the assembly of Request Poster logic. This function only handles posting help requests
@@ -397,10 +451,11 @@ __device__ void CoordRequesterPoster(uint32_t hot_expert)
     req.payload.expert_share.swap_slot_idx = UINT32_MAX;
     req.type                = CoordType::ExpertShare;
     req.generation++;
+    // Account before publication: a peer may immediately cancel expired demand.
+    crq->count.fetch_add(1u, cuda::memory_order_release);
+    // ExpertShare publication point (fields still exclusively owned here).
     __threadfence_system();
     req.status.store(CR_PENDING, cuda::memory_order_release);
-
-    crq->count.fetch_add(1u, cuda::memory_order_release);
     printf("[CoordRequester gpu%u] posted CR_PENDING for expert %u in slot %u\n",
         d_config.self_device_id, hot_expert, slot);
 }
@@ -930,7 +985,10 @@ __device__ bool ProcessRequestSlot(uint32_t slot)
         uint32_t raw = d_config.rt_cfg->hotspot_sb_threshold / (active_same_expert + 1u);
         uint32_t revoke_threshold = (raw > 0u) ? raw - 1u : 0u;
         if (revoke_threshold < 1u) revoke_threshold = 1u;
-        if (pending[req.expert_id] < revoke_threshold) {
+        const bool exhausted = TrackedExpertDemand(req)
+            ? SourceExpertRows(req) == 0u
+            : pending[req.expert_id] < revoke_threshold;
+        if (exhausted) {
             uint32_t prov_dev   = req.provider_device_id;
             uint32_t grant_slot = req.grant_slot_idx;
             if (prov_dev >= d_config.active_device_count || grant_slot >= GRANT_LIST_CAPACITY) return true;
@@ -1011,7 +1069,7 @@ __device__ bool SelfIdleChecker()
 
 
 __device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot,
-                                   bool* s_request_found)
+                                   bool* s_request_found, bool idle)
 {
     // Seek an open peer help request to claim. Per-layer serving (D5.12): among all peers'
     // CR_PENDING requests, select the HIGHEST priority (lowest urgency_layer) first, ties broken
@@ -1037,6 +1095,14 @@ __device__ void CoordRequestSeeker(uint32_t* s_found_dev, uint32_t* s_found_slot
             for (uint32_t s = head; s != tail; s++) {
                 uint32_t slot = s % CR_QUEUE_CAPACITY;
                 if (crq->slots[slot].status.load(cuda::memory_order_acquire) != CR_PENDING) continue;
+                const CoordRequest& candidate = crq->slots[slot];
+                const bool tracked = TrackedExpertDemand(candidate);
+                if (!idle && !tracked) continue; // other protocols retain idle-only admission
+                if (tracked && SourceExpertRows(candidate) != 0u &&
+                    ActiveAdmissionRows(candidate) == 0u) continue;
+                // Zero-demand requests are still claimed so their existing ownership
+                // handshake can cancel them safely; no requester-side pending-slot ABA.
+
 #ifdef TAPID_TEST_COORD
                 if (crq->slots[slot].type == CoordType::LayerEcho &&
                     crq->slots[slot].user[1] == TEST_GRANTER_COOKIE &&
@@ -1107,13 +1173,37 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
     CoordRequestQueue* crq = d_config.peer_crq[req_dev];
     CoordRequest& req = crq->slots[req_slot];
 
-    // Pre-claim guard (type-specific). ExpertShare: reject if already providing this expert.
-    if (!FulfillPreClaimCheck(req.type, req.expert_id)) return;
-
     // Step 1: CAS CR_PENDING -> CR_CLAIMED (generic; bail if another provider won)
     CoordStatus expected_hr = CR_PENDING;
     if (!req.status.compare_exchange_strong(expected_hr, CR_CLAIMED,
             cuda::memory_order_acq_rel, cuda::memory_order_acquire)) {
+        return;
+    }
+
+    uint32_t reserved_rows = 0u;
+    if (TrackedExpertDemand(req)) {
+        if (SourceExpertRows(req) == 0u) {
+            // We own CLAIMED. Capture the baton identity before making the terminal
+            // state visible; the requester may immediately reclaim/reuse this cell.
+            d_config.rt_cfg->expert_share_expired_claims++;
+            const uint32_t generation = req.generation;
+            const uint8_t layer = req.urgency_layer;
+            req.status.store(CR_CANCELED, cuda::memory_order_release);
+            ArmRequestBaton(d_config.peer_ready[req_dev], layer,
+                            (uint16_t)req_slot, generation);
+            return;
+        }
+        reserved_rows = ActiveAdmissionRows(req);
+        if (reserved_rows == 0u) {
+            req.status.store(CR_PENDING, cuda::memory_order_release);
+            return;
+        }
+    }
+
+    // Revalidate the actual claimed cell, not a pre-CAS snapshot. Expired active-mode
+    // requests above can be canceled even if a previous replica is still draining.
+    if (!FulfillPreClaimCheck(req.type, req.expert_id)) {
+        req.status.store(CR_PENDING, cuda::memory_order_release);
         return;
     }
 
@@ -1151,6 +1241,9 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
     // is guaranteed to see all field values — eliminating the race where CoordGrantPermitter
     // could CAS CG_PENDING→CG_GRANTED before cr_slot_idx/swap_slot_idx were written.
     CoordGrant& grant = d_config.local_cgl->slots[grant_slot];
+    if (reserved_rows != 0u && IsProviderBusy())
+        d_config.rt_cfg->expert_share_busy_claims++;
+    grant.reserved_rows       = reserved_rows;
     grant.expert_id            = req.expert_id;
     grant.provider_device_id   = d_config.self_device_id;
     grant.cr_slot_idx          = req_slot;
@@ -1166,8 +1259,11 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
     grant.xfer.dst_dev         = d_config.self_physical_gpu_id;
     __threadfence_system();
     // Publish: CG_PENDING visible only after all fields are written.
-    grant.status.store(CG_PENDING, cuda::memory_order_release);
     d_config.local_cgl->count.fetch_add(1u, cuda::memory_order_release);
+    const uint32_t request_generation = req.generation;
+    const uint32_t request_layer = req.urgency_layer;
+    const uint32_t request_expert = req.expert_id;
+    grant.status.store(CG_PENDING, cuda::memory_order_release);
 #ifdef TAPID_TEST_COORD
     if (req.type == CoordType::LayerEcho && req.user[1] == TEST_GRANTER_COOKIE) {
         uint32_t n = d_config.rt_cfg->test_granter_claim_n;
@@ -1184,10 +1280,10 @@ __device__ void CoordGrantPoster(uint32_t found_dev, uint32_t found_slot, bool r
                   grant.generation, /*revoke=*/false);
     // D5.11 request baton: hand the requester its CR_CLAIMED record after back-pointers and the
     // provider grant are published.
-    ArmRequestBaton(d_config.peer_ready[req_dev], req.urgency_layer, (uint16_t)req_slot,
-                    req.generation);
+    ArmRequestBaton(d_config.peer_ready[req_dev], request_layer, (uint16_t)req_slot,
+                    request_generation);
     printf("[CoordProvider gpu%u] claimed expert %u from dev%u, grant_slot=%u swap_slot=%u\n",
-        d_config.self_device_id, req.expert_id, req_dev, grant_slot, swap_slot);
+        d_config.self_device_id, request_expert, req_dev, grant_slot, swap_slot);
     // NOTE: ExpertRouterMap is updated by CoordGrantTracker after the P2P memcpy confirms
     // SE_ACTIVE — updating it here (before weights land) would let the DataFeeder send tokens
     // to this device while FindExpertById still returns nullptr, dropping jobs and stalling buffers.
@@ -1429,6 +1525,7 @@ __device__ void CoordProvider()
     __shared__ uint32_t s_found_dev;
     __shared__ uint32_t s_found_slot;
     __shared__ bool     s_request_found;
+    __shared__ bool     s_balance;
 
     const ThreadLayout t = LinearThreadLayout();
 
@@ -1444,9 +1541,11 @@ __device__ void CoordProvider()
         // SelfIdleChecker uses __syncthreads; all threads participate
         bool idle = SelfIdleChecker();
 
-        if (idle) {
+        if (t.linear_id == 0) s_balance = ActiveExpertBalance();
+        __syncthreads();
+        if (idle || s_balance) {
             // CoordRequestSeeker: all threads scan in parallel, ends with __syncthreads
-            CoordRequestSeeker(&s_found_dev, &s_found_slot, &s_request_found);
+            CoordRequestSeeker(&s_found_dev, &s_found_slot, &s_request_found, idle);
 
             if (t.linear_id == 0) {
                 CoordGrantPoster(s_found_dev, s_found_slot, s_request_found);
@@ -1927,7 +2026,10 @@ __device__ bool ProcessGrantSlot(uint32_t i, uint32_t* s_txn_phase, uint32_t* s_
         // Provider-initiated idle retraction: if no job has landed on this swap slot for
         // PROVIDER_IDLE_RETRACT_ITERS cycles, self-revoke so the requester is not the only path.
         SwapExpertSlot& slot = d_config.local_sem->slots[swap_slot];
-        if (slot.n_act_job.load(cuda::memory_order_acquire) == 0) s_idle_iters[i]++;
+        const bool demand_live = TrackedExpertDemand(req) &&
+            (SourceExpertRows(req) != 0u ||
+             d_config.drain_sig->expert_rows[grant.expert_id].load(cuda::memory_order_acquire) != 0u);
+        if (slot.n_act_job.load(cuda::memory_order_acquire) == 0 && !demand_live) s_idle_iters[i]++;
         else                                                      s_idle_iters[i] = 0;
         if (s_idle_iters[i] >= d_config.rt_cfg->provider_idle_retract_iters) {
             CoordGrantStatus expected = CG_ACTIVE;
@@ -1942,7 +2044,7 @@ __device__ bool ProcessGrantSlot(uint32_t i, uint32_t* s_txn_phase, uint32_t* s_
     } else if (gs == CG_PENDING) {
         // Requester hasn't confirmed yet; abort if we're no longer idle. Race with the requester's
         // CAS(CG_PENDING→CG_GRANTED) is safe: only one wins.
-        if (IsProviderBusy()) {
+        if (TrackedExpertDemand(req) ? SourceExpertRows(req) == 0u : IsProviderBusy()) {
             CoordGrantStatus expected = CG_PENDING;
             grant.status.compare_exchange_strong(expected, CG_ABORTED,
                 cuda::memory_order_acq_rel, cuda::memory_order_acquire);
@@ -1950,7 +2052,7 @@ __device__ bool ProcessGrantSlot(uint32_t i, uint32_t* s_txn_phase, uint32_t* s_
         return true;   // waiting for confirm / may abort — revisit
     } else if (gs == CG_GRANTED) {
         if (s_txn_phase[i] == TXN_IDLE) {
-            if (IsProviderBusy()) {
+            if (TrackedExpertDemand(req) ? SourceExpertRows(req) == 0u : IsProviderBusy()) {
                 CoordGrantStatus expected = CG_GRANTED;
                 grant.status.compare_exchange_strong(expected, CG_ABORTED,
                     cuda::memory_order_acq_rel, cuda::memory_order_acquire);
@@ -1975,6 +2077,7 @@ __device__ bool ProcessGrantSlot(uint32_t i, uint32_t* s_txn_phase, uint32_t* s_
                 } else {
                     HostSignalRef ref = EmitTransportSignal(grant, req, req_dev, swap_slot);
                     if (ref.cell != 0xFFFFu) {
+                        if (TrackedExpertDemand(req)) d_config.rt_cfg->expert_share_transports++;
                         grant.host_signal_cell       = ref.cell;
                         grant.host_signal_generation = ref.generation;
                         s_txn_phase[i] = TXN_HOSTWAIT;

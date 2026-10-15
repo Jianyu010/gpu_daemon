@@ -364,6 +364,7 @@ void HostScheduler::WireUpCrossDevicePointers()
 #endif
         for (int j = 0; j < (int)active_device_count_; j++) {
             cfg.peer_crq[j]     = agents_[j]->GetDeviceHRQ();
+            cfg.peer_drain_sig[j] = agents_[j]->GetDeviceDrainSig();
             cfg.peer_hgl[j]     = agents_[j]->GetDeviceHGL();
             cfg.peer_ready[j]   = agents_[j]->GetDeviceReady();
             cfg.peer_sb[j]      = agents_[j]->GetDeviceSBArray();
@@ -637,6 +638,23 @@ void HostScheduler::LaunchAll()
         cudaSetDevice(gpu_ids_[i]);
         cudaStreamCreateWithFlags(&streams_[i], cudaStreamNonBlocking);
         agents_[i]->SetResultStore(&result_store_);
+        agents_[i]->SetExpertReroute([this](int source, uint64_t id, const void* data,
+                size_t elements, DType dtype, uint32_t rows, uint32_t cols, uint32_t expert) {
+            const uint32_t source_rows = agents_[source]->OutstandingExpertRows();
+            int target = -1;
+            uint32_t best = source_rows;
+            for (uint32_t g = 0; g < active_device_count_; ++g) {
+                if ((int)g == source || !h_router_map_->expert_to_devices[expert][g]) continue;
+                const uint32_t pending = agents_[g]->OutstandingExpertRows();
+                // Moving this whole carrier must reduce the larger remaining-row count.
+                if ((uint64_t)pending + rows < source_rows && pending < best) {
+                    best = pending; target = (int)g;
+                }
+            }
+            return target >= 0 && agents_[target]->FeedToken(id, data, elements, dtype,
+                rows, cols, expert, 0u, &h_router_map_->expert_to_devices[expert][target],
+                /*nonblocking=*/true, /*allow_reroute=*/false);
+        });
         agents_[i]->LaunchKernels(streams_[i], streams_[i]);
         agents_[i]->StartMoveIn();
         agents_[i]->StartMoveOut();
@@ -1020,6 +1038,26 @@ HostCommandResult HostScheduler::update_config(
     uint32_t value,
     std::chrono::milliseconds timeout)
 {
+    // Demand accounting is opt-in for row-preserving expert requests. It
+    // must be configured before the first accepted input in this session. The
+    // generic admission drain does not prove that issued GPU jobs have finished.
+    std::unique_lock<std::mutex> balance_lock(weight_bind_mutex_, std::defer_lock);
+    const bool balance_change = field == ConfigField::ExpertShareActiveBalance;
+    if (balance_change) {
+        if (value > 1u || tapid::ps::IsTp(active_plan())) return HostCommandResult::InvalidPayload;
+        balance_lock.lock();
+        BlockInputAdmission();
+        if (!WaitAcceptedInputDrained(std::chrono::steady_clock::now() + timeout)) {
+            UnblockInputAdmission();
+            return HostCommandResult::Timeout;
+        }
+        for (uint32_t i = 0; i < active_device_count_; ++i) {
+            if (agents_[i]->HasAcceptedInput()) {
+                UnblockInputAdmission();
+                return HostCommandResult::InvalidPayload;
+            }
+        }
+    }
     static constexpr int MAX_UPDATE_CONFIG_RETRIES = 3;
     UpdateConfigPayload payload{};
     payload.field = field;
@@ -1039,6 +1077,12 @@ HostCommandResult HostScheduler::update_config(
         if (r != HostCommandResult::Ok && final_result == HostCommandResult::Ok) {
             final_result = r;
         }
+    }
+    if (balance_change) {
+        if (final_result == HostCommandResult::Ok)
+            for (uint32_t i = 0; i < active_device_count_; ++i)
+                agents_[i]->SetActiveExpertBalance(value != 0u);
+        UnblockInputAdmission();
     }
     return final_result;
 }
