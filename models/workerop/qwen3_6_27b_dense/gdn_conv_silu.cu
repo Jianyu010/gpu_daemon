@@ -59,11 +59,7 @@ __device__ bool GdnConvSiLUBody(tapid::TileCtx& ctx)
             }
             // SiLU: x * sigmoid(x)
             output[(uint64_t)r * ctx.out_stride + c] =
-#if defined(TAPID_GDN_HF_OPERANDS) && TAPID_GDN_HF_OPERANDS
-                __fdiv_rn(acc,__fadd_rn(1.0f,expf(-acc)));
-#else
                 acc * (1.0f / (1.0f + expf(-acc)));
-#endif
         } else {
             // Pass through: z, ba
             output[(uint64_t)r * ctx.out_stride + c] =
