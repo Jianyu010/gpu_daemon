@@ -16,6 +16,7 @@
 #include "tapid/worker_op.cuh"
 #include "tapid/runtime_tensor.cuh"
 #include "models/workerop/common/thin_gemm.cuh"
+#include "models/workerop/qwen3_5_122b_moe/gdn_accumulation.cuh"
 #include "tools/tile_fragment.cuh"
 #include "models/model_assembly/qwen3_5_122b_moe/mixer_contract.cuh"
 #include "gdn_prefill_e2e.cuh"
@@ -71,7 +72,7 @@ __device__ void GemmMicroTile(
     const uint32_t tile_h   = row_end - row_beg;
     const uint32_t tile_w   = out_col_end - out_col_beg;
 
-    float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
+    tapid::gdn_accuracy::InputAccum acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
     extern __shared__ float smem[];
     char* sA = reinterpret_cast<char*>(smem);
@@ -244,7 +245,7 @@ __device__ void GemmMicroTile(
                         for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
                             #pragma unroll
                             for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++)
-                                acc[r][c] += a[r][kk] * b[c];
+                                acc[r][c] = tapid::gdn_accuracy::Mac(acc[r][c], a[r][kk], b[c]);
                         }
                     }
                 }
@@ -300,7 +301,7 @@ __device__ void GemmTile(
     const uint32_t tile_h = row_end - row_beg;
     const uint32_t tile_w = out_col_end - out_col_beg;
     // Staged thin rows (thin_gemm.cuh ThinStagedGemm), bit-identical.
-    if (X.dtype() == DType::F32 && W.dtype() == DType::BF16) {
+    if (TAPID_GDN_ACCUMULATION < 2 && X.dtype() == DType::F32 && W.dtype() == DType::BF16) {
         const __nv_bfloat16* const w[1] = {W.raw_as<__nv_bfloat16>()};
         const float* x = X.raw_as<float>();
         if (tapid::ThinStagedEligible<1u>(x, in_stride, tile_h, w, weight_stride,
@@ -318,7 +319,11 @@ __device__ void GemmTile(
         const tapid::ThinGemmSlot s = tapid::ThinGemmSlotFor(
             t.linear_id, row_beg, row_end, out_col_beg, out_col_end);
         if (!s.active) return;
+#if TAPID_GDN_ACCUMULATION >= 2
+        tapid::gdn_accuracy::ThinColumn<tapid::gdn_accuracy::InputAccum>(
+#else
         tapid::ThinGemmColumnTagged(
+#endif
             X.raw_as<float>(), in_stride, s.row_beg, s.rows,
             W.dtype() == DType::BF16 ? (const void*)W.raw_as<__nv_bfloat16>()
                                      : (const void*)W.raw_as<float>(),
@@ -398,6 +403,40 @@ __device__ bool GdnInputProjBody(tapid::TileCtx& ctx)
         uint32_t out_beg = (col_beg > QKVZ_DIM) ? col_beg : QKVZ_DIM;
         uint32_t out_end = (col_end < DATA_DIM) ? col_end : DATA_DIM;
         uint32_t wt_beg  = (col_beg > QKVZ_DIM) ? (col_beg - QKVZ_DIM) : 0u;
+#if defined(TAPID_GDN_HF_OPERANDS) && TAPID_GDN_HF_OPERANDS
+        // Pinned sm80 HF F32 Linear(M=1024,K=3072,N=64) chooses
+        // ampere_sgemm_32x32_sliced1x4_tn, grid [2,32,3]. Each outer
+        // split spans 1024 K values; four internal streams take 8-wide
+        // stripes and merge as (0+1)+(2+3), then three splits add in order.
+        // Both independent b/a matrices use that geometry; packed storage
+        // changes only the leading dimension. No tensor values or layer IDs
+        // select the reduction. Other shapes retain the original path.
+        const uint32_t full_rows = ctx.input_block_[0]
+            ? ctx.input_block_[0]->token_row_n : row_end;
+        if(encoded && K==3072u && BA_DIM==128u && full_rows==1024u &&
+           ctx.in_dtype==DType::F32 && ctx.out_dtype==DType::F32) {
+            const uint32_t columns=out_end-out_beg;
+            for(uint32_t item=ctx.tl.linear_id;item<(row_end-row_beg)*columns;item+=ctx.tl.stride) {
+                const uint32_t row=row_beg+item/columns,col=item%columns;
+                float total=0.f;
+                for(uint32_t outer=0;outer<K;outer+=1024u) {
+                    float partial[4]={};
+                    for(uint32_t i=0;i<256u;i++) {
+                        #pragma unroll
+                        for(uint32_t p=0;p<4u;p++) {
+                            const uint32_t k=outer+(i/8u)*32u+p*8u+i%8u;
+                            partial[p]=__fmaf_rn(input[(uint64_t)row*ctx.in_stride+k],
+                                w_ba[(uint64_t)k*BA_DIM+wt_beg+col],partial[p]);
+                        }
+                    }
+                    const float merged=__fadd_rn(__fadd_rn(partial[0],partial[1]),
+                                                __fadd_rn(partial[2],partial[3]));
+                    total=__fadd_rn(total,merged);
+                }
+                output[(uint64_t)row*ctx.out_stride+out_beg+col]=total;
+            }
+        } else
+#endif
         GemmTile(input, w_ba, output,
                  row_beg, row_end, out_beg, out_end, wt_beg,
                  K, ctx.in_stride, BA_DIM, ctx.out_stride, ctx.tl);

@@ -7,6 +7,7 @@
 #include "tapid/worker_op.cuh"
 #include "tapid/runtime_tensor.cuh"
 #include "models/workerop/common/thin_gemm.cuh"
+#include "models/workerop/qwen3_5_122b_moe/gdn_accumulation.cuh"
 #include "tools/tile_fragment.cuh"
 #include "models/model_assembly/qwen3_5_122b_moe/mixer_contract.cuh"
 #include "gdn_prefill_e2e.cuh"
@@ -69,7 +70,7 @@ __device__ bool GdnOutProjAccumMicroBody(tapid::TileCtx& ctx)
     const uint32_t tile_h = row_end - row_beg, tile_w = col_end - col_beg;
 
     // Staged thin rows (thin_gemm.cuh ThinStagedGemm), bit-identical.
-    if (ctx.in_dtype == DType::F32 && w_out.dtype() == DType::BF16) {
+    if (TAPID_GDN_ACCUMULATION == 0 && ctx.in_dtype == DType::F32 && w_out.dtype() == DType::BF16) {
         const __nv_bfloat16* const w[1] = {w_out.raw_as<__nv_bfloat16>()};
         const float* x = input.raw_as<float>();
         if (tapid::ThinStagedEligible<1u>(x, ctx.in_stride, tile_h, w, N, col_beg, tile_w, K)) {
@@ -92,7 +93,11 @@ __device__ bool GdnOutProjAccumMicroBody(tapid::TileCtx& ctx)
         const tapid::ThinGemmSlot s =
             tapid::ThinGemmSlotFor(t.linear_id, row_beg, row_end, col_beg, col_end);
         if (!s.active) return true;
+#if TAPID_GDN_ACCUMULATION >= 1
+        return tapid::gdn_accuracy::ThinColumn<tapid::gdn_accuracy::OutputAccum>(
+#else
         return tapid::ThinGemmColumnTagged(
+#endif
             input.raw_as<float>(), ctx.in_stride, s.row_beg, s.rows, ctx.wt_[0],
             w_out.dtype(), N, s.col, K,
             [&](uint32_t r, float a) {
@@ -102,7 +107,7 @@ __device__ bool GdnOutProjAccumMicroBody(tapid::TileCtx& ctx)
             });
     }
 
-    float acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
+    tapid::gdn_accuracy::OutputAccum acc[ROW_DIM_PER_THREAD][COL_DIM_PER_THREAD] = {};
 
     // K-loop pipelining (same scheme as down_accum_workerop.cu): sA (input
     // dtype) keeps source order ([row][k] — cp.async cannot transpose) and sB
@@ -283,7 +288,7 @@ __device__ bool GdnOutProjAccumMicroBody(tapid::TileCtx& ctx)
                         for (uint32_t r = 0; r < ROW_DIM_PER_THREAD; r++) {
                             #pragma unroll
                             for (uint32_t c = 0; c < COL_DIM_PER_THREAD; c++)
-                                acc[r][c] += a[r][kk] * b[c];
+                                acc[r][c] = tapid::gdn_accuracy::Mac(acc[r][c], a[r][kk], b[c]);
                         }
                     }
                 }
@@ -323,7 +328,7 @@ __device__ bool GdnOutProjAccumMicroBody(tapid::TileCtx& ctx)
             uint32_t gc = col_beg + (t.linear_id & 15u) * COL_DIM_PER_THREAD + c;
             if (gc >= col_end) continue;
             output[(uint64_t)gr * ctx.out_stride + gc] =
-                acc[r][c] + (add_res ? residual[(uint64_t)gr * residual_stride + gc] : 0.f);
+                static_cast<float>(acc[r][c]) + (add_res ? residual[(uint64_t)gr * residual_stride + gc] : 0.f);
         }
     }
     return true;
