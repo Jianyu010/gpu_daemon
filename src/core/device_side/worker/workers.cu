@@ -10,6 +10,46 @@
 
 extern __constant__ DeviceConfig d_config;
 
+#if defined(TAPID_TEST_WORKER_TIMELINE) && defined(TAPID_TEST_CORE_PROFILE)
+// Timestamp real OP bodies, not persistent-kernel residency. The existing
+// trace ABI is reused: reserve_peak=worker, free_before=func, free_after=job,
+// reserved_n=stage and sink_dblock=expert (UINT32_MAX for non-expert work).
+__device__ void EmitWorkerBodyInterval(uint32_t worker, const Job& job,
+                                     uint32_t expert, uint64_t begin, uint64_t end)
+{
+    if (!begin || end < begin || d_config.trace == nullptr) return;
+    const uint32_t base = d_config.trace->idx.fetch_add(2u, cuda::memory_order_relaxed);
+    for (uint32_t i=0; i<2u; ++i) {
+        IssueTraceRecord rec{};
+        rec.round = base+i;
+        rec.event = i ? TraceEvent::WorkerBodyEnd : TraceEvent::WorkerBodyBegin;
+        rec.source_pool = rec.sink_pool = 0xFFu;
+        rec.reserved_n = job.stage_idx;
+        rec.node_kind = 0xFFFFu;
+        rec.source_dblock = job.sb && job.sb->input ? job.sb->input->dblock_id : UINT32_MAX;
+        rec.sink_dblock = expert;
+        rec.pc = job.sb && job.sb->input ? job.sb->input->pc : UINT32_MAX;
+        // EmitPerSequence can reuse a cohort header whose cached layer changes.
+        // The installed program is immutable until this request drains and is
+        // the authority for the executing PC's layer, as for Issue events.
+        rec.layer_idx = d_config.program && rec.pc < d_config.program->n_steps
+            ? d_config.program->steps[rec.pc].layer_idx
+            : (job.sb && job.sb->input ? job.sb->input->layer_idx : 0xFFFFu);
+        rec.pc_out = UINT32_MAX;
+        rec.batch_id = job.sb && job.sb->input && job.sb->input->token_id
+            ? job.sb->input->token_id[0].seq_id : 0u;
+        rec.reserve_peak = worker;
+        rec.free_before = (uint32_t)job.func_type;
+        rec.free_after = job.job_id;
+        rec.src_device = rec.dst_device = (uint8_t)d_config.self_device_id;
+        rec.clock_ns = i ? end : begin;
+        rec.sm_clock = 0u;
+        d_config.trace->recs[(base+i)%N_TRACE] = rec;
+    }
+    __threadfence(); // Publish both stores before this worker retires.
+}
+#endif
+
 #ifdef TAPID_TEST_CORE_PROFILE
 __device__ void CoreWorkerObserveIdle(uint32_t worker_id)
 {
@@ -402,6 +442,10 @@ __device__ void PersistentCore(uint32_t worker_id)
         if (t.linear_id == 0) {
             s_body_end_ns = CoreWorkerOnBodyComplete(
                 worker_id, s_j, s_body_start_ns, s_dynamic_job.rect.expert_id);
+#ifdef TAPID_TEST_WORKER_TIMELINE
+            EmitWorkerBodyInterval(worker_id, s_j, s_dynamic_job.rect.expert_id,
+                                   s_body_start_ns, s_body_end_ns);
+#endif
         }
 #endif
         if (!all_job_done) {
