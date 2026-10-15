@@ -1,5 +1,5 @@
 #include <cuda_runtime.h>
-#include "models/workerop/common/hf_gdn_chunk.cuh"
+#include "models/workerop/qwen3_5_122b_moe/hf_gdn_chunk.cuh"
 
 __global__ void ChunkProbe(const float* input,float* output,uint32_t rows) {
     extern __shared__ float scratch[];
