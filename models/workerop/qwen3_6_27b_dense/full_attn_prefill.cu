@@ -22,7 +22,6 @@
 #include "tapid/runtime_tensor.cuh"
 #include "models/model_assembly/qwen3_6_27b_dense/model_spec.cuh"
 #include "fa_prefill_e2e.cuh"
-#include "models/workerop/common/hf_eager_attention.cuh"
 
 namespace {
 
@@ -73,14 +72,6 @@ __device__ bool FullAttnPrefillMicroBody(tapid::TileCtx& ctx)
 
     const uint32_t head_idx = col_beg / HD;
     const uint32_t kv_head = head_idx / GQA;
-#if defined(TAPID_FA_HF_OPERANDS) && TAPID_FA_HF_OPERANDS
-    if(HD==256u && ctx.input_block_[0]!=nullptr && ctx.input_block_[0]->token_row_n==1024u &&
-       ctx.in_dtype==DType::F32 && ctx.out_dtype==DType::F32) {
-        tapid::accuracy::EagerAttention1024(ctx.in_as<float>(0),ctx.out_as<float>(),row_beg,row_end,
-            head_idx,kv_head,Q_DIM,K_OFF,V_OFF,in_stride,out_stride);
-        return true;
-    }
-#endif
     const uint32_t warp = tid >> 5u;
     const uint32_t lane = tid & 31u;
     const float inv_sqrt_dk = rsqrtf((float)HD);
@@ -223,13 +214,7 @@ __device__ bool FullAttnPrefillBody(tapid::TileCtx& ctx)
     return ok;
 }
 
-constexpr tapid::KernelDescriptor FULL_ATTN_PREFILL_DESC = []() constexpr {
-    auto descriptor=qwen27b::desc::FullAttnPrefill;
-#if defined(TAPID_FA_HF_OPERANDS) && TAPID_FA_HF_OPERANDS
-    descriptor.smem_bytes=32u*1024u;
-#endif
-    return descriptor;
-}();
+constexpr tapid::KernelDescriptor FULL_ATTN_PREFILL_DESC = qwen27b::desc::FullAttnPrefill;
 
 }  // namespace
 
