@@ -106,7 +106,7 @@ def pair_intervals(session, trace_records: int = DEFAULT_TRACE_RECORDS):
     """
     records = session.read_trace(0)
     if not records:
-        return [], [], False
+        return [], [], {}, False
     op_names = {rid: name for plane, rid, name in session.abi.registry()
                 if plane == "WorkerOp"}
     fallback = session.FUNC_TYPE_FALLBACK_NAMES

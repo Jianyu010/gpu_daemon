@@ -198,7 +198,13 @@ def analyze_phases(db_path, out_prefix, args):
     whole = {"span_ms": m_pre["span_ms"] + m_dec["span_ms"],
              "kernel_ms": m_pre["kernel_ms"] + m_dec["kernel_ms"],
              "reps": args.repeats}
-    whole["busy_pct"] = whole["kernel_ms"] / whole["span_ms"] * 100
+    # union busy, same metric as the phases: merge across the boundary by
+    # summing the per-phase unions (kernels never straddle phases), NOT
+    # kernel_ms/span — summed durations double-count overlapping kernels
+    whole["busy_pct"] = (
+        (m_pre["busy_pct"] / 100.0 * m_pre["span_ms"]
+         + m_dec["busy_pct"] / 100.0 * m_dec["span_ms"])
+        / whole["span_ms"] * 100.0)
     try:
         raw = stats(_nvtx_window(conn, args.cell_nvtx, want_all=True))
         print(f"(sanity: raw {args.cell_nvtx!r} window incl. rep gaps: "

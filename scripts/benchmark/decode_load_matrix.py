@@ -138,6 +138,11 @@ def main() -> int:
                 print(f"  FAILED: {exc}", flush=True)
                 (cell_dir / "run.log").write_text(
                     f"stall: {exc}\n", encoding="utf-8")
+                # StallError only fires during the drain, after run_sequences
+                # has kv_alloc'ed ALL c slots — release them or the leak
+                # poisons every later cell of the sweep
+                for slot in range(c):
+                    session.kv_release(slot)
                 rows.append({"input_tokens": n_in, "concurrency": c,
                              "status": "stall",
                              "wall_s": time.perf_counter() - t0})

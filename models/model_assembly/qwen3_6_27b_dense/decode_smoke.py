@@ -420,10 +420,14 @@ def main() -> int:
 
     # Sequences in submission order: synthetic token-id runs first (--n-input-
     # tokens; the load matrix runner pins input length with these), then text
-    # prompts. No sequences at all -> the France default, as before.
+    # prompts. No sequences at all -> the France default, as before; the
+    # default must NOT be appended when synthetic runs were requested — that
+    # would silently add an extra sequence (concurrency off by one).
     seqs: list[tuple[str, object]] = (
         [("syn", n) for n in args.n_input_tokens]
-        + [("text", t) for t in (args.prompt or ["The capital of France is"])]
+        + [("text", t) for t in (args.prompt
+                                 or ([] if args.n_input_tokens
+                                     else ["The capital of France is"]))]
     )
     checkpoint = Path(args.checkpoint)
     eos = args.eos if args.eos is not None else resolve_eos(checkpoint)

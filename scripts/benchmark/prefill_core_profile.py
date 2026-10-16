@@ -366,7 +366,11 @@ def run(args) -> list[dict]:
                     diagnostic_trigger = compare.diagnostic_trigger(metrics)
                     identity = rel_rms_identity_check(metrics["rel_rms"], tokens)
                     identity_action = rel_rms_policy(identity, args.expect_rel_rms)
-                trace = session.read_trace(0)
+                # explicit small cap: this report only needs the newest
+                # records, and the default resolves to TRACE_READ_CAP
+                # (1<<26) — a 4 GiB host alloc per read plus the whole
+                # ring embedded in the report JSON
+                trace = session.read_trace(0, max_n=4096)
                 if abi.core_profile_size:
                     snapshot = session.read_core_profile(0)
                     report = profile_to_dict(
