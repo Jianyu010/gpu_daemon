@@ -51,7 +51,7 @@ jobs:
        !github.event.pull_request.draft &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))
     runs-on: [self-hosted, opencode-review]
-    timeout-minutes: 40
+    timeout-minutes: 15
     steps:
       - name: Review with OpenCode
         env:
