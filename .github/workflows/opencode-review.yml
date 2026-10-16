@@ -3,16 +3,23 @@ name: OpenCode Review
 # Security model (self-hosted runner inside the company network):
 # - pull_request_target runs THIS file from the default branch, so a PR cannot change
 #   what runs on the runner by editing the workflow.
-# - Nothing from the PR is checked out or executed. The review script on hp-laptop
+# - push runs the file from the pushed branch, but only people with write access can
+#   push, and they could add any workflow anyway. The review logic itself lives on the
+#   runner, not in the repo.
+# - Nothing from the PR or push is checked out or executed. The review script on hp-laptop
 #   fetches the diff through the GitHub API as data and sends it to a tool-less OpenCode
 #   agent; its output is validated before posting.
 # - No third-party actions, no secrets, no ${{ }} expressions inside `run:`. Untrusted
 #   values reach the script only through env.
-# - Automatic runs only for PRs by OWNER/MEMBER/COLLABORATOR. Anyone else's PR is
+# - Automatic PR runs only for OWNER/MEMBER/COLLABORATOR authors. Anyone else's PR is
 #   reviewed only after a maintainer adds the `opencode-review` label.
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
+  push:
+    # Every branch push. Pushes already covered by a PR (open-PR branches, merged PRs)
+    # are skipped by the script, so each change is reviewed once.
+    branches: ['**', '!dependabot/**', '!gh-readonly-queue/**']
   workflow_dispatch:
     inputs:
       pr:
@@ -28,26 +35,34 @@ permissions:
   pull-requests: write
 
 concurrency:
-  # One review per PR at a time; a newer commit cancels the older run.
-  group: opencode-review-${{ github.repository }}-${{ github.event.pull_request.number || inputs.pr }}
+  # One review per PR (or per branch for pushes) at a time; a newer commit cancels the older run.
+  group: >-
+    opencode-review-${{ github.repository }}-${{ github.event_name == 'push'
+    && format('push-{0}', github.ref) || (github.event.pull_request.number || inputs.pr) }}
   cancel-in-progress: true
 
 jobs:
   review:
     if: >-
       github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && !github.event.deleted && !endsWith(github.actor, '[bot]')) ||
       (github.event.action == 'labeled' && github.event.label.name == 'opencode-review') ||
-      (github.event.action != 'labeled' && !github.event.pull_request.draft &&
+      (github.event_name == 'pull_request_target' && github.event.action != 'labeled' &&
+       !github.event.pull_request.draft &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association))
     runs-on: [self-hosted, opencode-review]
     timeout-minutes: 40
     steps:
-      - name: Review pull request with OpenCode
+      - name: Review with OpenCode
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number || inputs.pr }}
           FORCE: ${{ (github.event.action == 'labeled' || inputs.force) && '1' || '0' }}
+          SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+          BRANCH: ${{ github.ref_name }}
         run: |
           if [ -z "${OPENCODE_REVIEW_HOME:-}" ] || [ ! -x "$OPENCODE_REVIEW_HOME/bin/review-pr" ]; then
             echo "::error::This runner has no OpenCode review install (OPENCODE_REVIEW_HOME unset)"
