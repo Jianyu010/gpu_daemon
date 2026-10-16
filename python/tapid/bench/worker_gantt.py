@@ -51,12 +51,15 @@ _WORKER_GANTT_OP_COLORS = {
 }
 _WORKER_GANTT_OTHER = "#898781"
 
-# Above this many intervals the exact one-rect-per-interval render is replaced
-# by a grid merge (see _grid_merge_bars). The cutoff is about readability as
-# much as render cost: at 9.5M intervals a ~1500px-wide chart would stack
-# ~6000 bars per pixel, and matplotlib would burn minutes building quads that
-# overdraw to a solid block anyway.
-_GANTT_GRID_MERGE_LIMIT = 2_000_000
+# Which render try_render_worker_gantt uses. All three live below:
+#   0 = exact bars, every lane (the original small-capture render)
+#   1 = sampled exact render, first _GANTT_SAMPLE_WORKERS lanes (default)
+#   2 = grid merge, one bin-sized rect per (worker, time-bin)
+# Mode 1 is used for EVERY capture regardless of interval count — flips to
+# 0 or 2 only by editing this constant. When a capture has no more than
+# _GANTT_SAMPLE_WORKERS workers, mode 1 degenerates to mode 0 exactly.
+_GANTT_RENDER_MODE = 1
+_GANTT_SAMPLE_WORKERS = 10   # lanes in the sampled render (first-N worker ids)
 _GANTT_MERGE_BINS = 1200  # horizontal resolution of the merged render
 _LANE_H = 0.92            # bar height inside one worker row (exact AND stacked)
 
@@ -166,6 +169,22 @@ def _grid_merge_bars(intervals: list[dict], t0_ns: int, span_ns: int) -> dict:
     return by_op
 
 
+def _sample_workers(intervals: list[dict]) -> list[int]:
+    """Worker ids the sampled render draws: the first _GANTT_SAMPLE_WORKERS
+    ids present, or ALL of them when the capture has no more than that (so
+    small captures render every lane exactly as mode 0 would).
+
+    Workers are homogeneous — all compute lanes run the same SOP stream —
+    so ~10 lanes show the structure; the busy% tables always come from ALL
+    intervals. CleanupTail needs no special-casing: it is run by whichever
+    worker CTA completes the SOP (the s_sop_complete branch in the worker
+    loop), and completion rotates across workers, so its grey bars show up
+    on sampled lanes wherever completion lands.
+    """
+    ids = sorted({iv["worker"] for iv in intervals})
+    return ids if len(ids) <= _GANTT_SAMPLE_WORKERS else ids[:_GANTT_SAMPLE_WORKERS]
+
+
 def try_render_worker_gantt(intervals: list[dict], t0_ns: int, path, title: str):
     """One coloured rectangle per interval; x = ms, y = worker.
 
@@ -178,10 +197,16 @@ def try_render_worker_gantt(intervals: list[dict], t0_ns: int, path, title: str)
     intervals), and savefig deliberately does NOT use bbox_inches="tight" —
     that flag renders the whole figure a second time. The legend's margin is
     reserved up front with subplots_adjust instead, so the figure renders
-    exactly once. Captions above _GANTT_GRID_MERGE_LIMIT intervals switch to
-    the grid-merged render (per worker x time-bin, ops laid out at full lane
-    height with colored width = the bin's true busy time, blank = real idle)
-    — stats tables still see the full interval list.
+    exactly once. _GANTT_RENDER_MODE picks one of three renders: 1 (default)
+    draws the exact per-interval bars of a ~10-worker sample (first worker
+    ids; every lane when the capture has no more than that), y-axis labeled
+    with the real worker ids, title noting the sample — true per-job
+    positions and gaps at ~1/10th the quad count, and workers are
+    homogeneous so the sample shows the same structure. 0 is the original
+    exact all-lane render, 2 the grid-merged one (per worker x time-bin,
+    ops laid out at full lane height with colored width = the bin's true
+    busy time, blank = real idle). Stats tables always see the full
+    interval list regardless of mode.
     """
     if not intervals:
         return None
@@ -205,17 +230,37 @@ def try_render_worker_gantt(intervals: list[dict], t0_ns: int, path, title: str)
     # %globaltimer is time-since-boot: the axis must be baselined exactly like
     # the bars (x0 below), so span is max end minus t0, never a raw timestamp.
     span_ms = (max(iv["end_ns"] for iv in intervals) - t0_ns) / 1e6
-    n_workers = max(iv["worker"] for iv in intervals) + 1
+    n_total_workers = max(iv["worker"] for iv in intervals) + 1
+    n_workers = n_total_workers
 
     # Group bars by color: one PolyCollection per op — the draw cost becomes
-    # ~len(funcs) artists instead of ~len(intervals). Huge captures take the
-    # grid-merge path instead: one bin-sized rect per (worker, bin), colored by
-    # the dominant op in that cell.
-    if len(intervals) > _GANTT_GRID_MERGE_LIMIT:
-        by_op = _grid_merge_bars(intervals, t0_ns,
-                                 max(iv["end_ns"] for iv in intervals) - t0_ns)
+    # ~len(funcs) artists instead of ~len(intervals). _GANTT_RENDER_MODE
+    # picks the render; all three paths are kept and switchable.
+    sampled: list[int] | None = None
+    if _GANTT_RENDER_MODE == 2:
+        by_op = _grid_merge_bars(
+            intervals, t0_ns, max(iv["end_ns"] for iv in intervals) - t0_ns)
         title += (f" (grid-merged {len(intervals):,} intervals, "
                   f"colored width = busy time)")
+    elif _GANTT_RENDER_MODE == 1:
+        sampled = _sample_workers(intervals)
+        lane = {w: i for i, w in enumerate(sampled)}
+        # Center the bar inside its row: the row's center is the lane
+        # itself ([lane-0.5, lane+0.5]), so y0 = lane - height/2. The old
+        # row-bottom anchor left a half-row blank under lane 0 and clipped
+        # the top lane against ylim's n-0.5.
+        by_op = {}
+        for iv in intervals:
+            if iv["worker"] not in lane:
+                continue
+            x0 = (iv["start_ns"] - t0_ns) / 1e6
+            w = max((iv["end_ns"] - iv["start_ns"]) / 1e6, 0.005)
+            by_op.setdefault(iv["func_name"], []).append(
+                (x0, w, lane[iv["worker"]] - _LANE_H / 2.0, _LANE_H))
+        n_workers = len(sampled)
+        if n_workers < n_total_workers:
+            title += (f" (exact bars, {len(sampled)} of {n_total_workers} "
+                      f"workers sampled: {', '.join(map(str, sampled))})")
     else:
         by_op = {}
         for iv in intervals:
@@ -228,8 +273,9 @@ def try_render_worker_gantt(intervals: list[dict], t0_ns: int, path, title: str)
     for name in funcs:
         if name not in by_op:
             # Merged stacks drop ops whose every segment rounds to zero
-            # height; exact renders always carry every op. The legend (built
-            # from full-data totals below) lists them regardless.
+            # height; the sampled render skips ops that ran only on
+            # non-sampled workers. None of that is an error — the legend
+            # (built from full-data totals below) lists them regardless.
             continue
         verts = []
         for x0, w, y0, h in by_op[name]:
@@ -239,7 +285,12 @@ def try_render_worker_gantt(intervals: list[dict], t0_ns: int, path, title: str)
             verts, facecolors=color[name], edgecolors="none"))
     ax.set_xlim(0, span_ms)
     ax.set_ylim(-0.5, n_workers - 0.5)  # y=0 at the bottom, id increases upward
-    ax.set_yticks(range(0, n_workers, max(n_workers // 10, 1)))
+    if sampled is not None:
+        # lanes are sample slots, not worker ids — label them with the real ids
+        ax.set_yticks(range(n_workers))
+        ax.set_yticklabels([str(w) for w in sampled], fontsize=8)
+    else:
+        ax.set_yticks(range(0, n_workers, max(n_workers // 10, 1)))
     ax.set_xlabel("ms (baseline = first worker start)")
     ax.set_ylabel("worker")
     # Mean per-worker busy % in the title — one glance at "how loaded were the
