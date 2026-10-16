@@ -96,12 +96,19 @@ def synthetic_ids(n_tokens: int) -> list[int]:
 
 
 def arm_session(checkpoint, gpu: int = 0, max_len: int = 2048,
-                eos: int | None = None):
+                eos: int | None = None, slots: int | None = None):
     """bind -> launch -> set_program -> configure_decode (the runner order).
 
     The expensive half of the setup (weight arena upload) happens here ONCE;
     every later run_sequences on the returned session reuses the resident
     persistent kernel. Returns (session, eos, max_slots).
+
+    ``slots`` caps how many decode slots the kv layout is built for (default:
+    the full terminal pool, N_TERMINAL). The KV pool is sized worst-case per
+    configured slot — at max_len 16384 that is 1 GiB of paged pages PER SLOT
+    — so a 4-sequence bench on an 80 GB card next to the 54 GiB weight arena
+    must configure 4 slots (~4.3 GiB), not 16 (~17 GiB). Slot ids stay
+    0..slots-1; arming fewer than the pool is fully supported by the mgr.
     """
     checkpoint = Path(checkpoint)
     eos = eos if eos is not None else resolve_eos(checkpoint)
@@ -109,6 +116,7 @@ def arm_session(checkpoint, gpu: int = 0, max_len: int = 2048,
     # N_TERMINAL is an INDEX into the abi sizes table (see _configure_tapid_
     # decode in the vLLM runner); the pool size is the value stored at it.
     max_slots = int(session.abi[N_TERMINAL])
+    cfg_slots = max(1, min(int(slots) if slots else max_slots, max_slots))
     t0 = time.perf_counter()
     weights = vllm_adapter.load_decoder_weights(checkpoint)
     tail = vllm_adapter.load_decode_tail_weights(checkpoint)
@@ -128,22 +136,29 @@ def arm_session(checkpoint, gpu: int = 0, max_len: int = 2048,
         timeout_ms=600_000,
     )
     vllm_adapter.configure_decode(
-        session, max_slots=max_slots, max_len=max_len, eos_id=eos
+        session, max_slots=cfg_slots, max_len=max_len, eos_id=eos
     )
-    print(f"armed: eos={eos}, slots={max_slots}, max_len={max_len}",
-          flush=True)
+    print(f"armed: eos={eos}, slots={cfg_slots} (pool {cfg_slots}/{max_slots}"
+          f" of terminal depth), max_len={max_len}", flush=True)
     return session, eos, max_slots
 
 
 def run_sequences(session: TapidVllmSession, seqs, tokenizer, *,
                   max_tokens: int, max_len: int, eos: int,
-                  timeout_s: float = 60.0, stagger_sec: float = 0.0):
+                  timeout_s: float = 60.0, stagger_sec: float = 0.0,
+                  on_all_first_tokens=None):
     """Submit every prefill up front, then drain all slots to completion.
 
     ``seqs`` is a list of ("syn", n_tokens) / ("text", prompt) pairs in
     submission order — slot-level concurrency is exactly len(seqs). Returns
     the per-slot state dict; raises StallError (after dumping device state)
     when no slot produces a token for ``timeout_s``.
+
+    ``on_all_first_tokens``, when given, is called once — right after the
+    LAST slot's first sampled token arrives, i.e. at the moment every
+    prefill has retired — with the slot_state dict. The phase-bench runner
+    uses it to snapshot the trace ring between the prefill and decode
+    phases (a trace reset inside the callback bounds the decode window).
     """
     t_arm_done = time.perf_counter()
     slot_state: dict[int, dict] = {}
@@ -177,6 +192,7 @@ def run_sequences(session: TapidVllmSession, seqs, tokenizer, *,
     # ---- drain loop: round-robin the slots until each is done ----
     active = set(slot_state)
     last_progress = time.perf_counter()
+    barrier_fired = False
     while active:
         progressed = False
         for slot in sorted(active):
@@ -213,6 +229,12 @@ def run_sequences(session: TapidVllmSession, seqs, tokenizer, *,
                         st["t_first"] = now
                         print(f"[slot {slot}] {label} tok #1 id={token} "
                               f"ttft={now - st['t_submit']:.3f}s", flush=True)
+                        if (on_all_first_tokens is not None
+                                and not barrier_fired
+                                and all(s["t_first"]
+                                        for s in slot_state.values())):
+                            barrier_fired = True
+                            on_all_first_tokens(slot_state)
                     else:
                         print(f"[slot {slot}] {label} tok #1 id={token} "
                               f"(late prefill result)", flush=True)

@@ -45,7 +45,11 @@ inline constexpr uint32_t MAX_DECODE_SLOTS = (uint32_t)N_TERMINAL;
 // KV_PAGE_SIZE pays no fragmentation.
 // ---------------------------------------------------------------------------
 inline constexpr uint32_t KV_PAGE_SIZE = 16u;
-inline constexpr uint32_t MAX_SLOT_PAGES = 512u;   // per slot: 8192 tokens @16
+// Per-slot page-table depth: 1024 pages = 16384 tokens @ 16/page. The
+// original envelope was 512 pages (8192 tokens) over a 2048-token default
+// max_len; the in10240 prefill benchmark needs the prompt itself to fit,
+// so the table doubled (KvCacheState.slot_pages grows 32 KiB -> 64 KiB).
+inline constexpr uint32_t MAX_SLOT_PAGES = 1024u;
 
 // Storage width of a region's dtype (2 bytes for the 16-bit kind, 4 for 32-bit).
 __host__ __device__ inline constexpr uint32_t elem_size_bytes(DType dt) {

@@ -461,12 +461,18 @@ struct IssueTraceRecord {
 // test-only, allocated per device under TAPID_TEST_PIPELINE_TRACE, and the host
 // readout (ReadAgentTrace) caps the copy at N_TRACE, so the extra 3.9 GiB is
 // invisible to every consumer until the run actually fills it. Downsize to
-// 1<<25 (2 GiB, 16.7M intervals) on a 40GB card if weights run tight. The
-// value is written as a plain decimal literal on purpose: the
+// 1<<25 (2 GiB, 16.7M intervals) on a 40GB card if weights run tight.
+// Build-profile override via -D (same pattern as TAPID_MAX_TOKENS in
+// capacity.cuh): the core default stays the dev envelope; `make ... TRACE_RING=33554432`
+// halves the ring next to a near-full 80 GB card. The default is written as a
+// plain decimal literal on purpose: the
 // ring_capacity_contract (tests/ut/source_contracts/ring_capacity_contract.sh)
 // statically greps this line with a digits-only regex, so an expression like
 // 1u << 26 would parse as 1.
-static const uint32_t N_TRACE = 67108864u;
+#ifndef TAPID_N_TRACE
+#define TAPID_N_TRACE 67108864u
+#endif
+static const uint32_t N_TRACE = TAPID_N_TRACE;
 
 // One shared ring; JobIssuer and SBW both append, so the round index is one atomic across
 // both daemons (a per-daemon home could not give a single monotonic order).

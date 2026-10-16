@@ -203,6 +203,60 @@ python3 scripts/benchmark/hf_sweep_summary.py $OUT --out $OUT/summary.md
 range; the reducer accepts every nsys sqlite layout (kernel table under
 either CUPTI name, demangled or short kernel names).
 
+## TAPID one-cell 10k phase bench
+
+The TAPID side of the same comparison: one in10240/c4 cell through the
+daemon, worker-interval trace split into prefill and decode. The split
+anchor is device-side, not host timing — a single whole-run trace
+snapshot is taken after the drain, and the boundary is the max over
+slots of each slot's first `Terminal` event clock (the moment the last
+prefill retired). Never reset the trace ring at the barrier: decode's
+back edge is device-autonomous and the slow host drain can miss the
+whole decode window (decode=0 intervals).
+
+Build first — the cell only fits with the capacity knobs (all
+default-preserving; without them the a100 profile stays at 2560 rows /
+8 token buffers / 12 slabs):
+
+```bash
+make clean && make -j32 tapid-pyshim ARCH=sm_80 PROFILE=a100 \
+    MAX_TOKENS=10240 TOKEN_BUFFERS=4 PYSHIM_SLABS=16 SKIP_SWAP_POOL=1
+```
+
+* `MAX_TOKENS=10240` — raises `N_ROWS_BUFFER`; below it `tapid_submit`
+  rejects the [10240,1] shape (`invalid runtime tensor shape`);
+* `TOKEN_BUFFERS=4` — terminal depth = concurrency;
+* `PYSHIM_SLABS=16` — 4 work slabs per in-flight prefill × 4 slots; 12
+  starves the 4th prefill (`budget starve: want=4 free=0` serializes
+  it, invalidating the measurement);
+* `SKIP_SWAP_POOL=1` — skips the 2 GiB MoE expert-swap pool (all reads
+  are behind the SE_ACTIVE guard; dense model never uses it). With
+  `--max-len 10496` the KV pool shrinks to 2.9 GiB; ~1.4 GiB stays free
+  after arm.
+
+Run (the bench wraps `decode_smoke.py`, one process, one cell — the
+defaults already are the measured cell):
+
+```bash
+python3 scripts/benchmark/tapid_phase_bench.py \
+    --checkpoint /data/models/Qwen3.6-27B \
+    --input-tokens 10240 --concurrency 4 --workers 100
+```
+
+Output is the 9-number RESULT line — denominators
+`spans_ms total/prefill/decode`, numerators `worker_ms/<workers>`
+(summed worker time divided by the worker count), and the three `busy%`
+values normalized by BOTH span and workers (`worker_ms / (span_ms ×
+workers) × 100`; the raw numerator sums 100 parallel persistent
+workers, so the un-normalized ratio reads ~100×) — plus ttft and
+per-sequence decode throughput into `<tag>_summary.json`;
+`<tag>_prefill.json` / `<tag>_decode.json` carry the full interval
+dumps (start/end µs, per-phase baselined). The trace ring stays at
+1<<26 records (4 GiB) — in10240_c4 produces ~15.0M intervals and the
+GEMM tiling at 10240 rows doubles the column jobs vs smaller cells, so
+1<<25 would wrap; `--trace-records` must match a custom `TRACE_RING`
+build.
+
 ## Machine-specific paths
 
 Every script takes its roots from the environment, defaulting to `gpu_node`:

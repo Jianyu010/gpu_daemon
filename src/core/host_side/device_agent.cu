@@ -983,8 +983,17 @@ bool DeviceAgent::DeviceMemAlloc()
     CUDA_CHECK(cudaMemset(d_ready_, 0, sizeof(CoordReadyQueues)));
     printf("[DeviceMemAlloc] CoordReadyQueues set\n");
 
-    // Coordination: SwapExpertMap + backing weight buffer — device-only
+    // Coordination: SwapExpertMap + backing weight buffer — device-only.
+    // The 2 GiB backing pool (MATRIX_BYTES x N_MAX_SWAP_EXPERT) only serves
+    // the MoE expert-share path: every read of sem->matrices sits behind an
+    // SE_ACTIVE slot check (ResolveExpertWeightById), and nothing activates a
+    // slot unless an expert-share request arrives — dense-model deployments
+    // never send one. -DTAPID_SKIP_SWAP_POOL (make SKIP_SWAP_POOL=1) skips the
+    // cudaMalloc and leaves matrices null; without the flag the allocation is
+    // exactly as before.
+    #ifndef TAPID_SKIP_SWAP_POOL
     CUDA_CHECK(cudaMalloc(&d_swapBuf_, MATRIX_BYTES * N_MAX_SWAP_EXPERT));
+    #endif
     CUDA_CHECK(cudaMalloc(&d_sem_, sizeof(SwapExpertMap)));
     CUDA_CHECK(cudaMemset(d_sem_, 0, sizeof(SwapExpertMap)));
     CUDA_CHECK(cudaMemcpy(&(d_sem_->matrices), &d_swapBuf_, sizeof(float*), cudaMemcpyHostToDevice));

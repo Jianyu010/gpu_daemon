@@ -37,16 +37,42 @@ PROFILE ?=
 # overrides below (see SETFLAGS_pyshim).
 PYSHIM_SLABS ?= 4
 N_WORKERS ?=
+# a100-profile carrier/pool knobs (issue: in10240 prefill bench). Core headers
+# keep the dev envelope (TAPID_MAX_TOKENS=10240, TAPID_N_TOKEN_BUFFER=16) and
+# the profile only narrows them via -D; these ?= defaults reproduce the
+# historical a100 values exactly, so a bare `make PROFILE=a100` is unchanged.
+# Override per invocation, e.g. the full 10240-row carrier:
+#   make tapid-pyshim ARCH=sm_80 PROFILE=a100 MAX_TOKENS=10240 TOKEN_BUFFERS=4 PYSHIM_SLABS=12
+# (each DataBlock is N_ROWS_BUFFER x 17408 x 4B -- 680 MiB at 10240 rows, so
+# slab/terminal counts MUST come down together or the 80 GB card OOMs next to
+# the 54 GiB weight arena + 4 GiB trace ring).
+MAX_TOKENS ?=
+TOKEN_BUFFERS ?=
+# Trace-ring capacity override (-DTAPID_N_TRACE): core default 67108864u
+# (4 GiB ring). Only touches the test-only IssueTraceRing allocation; the
+# ring_capacity_contract greps the DEFAULT literal, so a reduced build must
+# pass the same number to tapid_phase_bench --trace-records or its wrap
+# detection silently lies.
+TRACE_RING ?= 67108864
+# Non-empty skips the 2 GiB MoE expert-swap backing pool in DeviceAgent
+# (-DTAPID_SKIP_SWAP_POOL): dense models never activate an expert-share slot,
+# so every sem->matrices read stays behind its SE_ACTIVE guard.
+SKIP_SWAP_POOL ?=
 ifeq ($(PROFILE),a100)
   PYSHIM_SLABS := 16
+  MAX_TOKENS := $(if $(MAX_TOKENS),$(MAX_TOKENS),2560)
+  TOKEN_BUFFERS := $(if $(TOKEN_BUFFERS),$(TOKEN_BUFFERS),8)
   ifeq ($(N_WORKERS),)
-    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=100 -DTAPID_MAX_TOKENS=2560 -DTAPID_N_TOKEN_BUFFER=8 -DTAPID_N_WORK_SLABS=16
+    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=100 -DTAPID_MAX_TOKENS=$(MAX_TOKENS) -DTAPID_N_TOKEN_BUFFER=$(TOKEN_BUFFERS) -DTAPID_N_WORK_SLABS=$(PYSHIM_SLABS)
   else
-    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=$(N_WORKERS) -DTAPID_MAX_TOKENS=2560 -DTAPID_N_TOKEN_BUFFER=8 -DTAPID_N_WORK_SLABS=16
+    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=$(N_WORKERS) -DTAPID_MAX_TOKENS=$(MAX_TOKENS) -DTAPID_N_TOKEN_BUFFER=$(TOKEN_BUFFERS) -DTAPID_N_WORK_SLABS=$(PYSHIM_SLABS)
   endif
 endif
 
-NVCC_FLAGS := $(INC_FLAGS) $(STD_FLAGS) $(OPT_FLAGS) $(ARCH_FLAGS) $(RDC_FLAGS) $(WARN_FLAGS) $(PROFILE_FLAGS)
+NVCC_FLAGS := $(INC_FLAGS) $(STD_FLAGS) $(OPT_FLAGS) $(ARCH_FLAGS) $(RDC_FLAGS) $(WARN_FLAGS) $(PROFILE_FLAGS) -DTAPID_N_TRACE=$(TRACE_RING)
+ifneq ($(SKIP_SWAP_POOL),)
+  NVCC_FLAGS += -DTAPID_SKIP_SWAP_POOL
+endif
 
 # Header dependency tracking. Without it a header-only change (config.cuh caps,
 # a struct field) rebuilds NOTHING, so the next `make` links objects that disagree
