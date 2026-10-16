@@ -69,6 +69,9 @@ evidence.
 | `profall.sh <tag> [repeats]` | Aggregate core profile at 4/32/64/1024 tokens in one reservation. Needs a profile-build library (`make tapid-profile-pyshim`). |
 | `coordrep.sh <rounds> <tag>:<worktree> …` | Alternate the `coord` gate between two built trees inside one reservation — the control that proves whether a gate failure is yours or pre-existing. Both `movement` T3.2d/e and `coord` `granter-urgency-serving` were shown pre-existing this way. |
 | `decode_load_matrix.py` | Whole-flow decode worker-load matrix — see the section below. |
+| `nsys_busy.py` | Reduction of an nsys sqlite export for the framework baselines: union busy%, kernel-time totals, per-op table (numbers only, no images) — see the HF baseline section below. |
+| `hf_baseline_bench.py` | Official-implementation baseline: the real Qwen3.6-27B via HuggingFace `transformers`, same decode-matrix protocol, one cell per process for nsys wrapping, two concurrency methods (`--parallel batch\|per-request`). |
+| `hf_sweep_summary.py` | Merges the per-cell wall-time JSONs and nsys JSONs of both methods into one markdown table. |
 | `../models/model_assembly/qwen3_6_27b_dense/decode_smoke.py` | The decode harness the matrix reuses (`arm_session`/`run_sequences`/`worker_load_report`); also runs standalone for one prompt's per-token timings + Gantt. Lives with the model assembly, not here. |
 
 ## Worker-load matrix (decode)
@@ -117,6 +120,88 @@ Reading the numbers:
   worker × time-bin, ops laid out at full lane height with colored width =
   that bin's true busy time (blank stays real idle; colored area reconciles
   against the busy% table). Stats always come from the full interval list.
+
+## HF baseline (nsys)
+
+The framework-side reference: the real Qwen3.6-27B through HuggingFace
+`transformers` (needs a release with Qwen3-Next-class GDN support), bf16,
+under the same decode-matrix protocol as the TAPID table — one prefill
+phase, then 4 decode iterations (K=1 per step). ONE CELL PER PROCESS so
+nsys wraps it.
+
+**Two concurrency methods** (`--parallel`), the TAPID-comparable one
+second:
+
+* `batch` (default) — C independent equal-length sequences through the
+  batch dimension: one (C, T) prefill forward, decode advances the whole
+  batch. Per-sequence caches, attention never crosses sequences, no mask
+  packing.
+* `per-request` — the daemon's frontier protocol: each prompt is its own
+  request with its own forwards and caches, NO batch axis. C independent
+  (1, T) prefills are issued back-to-back without host syncs so their
+  kernels interleave on the device; every decode iteration advances each
+  request one token with one sync at the iteration boundary.
+
+Output is the mean timing block only (`prefill_ms` / `decode_ms` /
+`total_ms`, means over the 3 timed reps — no per-rep dumps), and the
+reducer produces **numbers only, no images**: the Gantt was dropped.
+(The bare-run wall times are kept as an optional fallback in the
+summary; the sweep itself is nsys-only.)
+
+The framework side has no device-side worker instrumentation, so ALL
+reported numbers come from `nsys_busy.py --phase-stats` over an
+`nsys export --type sqlite` — nine per cell per method, every one a
+MEAN over the 3 timed reps, one self-consistent run:
+
+* **prefill_ms / decode_ms** — the busy% DENOMINATORS (mean kernel-span
+  per phase: first kernel start → last kernel end inside each
+  `hf_prefill` / `hf_decode` range);
+* **total_ms** — prefill_ms + decode_ms (the phases are sequential, so
+  they add exactly; inter-rep gaps are NOT included);
+* **kernel_ms / pre_k_ms / dec_k_ms** — summed kernel durations, means
+  over reps (overlapping kernels double-count; kernel_ms = pre_k_ms +
+  dec_k_ms by construction);
+* **busy% / pre_busy% / dec_busy%** — union busy: merged kernel
+  intervals / span. Gap to 100% = launch-bound idle; gap between
+  kernel_ms/span and busy% = kernel overlap (concurrency);
+* per-op table — the non-phase-stats `--nvtx hf_cell --nvtx-all` mode
+  still prints it to stdout for diagnosis only.
+
+NVTX ranges `hf_cell` (whole timed region), `hf_prefill` / `hf_decode`
+bracket the phases identically under both methods. `--warmup 0` is the
+reducer default: under `--capture-range=cudaProfilerApi` the warmup
+pass's ranges are pushed before `profiler.start()` and never reach the
+report, so the 3 timed reps are all there is.
+
+nsys overhead control: the bench script brackets the timed reps with
+`cudaProfilerStart/Stop`, so `--capture-range=cudaProfilerApi` records
+ONLY the timed region (the 13 s weight-load phase's H2D records never
+enter the report); `--sample=none --cpuctxsw=none` drops nsys's
+periodic CPU sampling, which is pure loss on a launch-bound workload.
+
+```bash
+# full sweep, both methods, resumable: a cell with a .nsys.json is skipped
+OUT=bench_results/hf_matrix; mkdir -p $OUT
+for T in 4 16 64 1024; do for C in 1 2 4 8; do for PAR in batch per-request; do
+  TAG=in${T}_c${C}_${PAR}
+  [ -f $OUT/${TAG}.nsys.json ] && continue
+  nsys profile -o $TAG --trace=cuda,nvtx --sample=none --cpuctxsw=none \
+      --capture-range=cudaProfilerApi --force-overwrite=true \
+      python3 scripts/benchmark/hf_baseline_bench.py \
+      --model /data/models/Qwen3.6-27B --tokens $T --concurrency $C \
+      --parallel $PAR --out $OUT
+  nsys export --type sqlite --force-overwrite=true ${TAG}.nsys-rep
+  python3 scripts/benchmark/nsys_busy.py ${TAG}.sqlite --phase-stats \
+      --out-prefix $OUT/${TAG}.nsys || echo "REDUCER FAILED: $TAG"
+  rm -f ${TAG}.sqlite ${TAG}.nsys-rep
+done; done; done
+# one table, both methods side by side
+python3 scripts/benchmark/hf_sweep_summary.py $OUT --out $OUT/summary.md
+```
+
+`--start-ns/--end-ns` clips to absolute nanoseconds instead of an NVTX
+range; the reducer accepts every nsys sqlite layout (kernel table under
+either CUPTI name, demangled or short kernel names).
 
 ## Machine-specific paths
 
