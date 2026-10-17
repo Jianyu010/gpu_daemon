@@ -24,29 +24,26 @@ endif
 
 WARN_FLAGS :=
 
-# Deployment capacity profile (issue #190 review §1.7): the core defaults in
-# capacity.cuh / config.cuh are the dev envelope measured on gpu_node. A
-# co-resident deployment (A100 80GB running beside the vLLM weight arena, where
-# the persistent launch needs the free-HBM headroom) overrides them HERE, as -D
-# via the profile, never by editing core headers:
-#   make tapid-pyshim ARCH=sm_80 PROFILE=a100
-#   make tapid-pyshim ARCH=sm_80 PROFILE=a100 N_WORKERS=98   (single-knob trim)
-# Everything defaults to core values when PROFILE is unset.
+# Deployment defaults and explicit capacities must resolve to one ABI.
 PROFILE ?=
-# pyshim work-slab count: 4 in the normal configuration; the a100 profile
-# overrides below (see SETFLAGS_pyshim).
-PYSHIM_SLABS ?= 4
 N_WORKERS ?=
 ifeq ($(PROFILE),a100)
+  WORKERS ?= $(if $(N_WORKERS),$(N_WORKERS),99)
+  MAX_TOKENS ?= 2560
+  TOKEN_BUFFERS ?= 8
+else
+  WORKERS ?= 120
+  MAX_TOKENS ?= 10240
+  TOKEN_BUFFERS ?= 16
+endif
+CAPACITY_FLAGS := -DTAPID_WORKERS=$(WORKERS) -DTAPID_MAX_TOKENS=$(MAX_TOKENS) -DTAPID_TOKEN_BUFFERS=$(TOKEN_BUFFERS)
+PYSHIM_SLABS ?= 4
+ifeq ($(PROFILE),a100)
   PYSHIM_SLABS := 16
-  ifeq ($(N_WORKERS),)
-    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=99 -DTAPID_MAX_TOKENS=2560 -DTAPID_N_TOKEN_BUFFER=8 -DTAPID_N_WORK_SLABS=16
-  else
-    PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=$(N_WORKERS) -DTAPID_MAX_TOKENS=2560 -DTAPID_N_TOKEN_BUFFER=8 -DTAPID_N_WORK_SLABS=16
-  endif
+  PROFILE_FLAGS := -DTAPID_WORKERS_PER_DEVICE=$(WORKERS) -DTAPID_N_TOKEN_BUFFER=$(TOKEN_BUFFERS) -DTAPID_N_WORK_SLABS=16
 endif
 
-NVCC_FLAGS := $(INC_FLAGS) $(STD_FLAGS) $(OPT_FLAGS) $(ARCH_FLAGS) $(RDC_FLAGS) $(WARN_FLAGS) $(PROFILE_FLAGS)
+NVCC_FLAGS := $(INC_FLAGS) $(STD_FLAGS) $(OPT_FLAGS) $(ARCH_FLAGS) $(RDC_FLAGS) $(WARN_FLAGS) $(CAPACITY_FLAGS) $(PROFILE_FLAGS)
 
 # Header dependency tracking. Without it a header-only change (config.cuh caps,
 # a struct field) rebuilds NOTHING, so the next `make` links objects that disagree
