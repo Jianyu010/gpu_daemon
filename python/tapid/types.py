@@ -46,6 +46,7 @@ class ConfigField(IntEnum):    # uint32
     CoordDaemonPassMaxSteps = 6
     CoordGrantAuditBudget = 7
     CoordRequestAuditBudget = 8
+    ExpertShareActiveBalance = 10  # before first input; row-preserving expert replay
     NanosleepPollMaxNs = 9      # issue #130: idle-poll backoff ceiling; <= poll delay disables
 
 

@@ -250,6 +250,7 @@ COORD_E2E_SRC     := tests/st/core/coord_registry_runner.cu
 COORD_E2E_TARGET  := $(BUILD_DIR)/coord_registry_runner
 COORD_REGISTRY_TEST_SRC := tests/st/core/coord_registry_test.cu
 COORD_REGISTRY_TEST_TARGET := $(BUILD_DIR)/coord_registry_test
+EXPERTSHARE_BALANCE_TEST_TARGET := $(BUILD_DIR)/expertshare_balance_test
 COORD_LIB_CU_SRCS := $(filter-out $(SRC_DIR)/tapid_main.cu,$(CU_SRCS)) $(COMMON_WORKEROP_SRCS)
 
 # Standalone expert-FFN kernel correctness test (no daemon objects; single-shot compile).
@@ -331,6 +332,8 @@ phase3-e2e: $(PHASE3_E2E_TARGET)
 phase4-e2e: $(PHASE4_E2E_TARGET)
 coord-e2e: $(COORD_E2E_TARGET)
 coord-registry-test: $(COORD_REGISTRY_TEST_TARGET)
+.PHONY: expertshare-balance-test
+expertshare-balance-test: $(EXPERTSHARE_BALANCE_TEST_TARGET)
 tapid: $(TAPID_TARGET)
 ipc-e2e: $(IPC_E2E_TARGET)
 expert-ffn-test: $(EXPERT_FFN_TEST_TARGET)
@@ -425,6 +428,8 @@ $(eval $(call LINK_SET,coord,$(COORD_E2E_TARGET),\
     $(call setobj,coord,$(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_E2E_SRC))))
 $(eval $(call LINK_SET,coord,$(COORD_REGISTRY_TEST_TARGET),\
     $(call setobj,coord,$(COORD_LIB_CU_SRCS) $(CPP_SRCS) $(COORD_REGISTRY_TEST_SRC))))
+$(eval $(call LINK_SET,coord,$(EXPERTSHARE_BALANCE_TEST_TARGET),\
+    $(call setobj,coord,$(COORD_LIB_CU_SRCS) $(CPP_SRCS) tests/st/core/expertshare_balance_test.cu)))
 
 # Expert-FFN kernel test: compile the test + the kernel core together in one nvcc
 # invocation (-rdc device-link is automatic for a single-call executable build).

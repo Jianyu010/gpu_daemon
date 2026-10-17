@@ -28,20 +28,50 @@
 // DeviceAgent — input path
 // ============================================================
 
-void DeviceAgent::FeedToken(uint64_t request_id, const void* h_data,
+bool DeviceAgent::FeedToken(uint64_t request_id, const void* h_data,
                             size_t n_elements, DType dtype, uint32_t rows,
-                            uint32_t cols, uint32_t expert_hint, uint64_t feed_seq)
+                            uint32_t cols, uint32_t expert_hint, uint64_t feed_seq,
+                            const volatile uint32_t* expert_residency,
+                            bool nonblocking, bool allow_reroute)
 {
     std::unique_lock<std::mutex> lock(token_queue_mutex_);
-    token_queue_cv_.wait(lock, [this] {
-        return token_queue_.size() < N_TOKEN_BUFFER || feed_stop_;
+    if (nonblocking && token_queue_.size() >= N_TOKEN_BUFFER) return false;
+    token_queue_cv_.wait(lock, [this, expert_residency, expert_hint] {
+        return token_queue_.size() < N_TOKEN_BUFFER || feed_stop_ ||
+            (expert_residency && (!*expert_residency ||
+             h_drain_sig_->expert_drain[expert_hint].load(cuda::memory_order_acquire) != 0u));
     });
-    if (feed_stop_) return;
+    if (feed_stop_ || (expert_residency && (!*expert_residency ||
+            h_drain_sig_->expert_drain[expert_hint].load(cuda::memory_order_acquire) != 0u)))
+        return false;
     const size_t nbytes = n_elements * DTypeBytes(dtype);
     const uint8_t* bytes = static_cast<const uint8_t*>(h_data);
+    const bool tracked = expert_residency && expert_hint < MAX_EXPERT_ID &&
+        h_drain_sig_->active_balance.load(cuda::memory_order_acquire) != 0u;
+    if (tracked) {
+        // A second live use of the same key cannot safely transfer ownership.
+        if (!expert_demands_.emplace(request_id, ExpertDemand{expert_hint, rows}).second)
+            return false;
+        h_drain_sig_->expert_rows[expert_hint].fetch_add(rows, cuda::memory_order_release);
+        h_drain_sig_->outstanding_rows.fetch_add(rows, cuda::memory_order_release);
+    }
+    has_accepted_input_.store(true);
     token_queue_.push({request_id, std::vector<uint8_t>(bytes, bytes + nbytes),
-                       dtype, rows, cols, expert_hint, feed_seq});
+                       dtype, rows, cols, expert_hint, feed_seq, tracked && allow_reroute});
+    if (expert_hint < MAX_EXPERT_ID) ++queued_per_expert_[expert_hint];
     token_queue_cv_.notify_one();
+    return true;
+}
+
+void DeviceAgent::CompleteExpertDemand(uint64_t request_id)
+{
+    std::lock_guard<std::mutex> lock(token_queue_mutex_);
+    auto it = expert_demands_.find(request_id);
+    if (it == expert_demands_.end()) return;
+    const ExpertDemand d = it->second;
+    h_drain_sig_->expert_rows[d.expert].fetch_sub(d.rows, cuda::memory_order_release);
+    h_drain_sig_->outstanding_rows.fetch_sub(d.rows, cuda::memory_order_release);
+    expert_demands_.erase(it);
 }
 
 bool DeviceAgent::HasUnissuedInput() const
@@ -124,63 +154,49 @@ void DeviceAgent::DrainTokenQueue()
         token_queue_cv_.wait_for(lock, std::chrono::milliseconds(5), [this] {
             return !token_queue_.empty() || feed_stop_;
         });
-        // Ack any pending drain signal regardless of queue state: flush queued tokens for the
-        // draining expert (a no-op if none) and confirm. Same flush+ack as check_drain(), but
-        // reachable while the queue is idle.
-        {
-            bool acked_any = false;
-            for (uint32_t e = 0; e < (uint32_t)MAX_EXPERT_ID; e++) {
-                if (h_drain_sig_->expert_drain[e].load(cuda::memory_order_acquire) != 1u) continue;
-                std::queue<TokenBatchRequest> kept;
-                while (!token_queue_.empty()) {
-                    if (token_queue_.front().expert_hint != e)
-                        kept.push(std::move(token_queue_.front()));
-                    token_queue_.pop();
+        // Retraction removes residency first. Finish already admitted/queued work;
+        // never discard requests whose callers still expect a result. FeedToken
+        // rejects a stale routing choice while the drain is armed (including ACK).
+        // The queue lock makes the final empty check atomic with host admission.
+        for (uint32_t e = 0; e < (uint32_t)MAX_EXPERT_ID; e++) {
+            if (h_drain_sig_->expert_drain[e].load(cuda::memory_order_acquire) != 1u) continue;
+            token_queue_cv_.notify_all();
+            if (queued_per_expert_[e] != 0u) continue;
+            bool admitted = false;
+            for (auto* ti : h_tib_) {
+                const BufferStatus status = ti->status.load(cuda::memory_order_acquire);
+                if ((status == B_READY || status == B_INUSE || status == B_FILLING) && ti->expert_id == e) {
+                    admitted = true;
+                    break;
                 }
-                token_queue_ = std::move(kept);
-                h_drain_sig_->expert_drain[e].store(2u, cuda::memory_order_release);
-                acked_any = true;
             }
-            if (acked_any) token_queue_cv_.notify_all();
+            if (!admitted) h_drain_sig_->expert_drain[e].store(2u, cuda::memory_order_release);
         }
         if (feed_stop_ && token_queue_.empty()) break;
         if (token_queue_.empty()) continue;   // woke for a drain/timeout; nothing to process
         TokenBatchRequest req = std::move(token_queue_.front());
         token_queue_.pop();
+        if (req.expert_hint < MAX_EXPERT_ID) --queued_per_expert_[req.expert_hint];
         move_in_inflight_ = true;
         token_queue_cv_.notify_all();
         lock.unlock();
 
-        auto check_drain = [&]() -> bool {
-            if (h_drain_sig_->expert_drain[req.expert_hint]
-                    .load(cuda::memory_order_acquire) != 1u)
-                return false;
-            {
-                std::unique_lock<std::mutex> lk(token_queue_mutex_);
-                std::queue<TokenBatchRequest> kept;
-                while (!token_queue_.empty()) {
-                    if (token_queue_.front().expert_hint != req.expert_hint)
-                        kept.push(std::move(token_queue_.front()));
-                    token_queue_.pop();
-                }
-                token_queue_ = std::move(kept);
-                token_queue_cv_.notify_all();
-            }
-            h_drain_sig_->expert_drain[req.expert_hint]
-                .store(2u, cuda::memory_order_release);
-            return true;
-        };
-
-        if (check_drain()) {
+        // Only an unstarted, exclusively owned popped request may be handed off. The
+        // target admits nonblocking; on success it owns a copy and cannot reroute again.
+        if (req.reroutable && expert_reroute_ && expert_reroute_(logical_id_,
+                req.request_id, req.data.data(), req.data.size() / DTypeBytes(req.dtype),
+                req.dtype, req.rows, req.cols, req.expert_hint)) {
+            CompleteExpertDemand(req.request_id);
             std::lock_guard<std::mutex> done_lock(token_queue_mutex_);
             move_in_inflight_ = false;
             token_queue_cv_.notify_all();
             continue;
         }
 
+        // The replica remains SE_ACTIVE until host admission and active jobs
+        // drain. A request already popped here must finish, even after revoke.
         bool discarded = false;
         while (!feed_stop_ && !discarded) {
-            if (check_drain()) { discarded = true; break; }
             bool found = false;
             for (int i = 0; i < (int)N_TERMINAL; i++) {
                 DataBlock* ti = h_tib_[i];
@@ -350,10 +366,11 @@ void DeviceAgent::MonitorAndMoveDataToHost()
                                gpu_, this_to->token_row_n, this_to->token_col_n,
                                this_to->token_col_cap);
                     } else {
-                        MoveDataToHost(this_to->matrix, this_to->dtype,
+                        const bool copied = MoveDataToHost(this_to->matrix, this_to->dtype,
                                        this_to->request_id,
                                        this_to->token_row_n, this_to->token_col_n,
                                        this_to->token_col_cap, std::move(ids));
+                        if (copied) CompleteExpertDemand(this_to->request_id);
                     }
                 }
                 // #164: mirror B_CLEANED FIRST (sync'd in BumpTerminalMirror), then release
@@ -576,22 +593,22 @@ void HostScheduler::RouteToDevice(uint64_t request_id, const void* data,
         return;
     }
 
-    int eligible[MAX_DEVICES];
-    int n_eligible = 0;
-    for (int d = 0; d < (int)active_device_count_; d++) {
-        if (h_router_map_->expert_to_devices[expert_hint][d])
-            eligible[n_eligible++] = d;
+    while (true) {
+        int target = -1;
+        size_t min_q = SIZE_MAX;
+        for (int d = 0; d < (int)active_device_count_; d++) {
+            if (!h_router_map_->expert_to_devices[expert_hint][d]) continue;
+            size_t q = agents_[d]->TokenQueueSize();
+            if (q < min_q) { min_q = q; target = d; }
+        }
+        if (target < 0) return;
+        if (agents_[target]->FeedToken(request_id, data, n_elements, dtype,
+                rows, cols, expert_hint, 0u,
+                &h_router_map_->expert_to_devices[expert_hint][target], true)) return;
+        if (agents_[target]->IsStopped()) return;
+        std::this_thread::yield();
     }
-    if (n_eligible == 0) return;
 
-    int target = eligible[0];
-    size_t min_q = agents_[eligible[0]]->TokenQueueSize();
-    for (int j = 1; j < n_eligible; j++) {
-        size_t q = agents_[eligible[j]]->TokenQueueSize();
-        if (q < min_q) { min_q = q; target = eligible[j]; }
-    }
-    agents_[target]->FeedToken(request_id, data, n_elements, dtype,
-                               rows, cols, expert_hint);
 }
 
 // ============================================================

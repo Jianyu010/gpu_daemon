@@ -211,6 +211,7 @@ struct DeviceConfig {
 
     // Drain handshake — pinned-mapped; device writes signal, host DrainTokenQueue writes ack
     HostDrainSignal*  drain_sig;
+    HostDrainSignal*  peer_drain_sig[MAX_DEVICES]; // read-only host demand telemetry
 };
 
 // Definition lives in device_agent.cu; all other .cu files use extern.

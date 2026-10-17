@@ -991,6 +991,8 @@ int tapid_read_config(TapidSession* s, int logical_id, uint32_t field,
                 *out = rc.coord_grant_audit_budget; break;
             case ConfigField::CoordRequestAuditBudget:
                 *out = rc.coord_request_audit_budget; break;
+            case ConfigField::ExpertShareActiveBalance:
+                *out = rc.expert_share_active_balance; break;
             default:
                 SetError("tapid_read_config: unknown ConfigField");
                 return TAPID_ERR_ARG;
