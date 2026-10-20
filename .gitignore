@@ -40,3 +40,6 @@ tests/golden/real/*
 !tests/golden/real/issue122-megasop-1024/
 tests/golden/real/issue122-megasop-1024/*
 !tests/golden/real/issue122-megasop-1024/prompts-1024.json
+
+# Worker-load measurement artifacts (bench_results is output-only)
+bench_results/

@@ -17,8 +17,8 @@ namespace tapid::capacity {
 // #184 for making this runtime-derived instead of compile-time.
 //
 // Deployment profiles override via -D (issue #190 review §1.7 — these are
-// build-profile values, not core edits): `make PROFILE=a100` sets 99, sized
-// for the A100 cloud node (108 SMs): 99 + 6 = 105 = 108 - 3, inside the
+// build-profile values, not core edits): `make PROFILE=a100` sets 100, sized
+// for the A100 cloud node (108 SMs): 100 + 6 = 106 = 108 - 2, inside the
 // N_OMNI_LAUNCH_SM_HEADROOM boundary. If an A100 run still hangs at launch,
 // drop to 98 (PROFILE=a100 N_WORKERS=98) and re-measure — the residency guard
 // turns the mismatch into a fail-fast error, not a hang.

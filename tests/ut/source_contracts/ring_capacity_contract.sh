@@ -10,11 +10,14 @@ fail() {
     exit 1
 }
 
-# The trace ring's capacity is defined once in C++ (N_TRACE) and mirrored by a
-# hardcoded Python constant. They must not drift: a stale Python value makes the
-# wrap-detection in prefill_core_profile silently lie about whether the ring
-# wrapped, which is the premise of the PR179 critical-path measurements.
-cpp_value="$(grep -oE 'N_TRACE[[:space:]]*=[[:space:]]*[0-9]+' "$cpp" | head -1 | grep -oE '[0-9]+$')"
+# The trace ring's capacity is defined once in C++ (N_TRACE, via the
+# TAPID_N_TRACE default literal) and mirrored by a hardcoded Python constant.
+# They must not drift: a stale Python value makes the wrap-detection in
+# prefill_core_profile silently lie about whether the ring wrapped, which is
+# the premise of the PR179 critical-path measurements. (Build-profile overrides
+# via -DTAPID_N_TRACE bypass this contract by design — a reduced ring must be
+# passed to the bench's own wrap detection explicitly.)
+cpp_value="$(grep -oE 'TAPID_N_TRACE[[:space:]]+[0-9]+' "$cpp" | head -1 | grep -oE '[0-9]+')"
 py_value="$(grep -oE 'ring_capacity[[:space:]]*=[[:space:]]*[0-9]+' "$py" | head -1 | grep -oE '[0-9]+$')"
 
 [ -n "$cpp_value" ] || fail "could not parse N_TRACE value from $cpp"

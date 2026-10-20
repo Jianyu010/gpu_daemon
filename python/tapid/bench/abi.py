@@ -196,6 +196,10 @@ TRACE_EVENT_NAMES = {
     14: "StampStart",
     15: "FirstJobStart",
     16: "LastJobEnd",
+    17: "WorkerStart",
+    18: "WorkerEnd",
+    19: "WorkerCleanupStart",
+    20: "WorkerCleanupEnd",
 }
 
 

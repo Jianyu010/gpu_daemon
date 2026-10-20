@@ -33,6 +33,24 @@ The MPMD numbers use a pyshim built with `TAPID_TEST_WORK_SLABS=16` (the default
 admits one batch at a time). The 120-worker setting is specific to the L20X's 132 SMs; a
 92-SM L20 must use 80 (see [#184](https://github.com/Jianyu010/gpu_daemon/issues/184)).
 
+## Decode worker-load profiling (A100, sm_80)
+
+Worker-level load across the whole decode flow (prefill burst + per-step decode on the
+persistent kernel) is profiled by `scripts/benchmark/decode_load_matrix.py`: it sweeps
+(input tokens × concurrency) cells against ONE armed session and lands a per-cell Gantt
+PNG (every worker's job bars on one shared `%globaltimer` axis) plus a busy% table and
+`summary.md`/`summary.csv`. The reported numbers are reproduced with:
+
+```bash
+make -j32 tapid-pyshim ARCH=sm_80 PROFILE=a100 PYSHIM_SLABS=32   # trace build; SLABS=32 for the 8-parallel leg
+CUDA_VISIBLE_DEVICES=7 python3 scripts/benchmark/decode_load_matrix.py \
+    --checkpoint /data/models/Qwen3.6-27B
+```
+
+Outputs land in `bench_results/worker_load_matrix/`. The protocol, output layout and
+the trace-ring truncation caveats are in
+[`scripts/benchmark/README.md`](scripts/benchmark/README.md#worker-load-matrix-decode).
+
 ---
 
 TAPID is a **registry-driven persistent inference runtime**, not a compiler. It is a

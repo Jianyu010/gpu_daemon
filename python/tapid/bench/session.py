@@ -150,9 +150,31 @@ class Deployment:
         return bytes(p)
 
 
+def _interval_dict(start, end, func_name: str) -> dict:
+    """One paired worker-interval record (job or CleanupTail) for the load graph.
+
+    Field map is TraceEvent::WorkerStart in include/core/shared/buffer_types.cuh:
+    source_pool = worker id, node_kind = WorkerOp id, layer_idx = stage_idx,
+    pc = job_id, source_dblock = list idx, batch_id = scoreboard idx.
+    """
+    start_ns = int(start.clock_ns)
+    end_ns = int(end.clock_ns)
+    return {
+        "worker": int(start.source_pool),
+        "func_id": int(start.node_kind),
+        "func_name": func_name,
+        "stage": int(start.layer_idx),
+        "job_id": int(start.pc),
+        "list_idx": int(start.source_dblock),
+        "sb_idx": int(start.batch_id),
+        "start_ns": start_ns,
+        "end_ns": end_ns,
+        "ns": end_ns - start_ns,
+    }
+
+
 class Session:
     """Open -> (bind weights) -> launch -> set_program -> submit -> fetch.
-
     Ordering note: BindExpertPool's safe window is "no work in flight", which
     includes before LaunchAll. Binding before launch is therefore the boring
     path and is what the runner does.
@@ -600,10 +622,12 @@ class Session:
                 )
 
     # ---- issue #122 latency probe: device-side trace ring I/O ----
-    # The ring is a 4096-entry circular buffer written by the JobIssuer and SBW
-    # CTAs on the persistent kernel. Read non-blockingly; reset before a run to
-    # bound the snapshot to that run's events. Records carry a device-global
-    # %globaltimer clock_ns so cross-CTA intervals are directly comparable.
+    # The ring is an N_TRACE-entry circular buffer written by the JobIssuer, SBW
+    # and worker CTAs on the persistent kernel (N_TRACE lives in
+    # include/core/shared/buffer_types.cuh — currently 1<<26). Read
+    # non-blockingly; reset before a run to bound the snapshot to that run's
+    # events. Records carry a device-global %globaltimer clock_ns so cross-CTA
+    # intervals are directly comparable.
 
     def reset_trace(self, logical_id: int = 0) -> None:
         self._require_open()
@@ -621,16 +645,89 @@ class Session:
             raise TapidError(self.abi.last_error())
         return True
 
-    def read_trace(self, logical_id: int = 0, max_n: int = 4096) -> "list":
+    # Read cap: must be >= the C++ N_TRACE or the read silently truncates to
+    # the newest max_n records — ReadAgentTrace copies min(idx, N_TRACE, max_n)
+    # (src/core/host_side/host_scheduler.cu), so a smaller python cap negates
+    # any ring enlargement on the device side. The matching-size buffer costs a
+    # transient 4 GiB host alloc per read (test-only path).
+    TRACE_READ_CAP = 1 << 26
+
+    def read_trace(self, logical_id: int = 0, max_n: int | None = None) -> "list":
         """Snapshot the device trace ring as a list of IssueTraceRecord."""
         from .abi import IssueTraceRecord
         self._require_open()
-        cap = max_n if max_n > 0 else 1
+        cap = self.TRACE_READ_CAP if max_n is None else max(max_n, 1)
         buf = (IssueTraceRecord * cap)()
         got = self._lib.tapid_read_trace(self._handle, logical_id, buf, cap)
         if got < 0:
             raise TapidError(self.abi.last_error())
         return list(buf[:int(got)])
+
+    # ---- worker job intervals (bench visualization) ----
+    # PersistentCore (src/core/device_side/worker/workers.cu) emits
+    # TraceEvent::WorkerStart when a worker acquires a job and WorkerEnd after
+    # the job retires, one pair per job, strictly alternating per worker. The
+    # records reuse the IssueTraceRecord layout (see TraceEvent::WorkerStart in
+    # include/core/shared/buffer_types.cuh):
+    #   source_pool = worker id, node_kind = WorkerOp id, layer_idx = stage_idx,
+    #   pc = job_id, source_dblock = list idx, batch_id = scoreboard idx,
+    #   clock_ns = device %globaltimer (arbitrary origin).
+    #
+    # Fallback names for WorkerOp ids absent from the binary's registry — the
+    # Tier-1 ops hardcoded in the WorkerDispatch switch.
+    FUNC_TYPE_FALLBACK_NAMES = {
+        0: "MatrixSum", 1: "ElemMul", 2: "Gemm", 3: "Softmax",
+        4: "ReLU", 5: "GELU", 6: "SiLU", 7: "StageTag",
+        8: "GateUpSwiGLU", 9: "Down",
+    }
+
+    def read_worker_intervals(self, logical_id: int = 0,
+                              max_n: int | None = None) -> "list[dict]":
+        """Decode worker job intervals from the device trace ring.
+
+        Pairs WorkerStart/WorkerEnd per worker into intervals carrying the op
+        that worker ran. The interval is the job's full residence in the worker
+        (acquire -> body -> retire bookkeeping), so bar gaps on the load graph
+        are true idle. CleanupTail gets its own pair (WorkerCleanupStart/End,
+        named "CleanupTail") because it is real busy time attributable to the
+        batch, not to the last job's op. Timestamps are %globaltimer ns;
+        callers subtract a baseline (e.g. min start_ns) for a relative axis.
+        """
+        self._require_open()
+        records = self.read_trace(logical_id, max_n=max_n)
+        op_names = {
+            rid: name for plane, rid, name in self.abi.registry()
+            if plane == "WorkerOp"
+        }
+
+        def op_name(func_id: int) -> str:
+            return op_names.get(
+                func_id, self.FUNC_TYPE_FALLBACK_NAMES.get(func_id, f"func_{func_id}")
+            )
+
+        pending: dict[int, list] = {}   # worker id -> pending WorkerStart records (FIFO)
+        pending_cleanup: dict[int, list] = {}  # same, for WorkerCleanupStart
+        intervals = []
+        for rec in records:
+            ev = int(rec.event)
+            if ev == 17:  # WorkerStart
+                pending.setdefault(int(rec.source_pool), []).append(rec)
+            elif ev == 18:  # WorkerEnd
+                pend = pending.get(int(rec.source_pool))
+                if not pend:
+                    continue  # start slot lost to ring wrap; drop the orphan end
+                start = pend.pop(0)
+                intervals.append(_interval_dict(start, rec, op_name(int(start.node_kind))))
+            elif ev == 19:  # WorkerCleanupStart
+                pending_cleanup.setdefault(int(rec.source_pool), []).append(rec)
+            elif ev == 20:  # WorkerCleanupEnd
+                pend = pending_cleanup.get(int(rec.source_pool))
+                if not pend:
+                    continue  # orphan cleanup end (ring wrap); drop
+                start = pend.pop(0)
+                intervals.append(_interval_dict(start, rec, "CleanupTail"))
+        intervals.sort(key=lambda i: (i["worker"], i["start_ns"]))
+        return intervals
 
     # ---- issue #122 core profiler sidecar ----
 
