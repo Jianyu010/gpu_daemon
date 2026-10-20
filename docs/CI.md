@@ -29,6 +29,32 @@ The prompt asks Codex to verify the exact PR SHA, use four GPUs with `ARCH=sm_89
 
 ## Local verification
 
+The trace-capacity contract supports two source layouts. Legacy profilers must
+use a literal that matches every `N_TRACE` definition. ABI-aware profilers must
+read `Abi.trace_capacity`; the trusted parser checks the native export's index,
+the Python index declaration, the accessor's stale-library and invalid-capacity
+guards, and the capacity passed to `read_trace`. It parses Python with `ast`
+without importing PR modules. A missing assignment reports a diagnostic instead
+of silently exiting in a `grep` pipeline. The Phase 3C fallback also uses grep's
+`--exclude` rather than passing ripgrep's `--glob` option to grep.
+
+Run the positive and negative regressions without CUDA:
+
+```sh
+python3 -m pytest -q tests/ut/python/test_ring_capacity_contract.py \
+  tests/ut/python/test_phase3c_grep_fallback.py \
+  tests/ut/python/test_architecture_lint_isolation.py
+```
+
+For a stacked PR, a head-local lint pass does not prove that the online trusted
+check will pass. Use the exact revision shown by the Actions log's **Checkout
+trusted base tools** step to run `scripts/ci/run_architecture_lints.sh` against
+the exact PR head in a separate checkout. Changes to trusted contracts must land
+on the default branch before online checks use them. Rerunning an old workflow
+keeps its original trusted revision; a new PR event is needed to pick up a merged
+contract update. This update does not change the configured reviewer, the
+current-head review requirement, or the local GPU result requirement.
+
 Run the pure gate and workflow contract tests with:
 
 ```sh
